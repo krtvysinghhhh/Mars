@@ -1,0 +1,234 @@
+import AppKit
+import Darwin
+import Foundation
+import SwiftUI
+import Security
+
+enum Credentials {
+    static func query(_ name: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "dev.mars.provider",
+         kSecAttrAccount as String: name]
+    }
+
+    static func put(_ name: String, _ key: String) -> OSStatus {
+        let search = query(name)
+        if key.isEmpty { return SecItemDelete(search as CFDictionary) }
+        let value = [kSecValueData as String: Data(key.utf8)]
+        let status = SecItemUpdate(search as CFDictionary, value as CFDictionary)
+        guard status == errSecItemNotFound else { return status }
+        var attributes = search.merging(value) { _, new in new }
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(attributes as CFDictionary, nil)
+    }
+
+    static func get(_ name: String) -> String? {
+        var q = query(name)
+        q[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
+@MainActor
+final class Runner: ObservableObject {
+    @Published var output = ""
+    @Published var active = false
+    private var worker: Process?
+
+    func stop() {
+        if let process = worker, process.isRunning { process.terminate() }
+    }
+
+    func run(_ args: [String], input: String = "", cloud: String? = nil) {
+        guard !active, input.utf8.count <= 262144 else { return }
+        guard let executable = Bundle.main.executableURL?.deletingLastPathComponent()
+            .appendingPathComponent("mars-core") else { output = "Core unavailable"; return }
+        let process = Process()
+        let send = Pipe()
+        let receive = Pipe()
+        process.executableURL = executable
+        process.environment = [:]
+        if let provider = cloud {
+            guard let token = Credentials.get(provider) else { output = "Save a provider key first."; return }
+            process.environment = ["MARS_" + provider.uppercased() + "_KEY": token]
+        }
+        process.arguments = args
+        process.standardInput = send
+        process.standardOutput = receive
+        process.standardError = receive
+        do { try process.run() } catch { output = error.localizedDescription; return }
+        worker = process
+        output = ""
+        active = true
+        let writer = send.fileHandleForWriting
+        let reader = receive.fileHandleForReading
+        DispatchQueue.global().async {
+            try? writer.write(contentsOf: Data(input.utf8))
+            try? writer.close()
+        }
+        Task {
+            var data = Data()
+            var last = Date.distantPast
+            do {
+                for try await byte in reader.bytes {
+                    data.append(byte)
+                    if data.count > 524288 {
+                        stop()
+                        data.append(Data("\nOutput limit reached.".utf8))
+                        break
+                    }
+                    if Date().timeIntervalSince(last) > 0.08 {
+                        output = String(decoding: data, as: UTF8.self)
+                        last = Date()
+                    }
+                }
+            } catch { data.append(Data("\nRead interrupted.".utf8)) }
+            try? reader.close()
+            await Task.detached { process.waitUntilExit() }.value
+            output = String(decoding: data, as: UTF8.self)
+            if process.terminationStatus != 0 { output += "\nStopped or failed." }
+            worker = nil
+            active = false
+        }
+    }
+}
+
+struct Workspace: View {
+    @StateObject private var runner = Runner()
+    @State private var provider = "local"
+    @State private var model = ""
+    @State private var key = ""
+    @State private var section = "Chat"
+    @State private var project = "personal"
+    @State private var session = "first"
+    @State private var input = ""
+    @State private var field = ""
+    @State private var digest = ""
+    @State private var bytes = ""
+    @State private var network = false
+    @State private var folder = ""
+    let local = ["local", "ollama", "lmstudio"]
+    let remote = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface"]
+    let home: URL
+    var db: [String] { ["db", home.appendingPathComponent("history.sqlite").path, project] }
+    var body: some View {
+        VStack(alignment: .leading) {
+            Group {
+                Picker("Workspace", selection: $section) {
+                    ForEach(["Chat","Memory","Research","Tasks","Code","Downloads","Settings"], id: \.self) { Text($0) }
+                }.pickerStyle(.segmented)
+                HStack { TextField("Project", text: $project); TextField("Session", text: $session) }
+                if section == "Chat" || section == "Settings" {
+                    HStack {
+                        Picker("Provider", selection: $provider) {
+                            ForEach(local + remote, id: \.self) { Text($0) }
+                        }.onChange(of: provider) { _ in key = ""; network = false; model = "" }
+                        TextField("Model ID", text: $model)
+                    }
+                }
+                if section == "Settings" {
+                    Text("History is stored locally in plaintext. Use test data only.")
+                    if remote.contains(provider) {
+                        SecureField("API key", text: $key)
+                        HStack {
+                            Button("Save in Keychain") { save(key) }.disabled(key.isEmpty)
+                            Button("Remove key") { save("") }
+                        }
+                    }
+                } else {
+                    controls
+                }
+            }.disabled(runner.active)
+            HStack {
+                if runner.active { ProgressView().controlSize(.small); Button("Stop") { runner.stop() } }
+                Spacer()
+            }
+            ScrollView { Text(runner.output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                .frame(maxWidth: .infinity, minHeight: 140, maxHeight: .infinity)
+        }.padding().frame(minWidth: 720, minHeight: 500)
+        .onChange(of: section) { _ in input = ""; field = ""; key = ""; network = false; runner.output = "" }
+        .onDisappear { runner.stop() }
+    }
+    func save(_ value: String) {
+        let status = Credentials.put(provider, value)
+        runner.output = status == errSecSuccess ? "Keychain updated." : "Keychain error \(status)"
+        key = ""
+    }
+    @ViewBuilder var controls: some View {
+        if section != "Code" {
+            TextEditor(text: $input).frame(height: 100).border(Color.secondary)
+        }
+        switch section {
+        case "Chat":
+            if remote.contains(provider) { Toggle("Send this prompt to \(provider). Charges may apply.", isOn: $network) }
+            HStack {
+                Button("Create") { runner.run(db + ["create", session]) }
+                Button("History") { runner.run(db + ["history", session]) }
+                Button("Draft") { runner.run(db + ["draft", session]) }
+                Button("Keep partial reply") { runner.run(db + ["recover", session]) }
+                Button("Send") {
+                    runner.run(["chat",db[1],project,session,provider,model], input: input,
+                               cloud: remote.contains(provider) ? provider : nil)
+                    network = false
+                }.disabled(input.isEmpty || model.isEmpty || (remote.contains(provider) && !network))
+            }
+        case "Memory":
+            TextField("Preference name", text: $field)
+            HStack {
+                Button("List") { runner.run(db + ["memories"]) }
+                Button("Save") { runner.run(db + ["remember",field], input: input) }
+                Button("Forget") { runner.run(db + ["forget",field]) }.disabled(field.isEmpty)
+            }
+        case "Research":
+            TextField("Document title or search term", text: $field)
+            HStack {
+                Button("Store text") { runner.run(db + ["import",field], input: input) }
+                Button("Find excerpts") { runner.run(db + ["cite",field]) }
+            }
+        case "Tasks":
+            TextField("Task ID", text: $field)
+            HStack {
+                Button("Queue for review") { runner.run(db + ["schedule","0","0","-"],input: input) }
+                Button("Events") { runner.run(db + ["events",field]) }
+                Button("Cancel task") { runner.run(db + ["finish",field,"cancelled"],input: "User cancelled") }
+            }
+        case "Code":
+            Button("Choose project directory") {
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                if panel.runModal() == .OK { folder = panel.url?.path ?? "" }
+            }
+            Text(folder)
+            TextField("Relative file path", text: $field)
+            Button("Read file") { runner.run(["preview",folder,field]) }.disabled(folder.isEmpty)
+        case "Downloads":
+            Text("Paste a direct HTTPS GGUF link above. Redirects are refused.")
+            TextField("Expected SHA-256", text: $digest)
+            TextField("Exact bytes", text: $bytes)
+            Button("Download and verify") { runner.run(["download",home.path,digest,bytes],input: input) }
+        default: EmptyView()
+        }
+    }
+}
+
+@main
+struct MarsApp: App {
+    init() { signal(SIGPIPE, SIG_IGN) }
+    var body: some Scene {
+        WindowGroup {
+            if let folder = try? Self.directory() {
+                Workspace(home: folder)
+            } else { Text("Cannot open Mars data directory.") }
+        }
+    }
+    static func directory() throws -> URL {
+        let fm = FileManager.default
+        let folder = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("MarsDevelopment")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return folder
+    }
+}

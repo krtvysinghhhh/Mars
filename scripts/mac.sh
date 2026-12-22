@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+test "$(uname -s)" = Darwin
+cargo build --release --locked
+app=target/Mars.app
+mkdir -p "$app/Contents/MacOS"
+cp target/release/mars-core "$app/Contents/MacOS/"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Mars</string>
+<key>CFBundleIdentifier</key><string>dev.mars.workspace</string>
+<key>CFBundleName</key><string>Mars</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+</dict></plist>
+PLIST
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/Mars.swift -o "$app/Contents/MacOS/Mars"
+plutil -lint "$app/Contents/Info.plist"
+codesign --force --sign - "$app/Contents/MacOS/mars-core"
+codesign --force --sign - "$app"
+codesign --verify --strict --deep "$app"

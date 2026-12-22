@@ -16,7 +16,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.88.0 --profile minimal --component rustfmt
+      - run: rustup toolchain install 1.88.0 --profile minimal --component rustfmt,clippy
       - run: sh scripts/verify.sh
+        env:
+          RUSTUP_TOOLCHAIN: 1.88.0
+      - name: Compile and validate local SwiftUI app
+        if: runner.os == 'macOS'
+        run: sh scripts/mac.sh
         env:
           RUSTUP_TOOLCHAIN: 1.88.0
