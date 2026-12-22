@@ -52,33 +52,67 @@ pub fn fits(
         .try_fold(0u64, u64::checked_add)
         .is_some_and(|n| n <= available)
 }
-/// For trusted, static project trees only. This does not sandbox a changing filesystem.
+/// Walk from an explicitly selected directory, pinning every component.
+#[cfg(unix)]
 pub fn preview(root: &Path, relative: &Path) -> io::Result<String> {
-    if relative
-        .components()
-        .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let mut path = root.canonicalize()?;
-    for part in relative.components() {
-        if part.as_os_str().to_string_lossy().starts_with('.') {
-            return Err(io::ErrorKind::PermissionDenied.into());
+    use std::{
+        ffi::CString,
+        fs::{File, OpenOptions},
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+            io::{AsRawFd, FromRawFd},
+        },
+    };
+    let deny = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let mut current = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)?;
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(deny());
+        };
+        let lower = name.to_string_lossy().to_lowercase();
+        if lower.starts_with('.')
+            || ["id_rsa", "id_ed25519", "credentials", "credentials.json"].contains(&lower.as_str())
+            || [".pem", ".p12", ".key", ".pfx"]
+                .iter()
+                .any(|x| lower.ends_with(x))
+        {
+            return Err(deny());
         }
-        path.push(part);
-        if path.symlink_metadata()?.is_symlink() {
-            return Err(io::ErrorKind::PermissionDenied.into());
+        let name = CString::new(name.as_bytes()).map_err(|_| deny())?;
+        let flags = libc::O_RDONLY
+            | libc::O_NOFOLLOW
+            | libc::O_CLOEXEC
+            | libc::O_NONBLOCK
+            | if parts.peek().is_some() {
+                libc::O_DIRECTORY
+            } else {
+                0
+            };
+        // SAFETY: current remains open during openat and name is NUL terminated.
+        let fd = unsafe { libc::openat(current.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
         }
+        // SAFETY: openat returned a fresh owned descriptor.
+        current = unsafe { File::from_raw_fd(fd) };
     }
-    if !path.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
+    let meta = current.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > 65536 {
+        return Err(deny());
     }
     let mut text = String::new();
-    std::fs::File::open(path)?
-        .take(65537)
-        .read_to_string(&mut text)?;
+    current.take(65537).read_to_string(&mut text)?;
     if text.len() > 65536 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(text)
+}
+#[cfg(not(unix))]
+pub fn preview(_: &Path, _: &Path) -> io::Result<String> {
+    Err(io::ErrorKind::Unsupported.into())
 }

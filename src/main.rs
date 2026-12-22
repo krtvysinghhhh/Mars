@@ -26,7 +26,7 @@ fn run() -> Result<(), String> {
         ["ask", provider, model] => {
             let endpoint =
                 Endpoint::named(provider, model).map_err(|_| "Invalid provider or model")?;
-            let key = if *provider == "local" {
+            let key = if endpoint.is_local() {
                 String::new()
             } else {
                 env::var(format!("MARS_{}_KEY", provider.to_ascii_uppercase()))
