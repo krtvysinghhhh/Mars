@@ -46,6 +46,17 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["download", dir, sha, size] => {
+            let url = input()?;
+            let path = mars_core::download::download(
+                url.trim(),
+                dir.as_ref(),
+                sha,
+                size.parse().map_err(|_| "Invalid size")?,
+            )
+            .map_err(|e| format!("Download failed: {e:?}"))?;
+            println!("{}", json!(path));
+        }
         ["chat", path, p, s, provider, model] => {
             let request = input()?;
             let endpoint = Endpoint::named(provider, model).map_err(|_| "Unknown destination")?;

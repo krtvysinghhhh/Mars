@@ -10,6 +10,7 @@ pub enum Error {
     Invalid,
     Network,
     Busy,
+    Integrity,
     Timeout,
     Http(u16),
     Oversize,
