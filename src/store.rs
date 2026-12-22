@@ -1,0 +1,113 @@
+use rusqlite::{params, Connection, OptionalExtension, Result};
+use std::path::Path;
+pub struct Store(Connection);
+impl Store {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let db = Connection::open(path)?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA cache_size=-2048; PRAGMA busy_timeout=3000;")?;
+        let version: i32 = db.query_row("pragma user_version", [], |r| r.get(0))?;
+        if version > 2 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        if version == 0 {
+            db.execute_batch(include_str!("001.sql"))?;
+        }
+        if version < 2 {
+            db.execute_batch(include_str!("002.sql"))?;
+        }
+        Ok(Self(db))
+    }
+    pub fn create(&mut self, p: &str, s: &str, title: &str) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "INSERT INTO project VALUES(?1,?1) ON CONFLICT DO NOTHING",
+            [p],
+        )?;
+        tx.execute(
+            "INSERT INTO session(id,project_id,title) VALUES(?,?,?)",
+            [s, p, title],
+        )?;
+        tx.commit()
+    }
+    pub fn append(&self, p: &str, s: &str, role: &str, body: &str) -> Result<i64> {
+        self.0.query_row("INSERT INTO message(session_id,role,body) SELECT id,?3,?4 FROM session WHERE project_id=?1 AND id=?2 RETURNING id",params![p,s,role,body],|r|r.get(0))
+    }
+    pub fn page(&self, p: &str, s: &str, before: i64) -> Result<Vec<(i64, String, String)>> {
+        let mut q=self.0.prepare("SELECT m.id,role,substr(body,1,512) FROM message m JOIN session s ON s.id=m.session_id WHERE s.project_id=? AND s.id=? AND m.id<? ORDER BY m.id DESC LIMIT 50")?;
+        let rows = q.query_map(params![p, s, before], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        rows.collect()
+    }
+    pub fn flags(&self, p: &str, s: &str, pin: bool, archive: bool) -> Result<bool> {
+        Ok(self.0.execute(
+            "UPDATE session SET pinned=?,archived=? WHERE project_id=? AND id=?",
+            params![pin, archive, p, s],
+        )? == 1)
+    }
+    pub fn branch(&mut self, p: &str, s: &str, new: &str, at: i64) -> Result<()> {
+        let tx = self.0.transaction()?;
+        if tx.execute("INSERT INTO session(id,project_id,title) SELECT ?1,project_id,title FROM session WHERE project_id=?2 AND id=?3 AND EXISTS(SELECT 1 FROM message WHERE session_id=?3 AND id=?4)",params![new,p,s,at])?!=1{return Err(rusqlite::Error::QueryReturnedNoRows)}
+        tx.execute("INSERT INTO message(session_id,role,body) SELECT ?,role,body FROM message WHERE session_id=? AND id<=? ORDER BY id",params![new,s,at])?;
+        tx.commit()
+    }
+    pub fn search(&self, p: &str, text: &str) -> Result<Vec<(i64, String, String)>> {
+        if text.trim().is_empty() {
+            return Ok(vec![]);
+        }
+        let literal = format!("\"{}\"", text.replace('"', "\"\""));
+        let mut q = self.0.prepare(include_str!("search.sql"))?;
+        let rows = q.query_map(&[(":project", p), (":query", literal.as_str())], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        rows.collect()
+    }
+    pub fn remember(
+        &self,
+        p: &str,
+        key: &str,
+        value: &str,
+        source: &str,
+        expires: Option<i64>,
+    ) -> Result<()> {
+        self.0.execute("INSERT INTO memory VALUES(?,?,?,?,?) ON CONFLICT(project_id,name) DO UPDATE SET value=excluded.value,source=excluded.source,expires=excluded.expires",params![p,key.trim().to_lowercase(),value,source,expires])?;
+        Ok(())
+    }
+    pub fn recall(&self, p: &str, key: &str, now: i64) -> Result<Option<String>> {
+        self.0.query_row("SELECT value FROM memory WHERE project_id=? AND name=? AND (expires IS NULL OR expires>?)",params![p,key.trim().to_lowercase(),now],|r|r.get(0)).optional()
+    }
+    pub fn forget(&self, p: &str, key: &str) -> Result<bool> {
+        Ok(self.0.execute(
+            "DELETE FROM memory WHERE project_id=? AND name=?",
+            params![p, key.trim().to_lowercase()],
+        )? == 1)
+    }
+    pub fn schedule(&self, p: &str, description: &str, due: i64) -> Result<i64> {
+        self.0.query_row(
+            "INSERT INTO task(project_id,description,due) VALUES(?,?,?) RETURNING id",
+            params![p, description, due],
+            |r| r.get(0),
+        )
+    }
+    pub fn claim(&self, p: &str, now: i64) -> Result<Option<(i64, String)>> {
+        self.0.query_row("UPDATE task SET state='running' WHERE id=(SELECT id FROM task WHERE project_id=? AND state='waiting' AND due<=? ORDER BY due,id LIMIT 1) RETURNING id,description",params![p,now],|r|Ok((r.get(0)?,r.get(1)?))).optional()
+    }
+    pub fn finish(&self, p: &str, id: i64, state: &str, outcome: &str) -> Result<bool> {
+        Ok(self.0.execute("UPDATE task SET state=?1,outcome=?2 WHERE project_id=?3 AND id=?4 AND ((state='running' AND ?1 IN ('done','failed','cancelled')) OR (state='waiting' AND ?1='cancelled'))",params![state,outcome,p,id])?==1)
+    }
+    pub fn document(&self, p: &str, title: &str, body: &str) -> Result<i64> {
+        self.0.query_row(
+            "INSERT INTO source(project_id,title,body) VALUES(?,?,?) RETURNING id",
+            params![p, title, body],
+            |r| r.get(0),
+        )
+    }
+    pub fn excerpts(&self, p: &str, term: &str) -> Result<Vec<(i64, String, String)>> {
+        if term.trim().is_empty() {
+            return Ok(vec![]);
+        }
+        let mut q=self.0.prepare("SELECT id,substr(title,1,200),substr(body,max(1,instr(lower(body),lower(?1))-80),240) FROM source WHERE project_id=?2 AND instr(lower(body),lower(?1))>0 ORDER BY id LIMIT 10")?;
+        let rows = q.query_map(params![term, p], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+}

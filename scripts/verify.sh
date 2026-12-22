@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+cargo fmt --check
+cargo build --locked
+cargo test --locked
+python3 tests/storage.py
+python3 tests/cli.py
+cargo build --release --locked
+PROFILE=release python3 tests/cli.py

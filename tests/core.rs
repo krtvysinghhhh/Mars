@@ -1,0 +1,182 @@
+use mars_core::{mars_pressure, policy::*, provider::*, store::Store};
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::atomic::{AtomicBool, Ordering},
+};
+fn db() -> Store {
+    let mut d = Store::open(":memory:").unwrap();
+    d.create("p", "a", "alpha").unwrap();
+    d.create("q", "b", "beta").unwrap();
+    d
+}
+#[test]
+fn branch_is_snapshot() {
+    let mut d = db();
+    let n = d.append("p", "a", "user", "first").unwrap();
+    d.append("p", "a", "assistant", "second").unwrap();
+    d.branch("p", "a", "copy", n).unwrap();
+    assert_eq!(d.page("p", "copy", i64::MAX).unwrap().len(), 1);
+    assert!(d.branch("q", "a", "leak", n).is_err());
+    assert!(d.append("p", "b", "user", "wrong").is_err());
+    assert!(!d.flags("p", "b", true, true).unwrap());
+    assert_eq!(d.search("p", "first").unwrap().len(), 2);
+    assert!(d.search("q", "first").unwrap().is_empty());
+    assert!(d.search("p", "first OR second").unwrap().is_empty());
+}
+#[test]
+fn memory() {
+    let d = db();
+    d.remember("p", "Mood", "sad", "user", None).unwrap();
+    d.remember("p", " mood ", "happy", "user", Some(10))
+        .unwrap();
+    assert_eq!(d.recall("p", "mood", 9).unwrap().as_deref(), Some("happy"));
+    assert_eq!(d.recall("q", "mood", 9).unwrap(), None);
+    assert_eq!(d.recall("p", "mood", 10).unwrap(), None);
+    assert!(d.forget("p", "mood").unwrap());
+    assert!(!d.forget("p", "mood").unwrap());
+}
+#[test]
+fn tasks() {
+    let d = db();
+    let id = d.schedule("p", "review", 9).unwrap();
+    assert_eq!(d.claim("p", 8).unwrap(), None);
+    assert_eq!(d.claim("q", 9).unwrap(), None);
+    assert_eq!(d.claim("p", 9).unwrap().unwrap().0, id);
+    assert_eq!(d.claim("p", 9).unwrap(), None);
+    assert!(!d.finish("q", id, "done", "").unwrap());
+    assert!(d.finish("p", id, "done", "ok").unwrap());
+    assert!(!d.finish("p", id, "failed", "oops").unwrap());
+}
+#[test]
+fn citation() {
+    let d = db();
+    let id = d.document("p", "notes", "Find Mars here").unwrap();
+    assert_eq!(d.excerpts("p", "mars").unwrap()[0].0, id);
+    assert!(d.excerpts("q", "mars").unwrap().is_empty());
+}
+#[test]
+fn limits() {
+    assert!(fits(8, 2, &[1], 3, 1, 1));
+    assert!(!fits(8, 2, &[1], 4, 1, 1));
+    assert!(!fits(8, 2, &[], u64::MAX, 1, 1));
+    assert_eq!(mars_pressure(100000001), 4);
+    assert_eq!(mars_pressure(92000000), 3);
+}
+#[test]
+fn locality() {
+    let m = |name, local, approved, cost| Model {
+        name,
+        local,
+        approved,
+        cost,
+        latency_ms: 20,
+        quality: 80,
+        context: 100,
+    };
+    let models = [
+        m("blocked", true, false, Some(0)),
+        m("unknown", false, true, None),
+        m("cloud", false, true, Some(1)),
+        m("local", true, true, Some(2)),
+    ];
+    assert_eq!(choose(&models, Mode::LocalOnly, 99, 2), Some("local"));
+    assert_eq!(choose(&models, Mode::Cheapest, 99, 2), Some("cloud"));
+    assert_eq!(choose(&models, Mode::Quality, 101, 2), None);
+}
+#[test]
+fn preview_scope() {
+    for path in ["../README.md", ".git/config", "/etc/passwd"] {
+        assert!(preview(".".as_ref(), path.as_ref()).is_err())
+    }
+    assert!(preview(".".as_ref(), "src/lib.rs".as_ref())
+        .unwrap()
+        .contains("mars_pressure"));
+}
+#[test]
+fn destinations() {
+    assert!(Endpoint::custom("http://example.org").is_err());
+    assert!(Endpoint::custom("https://me@example.org").is_err());
+    assert!(Endpoint::named("gemini", "../unsafe").is_err());
+    assert_eq!(
+        Endpoint::local(1)
+            .unwrap()
+            .stream("m", "secret", "x", &AtomicBool::new(false), |_| {}),
+        Err(Error::Invalid)
+    );
+}
+#[test]
+fn partial_and_cancel() {
+    let c = AtomicBool::new(false);
+    assert_eq!(
+        decode(Format::Chat, &b"data: {}\n"[..], &c, |_| {}),
+        Err(Error::Interrupted)
+    );
+    assert_eq!(
+        decode(Format::Chat, &b"data: {\n"[..], &c, |_| {}),
+        Err(Error::Protocol)
+    );
+    assert_eq!(
+        decode(Format::Chat, &vec![b'a'; 65537][..], &c, |_| {}),
+        Err(Error::Oversize)
+    );
+    let input = b"data: {\"delta\":{\"text\":\"hello\"}}\n\ndata: {\"type\":\"message_stop\"}\n";
+    assert_eq!(
+        decode(Format::Claude, &input[..], &c, |_| c
+            .store(true, Ordering::Release)),
+        Err(Error::Cancelled)
+    );
+}
+#[test]
+fn gemini() {
+    let data=br#"data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"hidden"},{"text":"answer"}]},"finishReason":"STOP"}]}
+"#;
+    let mut result = String::new();
+    decode(Format::Gemini, &data[..], &AtomicBool::new(false), |s| {
+        result.push_str(s)
+    })
+    .unwrap();
+    assert_eq!(result, "answer");
+}
+#[test]
+fn loopback_stream() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let worker = std::thread::spawn(move || {
+        let (mut socket, _) = server.accept().unwrap();
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            let mut b = [0];
+            socket.read_exact(&mut b).unwrap();
+            bytes.push(b[0]);
+        }
+        let headers = String::from_utf8(bytes).unwrap().to_lowercase();
+        assert!(headers.starts_with("post /v1/chat/completions "));
+        assert!(!headers.contains("authorization:"));
+        let len: usize = headers
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut body = vec![0; len];
+        socket.read_exact(&mut body).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["messages"][0]["content"],
+            "hello"
+        );
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n").unwrap();
+    });
+    let mut result = String::new();
+    Endpoint::local(port)
+        .unwrap()
+        .stream("test", "", "hello", &AtomicBool::new(false), |s| {
+            result.push_str(s)
+        })
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(result, "hi");
+}

@@ -1,6 +1,6 @@
 # Mars
 
-Offline-first AI workspace for Apple Silicon. The first development milestone covers storage and performance measurement. This repository currently contains a working SQLite storage prototype and the [engineering specification](SPEC.md). There is no runnable desktop app yet.
+Development build of an offline-first AI workspace for Apple Silicon. This branch includes a Rust CLI and library. See the [specification](SPEC.md) for the intended product and [implementation status](reports/STATUS.md) for current limits.
 
 ## Reproduce the storage checks
 
@@ -12,3 +12,39 @@ Use Python 3.9+ with SQLite FTS5. Python is used only for development tests. Run
 Tests cover project-scoped retrieval, edit indexing, cascading deletion, rollback and bounded paging. The benchmark builds a fresh temporary WAL database of 100,000 short synthetic messages and times 200 queries per operation after insertion. Search terms each match 100 messages and return 50 previews. See [the first Linux measurement](reports/storage-linux.json). This measures warm database queries including Python row conversion. It excludes rendering, inference, startup and full client memory.
 
 The initial migration expects a fresh database. Use synthetic data only during this phase. License selection is pending dependency review.
+
+## Run the development build
+
+Install Rust with rustfmt, Python 3 with SQLite FTS5, and a native C build toolchain. Rust 1.88 was used for development. Run these commands in the repository root.
+
+    sh scripts/verify.sh
+    bin=target/release/mars-core
+    db=$(mktemp -d)/demo.sqlite
+    "$bin" db "$db" demo create first
+    printf 'Which model is loaded?' | "$bin" db "$db" demo append first user
+    "$bin" db "$db" demo history first
+    "$bin" db "$db" demo find model
+    printf 'Concise' | "$bin" db "$db" demo remember style
+    "$bin" db "$db" demo recall style
+    "$bin" db "$db" demo forget style
+    printf 'Mars has two moons.' | "$bin" db "$db" demo import Notes
+    "$bin" db "$db" demo cite moons
+    "$bin" preview . src/lib.rs
+
+Only use disposable data. This development database stores plaintext. Search returns up to 50 message previews. Cite returns up to ten literal excerpts with document IDs and titles.
+
+### Single-turn inference
+
+With a trusted OpenAI-compatible server already running on 127.0.0.1 port 8080, substitute a supported model ID.
+
+    printf 'What is a compiler?' | target/release/mars-core ask local MODEL_ID
+
+For a trusted llama.cpp installation, use an absolute executable path and an existing plain text prompt file. This runs a separate process with inherited terminal output, a 2048-token context and up to 256 generated tokens. Only use trusted models that fit the device. The header check does not establish safety or model compatibility.
+
+    target/release/mars-core gguf /absolute/path/to/llama-completion model.gguf prompt.txt
+
+To explicitly send stdin to a cloud provider, set only the matching environment variable in a trusted shell. The pattern is MARS_PROVIDER_KEY in uppercase, for example MARS_ANTHROPIC_KEY. Never put secrets in project files. Supported experimental names are openai, anthropic, gemini, xai, groq, mistral, deepseek and openrouter. Requests can incur charges. No automatic cloud fallback occurs.
+
+    printf 'Explain the water cycle.' | target/release/mars-core ask anthropic MODEL_ID
+
+The ask command sends only its stdin prompt and does not load or save history. The local database commands run separately. Run checks using synthetic data before trying any provider.
