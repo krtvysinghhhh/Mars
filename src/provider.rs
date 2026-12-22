@@ -42,6 +42,9 @@ impl Endpoint {
         }
         let mut format = Format::Chat;
         let url = match name {
+            port if port.starts_with("local:") => {
+                return Self::local(port[6..].parse().map_err(|_| Error::Invalid)?)
+            }
             "anthropic" => {
                 format = Format::Claude;
                 "https://api.anthropic.com/v1/messages".into()

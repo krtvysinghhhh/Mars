@@ -6,7 +6,7 @@ impl Store {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA cache_size=-2048; PRAGMA busy_timeout=3000;")?;
         let version: i32 = db.query_row("pragma user_version", [], |r| r.get(0))?;
-        if version > 3 {
+        if version > 4 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version == 0 {
@@ -17,6 +17,9 @@ impl Store {
         }
         if version < 3 {
             db.execute_batch(include_str!("003.sql"))?;
+        }
+        if version < 4 {
+            db.execute_batch(include_str!("004.sql"))?;
         }
         Ok(Self(db))
     }
@@ -143,30 +146,28 @@ impl Store {
     pub fn edit(&self, p: &str, id: i64, text: &str) -> Result<bool> {
         Ok(self.0.execute("UPDATE message SET body=? WHERE id=? AND session_id IN (SELECT id FROM session WHERE project_id=?) AND role='user'",params![text,id,p])?==1)
     }
-    pub fn begin_turn(&mut self, p: &str, s: &str, text: &str) -> Result<()> {
+    pub fn begin_turn(&mut self, p: &str, s: &str, text: &str) -> Result<i64> {
         let tx = self.0.transaction()?;
-        if tx.execute(
-            "INSERT INTO draft(session_id) SELECT id FROM session WHERE project_id=? AND id=?",
-            params![p, s],
-        )? != 1
-        {
-            return Err(rusqlite::Error::QueryReturnedNoRows);
-        }
+        let id:i64=tx.query_row("INSERT INTO message(session_id,role,body) SELECT id,'user',?3 FROM session WHERE project_id=?1 AND id=?2 RETURNING id",params![p,s,text],|r|r.get(0))?;
         tx.execute(
-            "INSERT INTO message(session_id,role,body) VALUES(?,'user',?)",
-            params![s, text],
+            "INSERT INTO draft(session_id,turn_id) VALUES(?,?)",
+            params![s, id],
         )?;
-        tx.commit()
+        tx.commit()?;
+        Ok(id)
     }
-    pub fn checkpoint(&self, p: &str, s: &str, text: &str) -> Result<bool> {
-        Ok(self.0.execute("UPDATE draft SET body=?,updated=unixepoch() WHERE session_id=? AND session_id IN(SELECT id FROM session WHERE project_id=?) AND length(CAST(?1 AS BLOB))<=1048576",params![text,s,p])?==1)
+    pub fn checkpoint(&self, p: &str, s: &str, turn: i64, text: &str) -> Result<bool> {
+        if text.len() > 1048576 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(self.0.execute("UPDATE draft SET body=?,updated=unixepoch() WHERE session_id=? AND turn_id=? AND session_id IN(SELECT id FROM session WHERE project_id=?)",params![text,s,turn,p])?==1)
     }
     pub fn draft(&self, p: &str, s: &str) -> Result<Option<String>> {
         self.0.query_row("SELECT body FROM draft JOIN session ON session.id=draft.session_id WHERE project_id=? AND session_id=?",params![p,s],|r|r.get(0)).optional()
     }
-    pub fn close_turn(&mut self, p: &str, s: &str, save: bool) -> Result<()> {
+    pub fn close_turn(&mut self, p: &str, s: &str, turn: Option<i64>, save: bool) -> Result<()> {
         let tx = self.0.transaction()?;
-        let body:String=tx.query_row("DELETE FROM draft WHERE session_id=? AND session_id IN (SELECT id FROM session WHERE project_id=?) RETURNING body",params![s,p],|r|r.get(0))?;
+        let body:String=tx.query_row("DELETE FROM draft WHERE session_id=?1 AND session_id IN (SELECT id FROM session WHERE project_id=?2) AND (?3 IS NULL OR turn_id=?3) RETURNING body",params![s,p,turn],|r|r.get(0))?;
         if save {
             tx.execute(
                 "INSERT INTO message(session_id,role,body) VALUES(?,'assistant',?)",

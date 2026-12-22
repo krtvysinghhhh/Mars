@@ -62,7 +62,8 @@ fn run() -> Result<(), String> {
             let endpoint = Endpoint::named(provider, model).map_err(|_| "Unknown destination")?;
             let key = credential(provider, &endpoint)?;
             let mut db = Store::open(path).map_err(|e| e.to_string())?;
-            db.begin_turn(p, s, &request)
+            let turn = db
+                .begin_turn(p, s, &request)
                 .map_err(|_| "Cannot start turn. Check session or recover existing draft.")?;
             let cancel = AtomicBool::new(false);
             let mut answer = String::new();
@@ -78,7 +79,7 @@ fn run() -> Result<(), String> {
                 let first = answer.is_empty();
                 answer.push_str(delta);
                 if first || last.elapsed() >= std::time::Duration::from_millis(500) {
-                    if !matches!(db.checkpoint(p, s, &answer), Ok(true)) {
+                    if !matches!(db.checkpoint(p, s, turn, &answer), Ok(true)) {
                         failed = true;
                         cancel.store(true, std::sync::atomic::Ordering::Release);
                         return;
@@ -90,14 +91,19 @@ fn run() -> Result<(), String> {
                     cancel.store(true, std::sync::atomic::Ordering::Release)
                 }
             });
-            if !db.checkpoint(p, s, &answer).map_err(|e| e.to_string())? || failed {
+            if !db
+                .checkpoint(p, s, turn, &answer)
+                .map_err(|e| e.to_string())?
+                || failed
+            {
                 return Err("Turn interrupted. Inspect draft.".into());
             }
             result.map_err(|e| format!("Request failed: {e:?}. Inspect draft."))?;
             if answer.is_empty() {
                 return Err("Empty response. Inspect draft.".into());
             }
-            db.close_turn(p, s, true).map_err(|e| e.to_string())?;
+            db.close_turn(p, s, Some(turn), true)
+                .map_err(|e| e.to_string())?;
         }
 
         ["gguf", binary, model, prompt] => {
@@ -140,8 +146,8 @@ fn run() -> Result<(), String> {
                     .map(|x| json!(x)),
                 ("page", [s, before]) => db.page(p, s, number(before)?).map(|x| json!(x)),
                 ("draft", [s]) => db.draft(p, s).map(|x| json!(x)),
-                ("recover", [s]) => db.close_turn(p, s, true).map(|_| json!(true)),
-                ("discard", [s]) => db.close_turn(p, s, false).map(|_| json!(true)),
+                ("recover", [s]) => db.close_turn(p, s, None, true).map(|_| json!(true)),
+                ("discard", [s]) => db.close_turn(p, s, None, false).map(|_| json!(true)),
                 ("memories", []) => db.memories(p, now()?).map(|x| json!(x)),
                 ("schedule", [due, priority, dep]) => db
                     .enqueue(

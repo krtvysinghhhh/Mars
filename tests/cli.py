@@ -69,6 +69,41 @@ class CLI(unittest.TestCase):
         self.assertEqual(self.call("events", str(task)), ["waiting", "running", "done"])
         self.assertEqual(self.call("reap"), 0)
 
+    def test_stream_commit_and_fault(self):
+        from http.server import HTTPServer, BaseHTTPRequestHandler
+        from threading import Thread
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(b'data: {"choices":[{"delta":{"content":"answer"}}]}\n\n')
+                if body["messages"][0]["content"] == "ok":
+                    self.wfile.write(b'data: [DONE]\n\n')
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                cmd = [BIN, "chat", self.db, "p", "s", f"local:{server.server_port}", "fake"]
+                result = subprocess.run(cmd, input="ok", text=True, capture_output=True, timeout=8)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "answer")
+                self.assertEqual(self.call("history", "s")[0][1:], ["assistant", "answer"])
+                result = subprocess.run(cmd, input="fault", text=True, capture_output=True, timeout=8)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.call("draft", "s"), "answer")
+                self.assertEqual(self.call("history", "s")[0][1:], ["user", "fault"])
+                self.assertTrue(self.call("discard", "s"))
+            finally:
+                server.shutdown()
+                thread.join()
+
     def test_worker_contract(self):
         launcher = self.root / "worker"
         launcher.write_text('#!/bin/sh\ntest -z "$MARS_TEST_KEY" && test "$1" = -m && test "$3" = -f && cat "$4"\n')
