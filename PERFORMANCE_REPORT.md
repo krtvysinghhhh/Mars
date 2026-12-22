@@ -17,3 +17,7 @@ The stalled mock request cancelled in 22.13 ms in one Linux run of cargo test --
 python3 tests/storage.py bench uses 100,000 synthetic messages and 200 warm samples per query. Search p95 was 0.937 ms in the original fixture, 5.779 ms under load and 2.096 ms on repeat. Page p95 on repeat was 0.427 ms. The repeat was slower than the original. This harness measures migration 001 queries only. See reports/storage-repeat.json. No end-to-end speed gain is established. The 100,000,000-byte client gate remains open.
 
 Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+
+## End-to-end CLI search
+
+At c2effff on Linux, python3 scripts/bench_cli.py created a v1 database of 100,000 messages, ran one release CLI search including migration to v4 (35.21 ms), then launched 30 more CLI processes for distinct searches. The median including process startup and JSON decoding was 13.58 ms, p95 39.35 ms and maximum 49.48 ms. Every result page had 50 rows from the expected session and term. SQLite integrity_check passed. See reports/cli-linux.json. The earlier informal CLI p95 was 19.48 ms under different conditions. Timing varies with host load and the migration trial is new. A controlled regression investigation is open.
