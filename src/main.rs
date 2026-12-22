@@ -1,3 +1,30 @@
+use serde_json::json;
+fn number(s: &str) -> Result<i64, String> {
+    s.parse().map_err(|_| "Expected integer".into())
+}
+fn now() -> Result<i64, String> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "Clock error")?
+        .as_secs() as i64)
+}
+fn credential(provider: &str, endpoint: &Endpoint) -> Result<String, String> {
+    Ok(if endpoint.is_local() {
+        String::new()
+    } else {
+        env::var(format!("MARS_{}_KEY", provider.to_ascii_uppercase()))
+            .map_err(|_| "Missing provider-specific key")?
+    })
+}
+fn output(out: &mut impl Write, s: &str) -> bool {
+    let safe: String = s
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    out.write_all(safe.as_bytes())
+        .and_then(|_| out.flush())
+        .is_ok()
+}
 use mars_core::{provider::Endpoint, store::Store};
 use std::{
     env,
@@ -19,6 +46,49 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["chat", path, p, s, provider, model] => {
+            let request = input()?;
+            let endpoint = Endpoint::named(provider, model).map_err(|_| "Unknown destination")?;
+            let key = credential(provider, &endpoint)?;
+            let mut db = Store::open(path).map_err(|e| e.to_string())?;
+            db.begin_turn(p, s, &request)
+                .map_err(|_| "Cannot start turn. Check session or recover existing draft.")?;
+            let cancel = AtomicBool::new(false);
+            let mut answer = String::new();
+            let mut last = std::time::Instant::now();
+            let mut out = io::stdout().lock();
+            let mut failed = false;
+            let result = endpoint.stream(model, &key, &request, &cancel, |delta| {
+                if answer.len() + delta.len() > 1048576 {
+                    failed = true;
+                    cancel.store(true, std::sync::atomic::Ordering::Release);
+                    return;
+                }
+                let first = answer.is_empty();
+                answer.push_str(delta);
+                if first || last.elapsed() >= std::time::Duration::from_millis(500) {
+                    if !matches!(db.checkpoint(p, s, &answer), Ok(true)) {
+                        failed = true;
+                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                        return;
+                    }
+                    last = std::time::Instant::now();
+                }
+                if !output(&mut out, delta) {
+                    failed = true;
+                    cancel.store(true, std::sync::atomic::Ordering::Release)
+                }
+            });
+            if !db.checkpoint(p, s, &answer).map_err(|e| e.to_string())? || failed {
+                return Err("Turn interrupted. Inspect draft.".into());
+            }
+            result.map_err(|e| format!("Request failed: {e:?}. Inspect draft."))?;
+            if answer.is_empty() {
+                return Err("Empty response. Inspect draft.".into());
+            }
+            db.close_turn(p, s, true).map_err(|e| e.to_string())?;
+        }
+
         ["gguf", binary, model, prompt] => {
             mars_core::local::complete(binary.as_ref(), model.as_ref(), prompt.as_ref())
                 .map_err(|e| e.to_string())?
@@ -26,25 +96,12 @@ fn run() -> Result<(), String> {
         ["ask", provider, model] => {
             let endpoint =
                 Endpoint::named(provider, model).map_err(|_| "Invalid provider or model")?;
-            let key = if endpoint.is_local() {
-                String::new()
-            } else {
-                env::var(format!("MARS_{}_KEY", provider.to_ascii_uppercase()))
-                    .map_err(|_| "Missing provider-specific key")?
-            };
+            let key = credential(provider, &endpoint)?;
             let cancel = AtomicBool::new(false);
             let mut out = io::stdout().lock();
             endpoint
                 .stream(model, &key, &input()?, &cancel, |s| {
-                    let safe: String = s
-                        .chars()
-                        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-                        .collect();
-                    if out
-                        .write_all(safe.as_bytes())
-                        .and_then(|_| out.flush())
-                        .is_err()
-                    {
+                    if !output(&mut out, s) {
                         cancel.store(true, std::sync::atomic::Ordering::Release)
                     }
                 })
@@ -59,6 +116,42 @@ fn run() -> Result<(), String> {
         ["db", path, p, op, rest @ ..] => {
             let mut db = Store::open(path).map_err(|e| e.to_string())?;
             let result = match (*op, rest) {
+                ("read", [id]) => db.message(p, number(id)?).map(|x| json!(x)),
+                ("edit", [id]) => db.edit(p, number(id)?, &input()?).map(|x| json!(x)),
+                ("branch", [s, new, id]) => db.branch(p, s, new, number(id)?).map(|_| json!(true)),
+                ("flags", [s, pin, archive]) => db
+                    .flags(
+                        p,
+                        s,
+                        pin.parse().map_err(|_| "Expected boolean")?,
+                        archive.parse().map_err(|_| "Expected boolean")?,
+                    )
+                    .map(|x| json!(x)),
+                ("page", [s, before]) => db.page(p, s, number(before)?).map(|x| json!(x)),
+                ("draft", [s]) => db.draft(p, s).map(|x| json!(x)),
+                ("recover", [s]) => db.close_turn(p, s, true).map(|_| json!(true)),
+                ("discard", [s]) => db.close_turn(p, s, false).map(|_| json!(true)),
+                ("memories", []) => db.memories(p, now()?).map(|x| json!(x)),
+                ("schedule", [due, priority, dep]) => db
+                    .enqueue(
+                        p,
+                        &input()?,
+                        number(due)?,
+                        priority.parse().map_err(|_| "Invalid priority")?,
+                        if *dep == "-" {
+                            None
+                        } else {
+                            Some(number(dep)?)
+                        },
+                    )
+                    .map(|id| json!(id)),
+                ("claim", []) => db.claim(p, now()?).map(|x| json!(x)),
+                ("events", [id]) => db.events(p, number(id)?).map(|x| json!(x)),
+                ("reap", []) => db.recover(p, now()?).map(|x| json!(x)),
+                ("finish", [id, state]) => db
+                    .finish(p, number(id)?, state, &input()?)
+                    .map(|x| json!(x)),
+
                 ("create", [s]) => db.create(p, s, s).map(|_| serde_json::json!(true)),
                 ("append", [s, role]) => db
                     .append(p, s, role, &input()?)

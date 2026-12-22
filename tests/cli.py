@@ -44,6 +44,31 @@ class CLI(unittest.TestCase):
         doc = self.call("import", "Notes", text="M2 system")
         self.assertEqual(self.call("cite", "m2"), [[doc, "Notes", "M2 system"]])
 
+    def test_interrupted_turn(self):
+        # Seed the same committed checkpoint left behind when a process exits.
+        self.call("history", "s")
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO draft(session_id,body) VALUES('s','partial')")
+        self.assertEqual(self.call("draft", "s"), "partial")
+        self.assertTrue(self.call("recover", "s"))
+        self.assertIsNone(self.call("draft", "s"))
+        self.assertEqual(self.call("read", "2"), "partial")
+        self.assertTrue(self.call("edit", "1", text="revised"))
+        self.assertTrue(self.call("branch", "s", "fork", "1"))
+        self.assertEqual(self.call("history", "fork")[0][2], "revised")
+        self.assertTrue(self.call("flags", "fork", "true", "false"))
+        self.assertEqual(len(self.call("page", "s", "2")), 1)
+
+    def test_concurrent_claim(self):
+        import concurrent.futures
+        task = self.call("schedule", "0", "5", "-", text="once")
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            claims = list(pool.map(lambda _: self.call("claim"), range(4)))
+        self.assertEqual([x for x in claims if x], [[task, "once"]])
+        self.assertTrue(self.call("finish", str(task), "done", text="reviewed"))
+        self.assertEqual(self.call("events", str(task)), ["waiting", "running", "done"])
+        self.assertEqual(self.call("reap"), 0)
+
     def test_worker_contract(self):
         launcher = self.root / "worker"
         launcher.write_text('#!/bin/sh\ntest -z "$MARS_TEST_KEY" && test "$1" = -m && test "$3" = -f && cat "$4"\n')

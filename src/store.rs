@@ -6,7 +6,7 @@ impl Store {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA cache_size=-2048; PRAGMA busy_timeout=3000;")?;
         let version: i32 = db.query_row("pragma user_version", [], |r| r.get(0))?;
-        if version > 2 {
+        if version > 3 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version == 0 {
@@ -14,6 +14,9 @@ impl Store {
         }
         if version < 2 {
             db.execute_batch(include_str!("002.sql"))?;
+        }
+        if version < 3 {
+            db.execute_batch(include_str!("003.sql"))?;
         }
         Ok(Self(db))
     }
@@ -90,7 +93,7 @@ impl Store {
         )
     }
     pub fn claim(&self, p: &str, now: i64) -> Result<Option<(i64, String)>> {
-        self.0.query_row("UPDATE task SET state='running' WHERE id=(SELECT id FROM task WHERE project_id=? AND state='waiting' AND due<=? ORDER BY due,id LIMIT 1) RETURNING id,description",params![p,now],|r|Ok((r.get(0)?,r.get(1)?))).optional()
+        self.0.query_row("UPDATE task SET state='running', lease_until=?2+300 WHERE id=(SELECT t.id FROM task t WHERE t.project_id=?1 AND t.state='waiting' AND t.due<=?2 AND (t.dependency IS NULL OR EXISTS(SELECT 1 FROM task d WHERE d.id=t.dependency AND d.project_id=t.project_id AND d.state='done')) ORDER BY priority DESC,due,id LIMIT 1) RETURNING id,description",params![p,now],|r|Ok((r.get(0)?,r.get(1)?))).optional()
     }
     pub fn finish(&self, p: &str, id: i64, state: &str, outcome: &str) -> Result<bool> {
         Ok(self.0.execute("UPDATE task SET state=?1,outcome=?2 WHERE project_id=?3 AND id=?4 AND ((state='running' AND ?1 IN ('done','failed','cancelled')) OR (state='waiting' AND ?1='cancelled'))",params![state,outcome,p,id])?==1)
@@ -108,6 +111,73 @@ impl Store {
         }
         let mut q=self.0.prepare("SELECT id,substr(title,1,200),substr(body,max(1,instr(lower(body),lower(?1))-80),240) FROM source WHERE project_id=?2 AND instr(lower(body),lower(?1))>0 ORDER BY id LIMIT 10")?;
         let rows = q.query_map(params![term, p], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+    pub fn enqueue(
+        &self,
+        p: &str,
+        text: &str,
+        due: i64,
+        priority: i32,
+        dependency: Option<i64>,
+    ) -> Result<i64> {
+        self.0.query_row(
+            "INSERT INTO task(project_id,description,due,priority,dependency)
+ SELECT ?1,?2,?3,?4,?5 WHERE ?5 IS NULL OR EXISTS(SELECT 1 FROM task WHERE id=?5 AND project_id=?1)
+ RETURNING id",
+            params![p, text, due, priority, dependency],
+            |r| r.get(0),
+        )
+    }
+    pub fn recover(&self, p: &str, now: i64) -> Result<usize> {
+        self.0.execute("UPDATE task SET state='failed',outcome='Expired lease. Review effects before retry.' WHERE project_id=? AND state='running' AND lease_until<=?",params![p,now])
+    }
+    pub fn events(&self, p: &str, id: i64) -> Result<Vec<String>> {
+        let mut q=self.0.prepare("SELECT e.state FROM task_event e JOIN task t ON t.id=e.task_id WHERE t.project_id=? AND e.task_id=? ORDER BY e.seq")?;
+        let rows = q.query_map(params![p, id], |r| r.get(0))?;
+        rows.collect()
+    }
+    pub fn message(&self, p: &str, id: i64) -> Result<String> {
+        self.0.query_row("SELECT m.body FROM message m JOIN session s ON m.session_id=s.id WHERE s.project_id=? AND m.id=? AND length(CAST(m.body AS BLOB))<=1048576",params![p,id],|r|r.get(0))
+    }
+    pub fn edit(&self, p: &str, id: i64, text: &str) -> Result<bool> {
+        Ok(self.0.execute("UPDATE message SET body=? WHERE id=? AND session_id IN (SELECT id FROM session WHERE project_id=?) AND role='user'",params![text,id,p])?==1)
+    }
+    pub fn begin_turn(&mut self, p: &str, s: &str, text: &str) -> Result<()> {
+        let tx = self.0.transaction()?;
+        if tx.execute(
+            "INSERT INTO draft(session_id) SELECT id FROM session WHERE project_id=? AND id=?",
+            params![p, s],
+        )? != 1
+        {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        tx.execute(
+            "INSERT INTO message(session_id,role,body) VALUES(?,'user',?)",
+            params![s, text],
+        )?;
+        tx.commit()
+    }
+    pub fn checkpoint(&self, p: &str, s: &str, text: &str) -> Result<bool> {
+        Ok(self.0.execute("UPDATE draft SET body=?,updated=unixepoch() WHERE session_id=? AND session_id IN(SELECT id FROM session WHERE project_id=?) AND length(CAST(?1 AS BLOB))<=1048576",params![text,s,p])?==1)
+    }
+    pub fn draft(&self, p: &str, s: &str) -> Result<Option<String>> {
+        self.0.query_row("SELECT body FROM draft JOIN session ON session.id=draft.session_id WHERE project_id=? AND session_id=?",params![p,s],|r|r.get(0)).optional()
+    }
+    pub fn close_turn(&mut self, p: &str, s: &str, save: bool) -> Result<()> {
+        let tx = self.0.transaction()?;
+        let body:String=tx.query_row("DELETE FROM draft WHERE session_id=? AND session_id IN (SELECT id FROM session WHERE project_id=?) RETURNING body",params![s,p],|r|r.get(0))?;
+        if save {
+            tx.execute(
+                "INSERT INTO message(session_id,role,body) VALUES(?,'assistant',?)",
+                params![s, body],
+            )?;
+        }
+        tx.commit()
+    }
+    pub fn memories(&self, p: &str, now: i64) -> Result<Vec<(String, String, String)>> {
+        let mut q=self.0.prepare("SELECT name,value,substr(source,1,256) FROM memory WHERE project_id=? AND (expires IS NULL OR expires>?) ORDER BY name LIMIT 100")?;
+        let rows = q.query_map(params![p, now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect()
     }
 }
