@@ -1,10 +1,10 @@
 # Mars
 
-Development build of an offline-first AI workspace for Apple Silicon. This branch includes a Rust CLI and library. See the [specification](SPEC.md) for the intended product and [implementation status](reports/STATUS.md) for current limits.
+Development build of an offline-first AI workspace for Apple Silicon. This branch includes a Rust CLI, library and experimental SwiftUI workspace. See the [specification](SPEC.md) for the intended product and [implementation status](reports/STATUS.md) for current limits.
 
 ## Reproduce the storage checks
 
-Use Python 3.9+ with SQLite FTS5. Python is used only for development tests. Run from the repository root.
+Use Python 3.11+ with SQLite FTS5. Python is used only for development tests. Run from the repository root.
 
     python3 tests/storage.py -v
     python3 tests/storage.py bench
@@ -15,7 +15,7 @@ The initial migration expects a fresh database. Use synthetic data only during t
 
 ## Run the development build
 
-Install Rust with rustfmt, Python 3 with SQLite FTS5, and a native C build toolchain. Rust 1.88 was used for development. Run these commands in the repository root.
+Install Rust with rustfmt and Clippy, Python 3 with SQLite FTS5, and a native C build toolchain. Rust 1.88 was used for development. Run these commands in the repository root.
 
     sh scripts/verify.sh
     bin=target/release/mars-core
@@ -43,8 +43,28 @@ For a trusted llama.cpp installation, use an absolute executable path and an exi
 
     target/release/mars-core gguf /absolute/path/to/llama-completion model.gguf prompt.txt
 
-To explicitly send stdin to a cloud provider, set only the matching environment variable in a trusted shell. The pattern is MARS_PROVIDER_KEY in uppercase, for example MARS_ANTHROPIC_KEY. Never put secrets in project files. Supported experimental names are openai, anthropic, gemini, xai, groq, mistral, deepseek and openrouter. Requests can incur charges. No automatic cloud fallback occurs.
+To explicitly send stdin to a cloud provider, set only the matching environment variable in a trusted shell. The pattern is MARS_PROVIDER_KEY in uppercase, for example MARS_ANTHROPIC_KEY. Never put secrets in project files. Supported experimental names are openai, anthropic, gemini, xai, groq, mistral, deepseek openrouter, together, fireworks and huggingface. Requests can incur charges. No automatic cloud fallback occurs.
 
     printf 'Explain the water cycle.' | target/release/mars-core ask anthropic MODEL_ID
 
 The ask command sends only its stdin prompt and does not load or save history. The local database commands run separately. Run checks using synthetic data before trying any provider.
+
+## Mac development app
+
+On a Mac with Xcode and Rust 1.88, run `sh scripts/mac.sh` then `open target/Mars.app`. This creates an ad hoc signed local app. Choose a project and a unique session ID, click Create once, then select the provider and type its model ID. Start a compatible local server separately. The development app uses port 8080 for local, 11434 for Ollama and 1234 for LM Studio. Use Settings to store a test key if needed. Sending a cloud prompt requires explicit consent. Only the current prompt is sent. App data is stored in ~/Library/Application Support/MarsDevelopment. The database is plaintext. Avoid personal or sensitive content.
+
+In Chat, inspect Draft after cancellation. Keep partial reply commits that text. Use the discard command below for an unwanted draft. Tasks only records work for review. Code reads a selected file. Research looks for literal text within stored documents. The developer interface displays raw results. See [development instructions](DEVELOPMENT.md) and [release gates](RELEASE_GUIDE.md).
+
+## Persistent CLI session
+
+After creating the demo session above, use these commands on a disposable database. Each command is independent. Recover or discard only an interrupted draft.
+
+    printf 'Hello' | "$bin" chat "$db" demo first local:8080 MODEL_ID
+    "$bin" db "$db" demo draft first
+    "$bin" db "$db" demo recover first
+    "$bin" db "$db" demo discard first
+    "$bin" db "$db" demo memories
+
+See [model compatibility](MODEL_COMPATIBILITY.md) for checksummed downloads and [provider matrix](PROVIDER_MATRIX.md) for integration status.
+
+Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)

@@ -1,0 +1,18 @@
+# Security review
+
+Threats include accidental cross-provider transfer, stale writes, malicious repository files, forged downloads and damaged local records. Do not use secrets or valuable data with this build.
+
+- VERIFIED on Linux. Loopback requests reject supplied credentials. Preview opens Unix paths one component at a time with no-follow flags, denies hidden components and certain key names, rejects multiple hard links and limits reads. Link regression tests pass. This remains a trusted-folder feature. Filename filters cannot identify arbitrary secrets.
+- VERIFIED on fixtures. A pinned size and SHA-256 gate GGUF installation. HTTP redirects are refused. Only use a private directory because the staging directory is not protected against hostile local modification. Checksums depend on a trusted source.
+- PARTIAL. Project checks, parameter binding and turn IDs prevent tested cross-project and late-write cases. IDs are application scoping, not authentication. Data and WAL are plaintext. Logical deletion cannot guarantee physical removal from backups, snapshots, exports or prior provider records.
+- IMPLEMENTED BUT UNVERIFIED. Swift Keychain access and per-send cloud consent. CLI keys use environment variables. Same-user processes and diagnostic tools are outside this boundary.
+- BLOCKED for release. No independent review, full OS sandbox, robust worker containment, database encryption or update verifier. Untrusted tools and autonomous writes remain disabled.
+
+## Dependency screening
+
+    cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu
+    python3 scripts/advisories.py /path/to/crates.io-all.zip
+
+The [OSV archive](https://osv-vulnerabilities.storage.googleapis.com/crates.io/all.zip) used here had SHA-256 621775a8136f001db366de333f62b20baedc837ccfaaf45811b7114dcc6ce1f2. No explicit affected-version list matched the 154 external Cargo.lock entries. This screen skips range-only records. It does not prove safety. Run cargo audit and a full source, build-script and native dependency review before release. The Linux inventory contains 127 external packages in reports/licenses-linux.json. Mac-specific obligations and redistribution notices remain open. No project license has been selected.
+
+Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)

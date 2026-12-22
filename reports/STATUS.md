@@ -1,21 +1,17 @@
-# Headless development checkpoint
+# Mars development status
 
-These numbers refer to the ten product steps. The engineering specification uses a separate M0–M12 schedule. No stable release is authorized. Step 2 is outside this branch.
+Baseline f8f9f26. Latest implementation c2effff4745c7b3908b28490d84ecbad575ff8d9. The original design milestone remains excluded. Run sh scripts/verify.sh on Linux x86_64 to reproduce the 30 development checks. See [test evidence](../TEST_REPORT.md) and [acceptance scorecard](../REMEDIATION_STATUS.md).
 
-| Step | Implemented | Missing before completion |
+| Scope | Classification | Evidence and limits |
 |---|---|---|
-| 1 Core | Locked Rust library and CLI, C ABI for version and pressure classification, bounded per-line and aggregate stream reads | Async scheduling, global backpressure, live footprint sampler, Swift integration, Apple Silicon traces and automated CI |
-| 3 Providers | Eight named destinations across three text formats, custom HTTPS library constructor, loopback mode, redirect rejection and HTTP error classification | Live conformance, discovery, pricing, retry and consent-aware fallback, tools, Azure, AWS and remaining adapters |
-| 4 Local | OpenAI-compatible loopback, external llama-completion launcher, basic GGUF v2/v3 header check and checked memory arithmetic | Real model tests, integrated Metal/MLX runtimes, secure downloads, capacity measurement, auto-tuning and unloading |
-| 5 Conversations | Schema migration, scoped previews, literal FTS, append, snapshot branches, pin/archive flags | Full message retrieval, edit/regeneration UI, attachments, sync/export, retention and temporary sessions |
-| 6 Memory | Project-scoped explicit preferences, case-normalized upsert, expiry filtering and delete | Encryption, secure purge, semantic retrieval, automated learning, review and source lifecycle |
-| 7 Code | Read-only bounded UTF-8 preview of a trusted static project tree | OS sandbox, concurrent path safety, editor, terminal, Git, LSP, MCP, approval, rollback and device tests |
-| 8 Agents | Durable task queue with atomic claims and terminal states, deterministic model selection respecting permission, context, cost and locality | Execution, recurring triggers, crash recovery, model collaboration and agent controls |
-| 9 Research | Plain text ingestion with bounded literal excerpts and source IDs | Verified web citations, multimodal input/output, document formats and artifacts |
-| 10 Release | Lockfile, verification script, negative tests, working-tree hygiene | Audit, license decision, Keychain, signing, updates, crash recovery, physical Mac profiling and soak tests |
-
-## Test evidence and limits
-
-The development build ran 11 Rust integration cases, five original SQLite cases and four CLI process tests on Linux x86_64. The loopback fixture uses real HTTP with synthetic responses. The worker fixture checks invocation and environment isolation using a shell stand-in. Neither fixture evaluates model quality or speed. The existing SQLite timings describe the original SQL benchmark only.
-
-The transport uses synchronous ureq on this branch. Cancellation is cooperative between lines and can wait for the network timeout. Only single-line JSON SSE data events are handled. The memory policy accepts supplied measurements. It cannot enforce a physical ceiling. Keep development files and credentials separate. The CLI is unsuitable for untrusted repositories, private records or unattended execution.
+| Async HTTP, split SSE, bounded cancellation | VERIFIED | Tests on synthetic HTTP and byte streams. No reconnection or resume ID support. |
+| Full core and OS pressure controls | PARTIAL | Per-process limits only. No aggregate enforcement. |
+| Cloud and local adapter coverage | PARTIAL | See [provider matrix](../PROVIDER_MATRIX.md). |
+| Local GGUF CPU | VERIFIED | Single tiny model. See [measurements](../PERFORMANCE_REPORT.md). |
+| Model installation | PARTIAL | Pinned HTTPS and resume code, local HTTP fixture. No signed catalog. |
+| History and tasks | PARTIAL | V4 migrations, drafts, history, edit, branching, priority and dependency checks. No unattended executor. |
+| Memory | PARTIAL | Manual project preferences only. Logical deletion cannot remove backups. |
+| Code and research | PARTIAL | Bounded file previews and literal source excerpts. No autonomous writes or web synthesis. |
+| SwiftUI and Keychain | IMPLEMENTED BUT UNVERIFIED | Compile with sh scripts/mac.sh on a Mac. No physical interaction results. |
+| Learning, multimodal generation, MLX, XPC | NOT STARTED | See [remaining gates](../REMEDIATION_STATUS.md). |
+| Production release | BLOCKED | Missing hardware, credentials, licensing, security and implementation gates. |
