@@ -1,0 +1,8 @@
+.DS_Store
+.env*
+*.sqlite*
+*.gguf
+*.safetensors
+target/
+.build/
+__pycache__/
