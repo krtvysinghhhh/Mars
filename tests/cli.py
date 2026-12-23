@@ -59,6 +59,9 @@ class CLI(unittest.TestCase):
         self.assertEqual(self.call("history", "fork")[0][2], "revised")
         self.assertTrue(self.call("flags", "fork", "true", "false"))
         self.assertEqual(len(self.call("page", "s", "2")), 1)
+        # Timeline returns full bodies ascending with a truncation flag.
+        timeline = self.call("timeline", "fork", "9223372036854775807")
+        self.assertEqual([row[1:] for row in timeline], [["user", "revised", False]])
 
     def test_concurrent_claim(self):
         import concurrent.futures

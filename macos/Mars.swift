@@ -95,6 +95,21 @@ final class Runner: ObservableObject {
         let context, kv_bytes, estimate: Int64
     }
 
+    struct TimelineMessage: Decodable, Identifiable {
+        let id: Int64
+        let role: String
+        let body: String
+        let truncated: Bool
+        init(from decoder: Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            id = try container.decode(Int64.self)
+            role = try container.decode(String.self)
+            body = try container.decode(String.self)
+            truncated = try container.decode(Bool.self)
+        }
+    }
+    @Published var timeline: [TimelineMessage] = []
+
     private struct Counts: Decodable {
         let input, output, total, cache_read, cache_write: UInt64?
         var label: String {
@@ -136,6 +151,7 @@ final class Runner: ObservableObject {
     func run(_ args: [String], input: String = "", cloud: String? = nil) {
         guard !active, input.utf8.count <= 262144 else { return }
         usage = ""
+        if !(args.first == "db" && args.dropFirst(3).first == "timeline") { timeline = [] }
         let discovering = args.first == "models"
         if args.first == "attachment" { clearAttachment() }
         if discovering { models = [] }
@@ -311,6 +327,11 @@ final class Runner: ObservableObject {
                 } else { output = "Could not read model metadata." }
             } else if op == "chat" || op == "ask" {
                 usage = (try? JSONDecoder().decode(Counts.self, from: status))?.label ?? "Token usage unavailable"
+            } else if args.first == "db", args.dropFirst(3).first == "timeline" {
+                if let rows = try? JSONDecoder().decode([TimelineMessage].self, from: data), !rows.isEmpty {
+                    timeline = rows
+                    output = "\(rows.count) messages loaded."
+                } else { output = "Could not read timeline." }
             } else if args.first == "db", args.dropFirst(3).first == "remove-session" {
                 output = "Session removed from this vault. An encrypted recovery copy was saved."
             } else if args.first == "db", args.dropFirst(3).first == "export" {
@@ -403,7 +424,7 @@ struct Workspace: View {
         }
         .frame(minWidth: 720, minHeight: 500)
         .sheet(isPresented: $showPalette) { palette }
-        .onChange(of: section) { _ in input = ""; field = ""; key = ""; network = false; runner.output = "" }
+        .onChange(of: section) { _ in input = ""; field = ""; key = ""; network = false; runner.output = ""; runner.timeline = [] }
         .onChange(of: [provider, model, project, session, section]) { _ in
             runner.clearAttachment()
             runner.usage = ""
@@ -490,8 +511,34 @@ struct Workspace: View {
                     Button(showInspector ? "Hide inspector" : "Inspector") { showInspector.toggle() }
                         .accessibilityLabel(showInspector ? "Hide inspector" : "Show inspector")
                 }
-                ScrollView { Text(runner.output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                if section == "Chat", !runner.timeline.isEmpty {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(runner.timeline) { message in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(message.role).font(.caption).foregroundColor(.secondary)
+                                        if message.truncated {
+                                            Text("preview truncated").font(.caption).foregroundColor(.secondary)
+                                        }
+                                        Spacer()
+                                        Button("Copy") { copyText(message.body) }
+                                            .font(.caption)
+                                            .accessibilityLabel("Copy message")
+                                    }
+                                    Text(message.body)
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     .frame(maxWidth: .infinity, minHeight: 140, maxHeight: .infinity)
+                } else {
+                    ScrollView { Text(runner.output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                        .frame(maxWidth: .infinity, minHeight: 140, maxHeight: .infinity)
+                }
             }.padding()
             if showInspector {
                 Divider()
@@ -562,6 +609,10 @@ struct Workspace: View {
         input = ""
         runner.output = ""
         section = "Chat"
+    }
+    func copyText(_ value: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .plainText)
     }
     func runSearch() {
         let term = searchTerm.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -766,6 +817,9 @@ struct Workspace: View {
                             Text("Resolve any draft first. The recovery copy requires this Mac’s Keychain entry. Memories and other copies will remain.")
                         }
                     Button("History") { runner.run(db + ["history", session]) }
+                    Button("Load timeline") {
+                        runner.run(db + ["timeline", session, String(Int64.max)])
+                    }.accessibilityLabel("Load recent messages")
                     Button("Draft") { runner.run(db + ["draft", session]) }
                     Button("Keep partial reply") { runner.run(db + ["recover", session]) }
                     Button("Discard draft") { confirmDiscard = true }
