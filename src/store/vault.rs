@@ -11,7 +11,20 @@ use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub type Key = [u8; 32];
 
+fn checked_parent(path: &Path) -> Result<PathBuf> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let absolute = std::path::absolute(dir)?;
+    if absolute != dir.canonicalize()? {
+        return Err("select a directory without aliases".into());
+    }
+    Ok(absolute)
+}
+
 fn check_path(path: &Path) -> Result<()> {
+    checked_parent(path)?;
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() {
         return Err("regular file required".into());
@@ -292,11 +305,7 @@ fn write_snapshot(
     key: &Key,
     scope: Option<(&str, &str)>,
 ) -> Result<u64> {
-    let parent = to
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-        .canonicalize()?;
+    let parent = checked_parent(to)?;
     let to = parent.join(to.file_name().ok_or("no filename")?);
     for suffix in ["", "-journal", "-wal", "-shm"] {
         let mut path = to.as_os_str().to_owned();

@@ -17,7 +17,7 @@ class Vault(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = Path(folder.name).resolve()
         self.path = self.folder / "history.mars"
         self.old = self.folder / "history.sqlite"
         self.key = os.urandom(32)
@@ -171,6 +171,17 @@ class Vault(unittest.TestCase):
         self.old.write_bytes(b"truncated")
         self.invoke("migrate", self.old, self.folder / "bad", fail=True)
         self.assertFalse((self.folder / "bad").exists())
+
+    def test_alias_parent_refused_before_publication(self):
+        real = self.folder / "real"
+        real.mkdir()
+        alias = self.folder / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        self.invoke("init", alias / "history.mars", fail=True)
+        self.assertEqual(list(real.iterdir()), [])
+        self.invoke("init", real / "history.mars")
+        self.invoke("verify", alias / "history.mars", fail=True)
+        self.invoke("verify", real / "history.mars")
 
     def test_native_frame_fails_closed(self):
         def send(header, body=b""):

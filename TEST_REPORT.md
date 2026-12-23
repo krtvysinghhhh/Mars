@@ -36,3 +36,7 @@ The 49 distinct tests exclude repeat runs and the additional Python protocol dri
 [Checkpoint push 51219394349](https://github.com/krtvysinghhhh/Mars/actions/runs/51219394349) passed the original Swift integration on macOS at b67c03a. The corresponding PR run 51219402888 passed Ubuntu and still had macOS queued at review. Ubuntu passed the encrypted implementation through PR run 51222280044. New Swift changes remain unverified until a corresponding Mac job finishes.
 
 The executor is Linux x86_64 without Xcode, macOS frameworks, Instruments, Keychain or access to the physical M2. No live provider authorization or credentials were used. No results are claimed for power interruption, hardware acceleration, physical memory, live billing, application launch or UI interaction.
+
+## Directory alias regression
+
+A Linux fixture reproduced a mismatch where creation followed a directory alias but subsequent SQLCipher verification refused that path. New vault operations reject noncanonical parents before staging. The Python fixtures resolve their private temporary directory before invoking the app, including on systems where the temporary directory uses a system alias. The alias test also verifies no output was created through the alias. The full follow-up Linux run passed 24 Rust, 5 storage, 10 CLI and 11 vault tests, for 50 distinct tests. All 21 CLI and vault cases passed again in release and the separate protocol driver passed. The original Mac PR job had started at this review. Ubuntu passed the implementation through 07b65fd.

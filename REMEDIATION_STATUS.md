@@ -1,6 +1,6 @@
 # Acceptance scorecard
 
-These are conservative evidence scores using Linux x86_64 results at 07b65fd and the confirmed baseline macOS build at b67c03a. They do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
+These are conservative evidence scores using Linux x86_64 results through the directory alias regression and the confirmed baseline macOS build at b67c03a. They do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
 
 | Area | /100 | Demonstrated | Open gates |
 |---|---:|---|---|
@@ -22,7 +22,7 @@ These are conservative evidence scores using Linux x86_64 results at 07b65fd and
 
 ## Evidence boundaries
 
-[PR run 51116088860](https://github.com/krtvysinghhhh/Mars/actions/runs/51116088860) passed both platforms at 8aabc87. The separate push run 51116076685 had a cancelled macOS job. [Push run 51218260960](https://github.com/krtvysinghhhh/Mars/actions/runs/51218260960) passed both platforms at 4bb9d71. [Push run 51219394349](https://github.com/krtvysinghhhh/Mars/actions/runs/51219394349) passed both jobs at b67c03a, including the previous Swift helper integration. [PR run 51219402888](https://github.com/krtvysinghhhh/Mars/actions/runs/51219402888) had Ubuntu success and a queued Mac job at review. Neither run tests the new SQLCipher version of the app.
+[PR run 51116088860](https://github.com/krtvysinghhhh/Mars/actions/runs/51116088860) passed both platforms at 8aabc87. The separate push run 51116076685 had a cancelled macOS job. [Push run 51218260960](https://github.com/krtvysinghhhh/Mars/actions/runs/51218260960) passed both platforms at 4bb9d71. [Push run 51219394349](https://github.com/krtvysinghhhh/Mars/actions/runs/51219394349) passed both jobs at b67c03a, including the previous Swift helper integration. [PR run 51219402888](https://github.com/krtvysinghhhh/Mars/actions/runs/51219402888) had Ubuntu success and a running Mac job at review. Neither run tests the new SQLCipher version of the app.
 
 Linux passed migration from schemas 1–4, scoped encrypted export, restore, recovery-first session removal, wrong-key refusal, journal checks and the private protocol. Native Keychain, crash diagnostics and physical validation remain open, so private storage earns no additional gate yet. Token counts have fixture coverage only. The 100 MB gate requires aggregate native measurements.
 

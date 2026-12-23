@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        db = Path(folder) / "temporary.sqlite"
+        db = Path(folder).resolve() / "temporary.sqlite"
         native = sys.argv[1] != "--protocol"
         driver = [sys.argv[1]] if native else [sys.executable, "tests/native_driver.py"]
         subprocess.run([*driver, db, f"local:{server.server_port}"], check=True, timeout=40)

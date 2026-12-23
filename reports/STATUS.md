@@ -1,6 +1,6 @@
 # Mars development status
 
-Baseline f8f9f26. Implementation tested on Linux at 07b65fd97e85ed9d7f95fc50ac7ee346feaaa29a. The original design milestone remains excluded. Run sh scripts/verify.sh on Linux x86_64 to reproduce 49 tests and the release protocol check. See [test evidence](../TEST_REPORT.md) and [acceptance scorecard](../REMEDIATION_STATUS.md).
+Baseline f8f9f26. Linux coverage includes 07b65fd and the directory alias regression. The original design milestone remains excluded. Run sh scripts/verify.sh on Linux x86_64 to reproduce 50 tests and the release protocol check. See [test evidence](../TEST_REPORT.md) and [acceptance scorecard](../REMEDIATION_STATUS.md).
 
 | Scope | Classification | Evidence and limits |
 |---|---|---|
