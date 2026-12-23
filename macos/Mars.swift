@@ -204,6 +204,8 @@ final class Runner: ObservableObject {
                 output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
             } else if op == "chat" || op == "ask" {
                 usage = (try? JSONDecoder().decode(Counts.self, from: status))?.label ?? "Token usage unavailable"
+            } else if args.first == "db", args.dropFirst(3).first == "remove-session" {
+                output = "Session removed from this vault. An encrypted recovery copy was saved."
             } else if args.first == "db", args.dropFirst(3).first == "export" {
                 output = "Exported " + output.trimmingCharacters(in: .whitespacesAndNewlines) + " messages."
             } else if ["init", "migrate", "backup", "restore", "verify"].contains(op) {
@@ -242,6 +244,7 @@ struct Workspace: View {
     @State private var bytes = ""
     enum ChatMode: Hashable { case prompt, history, temporary }
     @State private var mode: ChatMode = .prompt
+    @State private var confirmRemoval = false
     @State private var confirmDiscard = false
     @State private var network = false
     @State private var folder = ""
@@ -381,12 +384,15 @@ struct Workspace: View {
             }
         }
     }
-    func exportChat() {
+    func exportChat(removing: Bool = false) {
+        let selection = db + [removing ? "remove-session" : "export", session]
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Mars-chat.mars"
-        panel.message = "Save committed messages in a new encrypted file. Your original Keychain entry is required to restore."
+        panel.message = removing ?
+            "Choose a new recovery file. The session will be removed only after verification." :
+            "Save committed messages in a new encrypted file. Your original Keychain entry is required to restore."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        runner.run(db + ["export", session, url.path])
+        runner.run(selection + [url.path])
     }
     func save(_ value: String) {
         runner.models = []
@@ -416,7 +422,15 @@ struct Workspace: View {
             HStack {
                 Group {
                     Button("Create") { runner.run(db + ["create", session]) }
-                    Button("Export…") { exportChat() }
+                    Menu("Session") {
+                        Button("Export…") { exportChat() }
+                        Button("Remove with recovery copy…") { confirmRemoval = true }
+                    }.fixedSize()
+                        .confirmationDialog("Remove \(session) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
+                            Button("Save a copy and remove…", role: .destructive) { exportChat(removing: true) }
+                        } message: {
+                            Text("Resolve any draft first. The recovery copy requires this Mac’s Keychain entry. Memories and other copies will remain.")
+                        }
                     Button("History") { runner.run(db + ["history", session]) }
                     Button("Draft") { runner.run(db + ["draft", session]) }
                     Button("Keep partial reply") { runner.run(db + ["recover", session]) }

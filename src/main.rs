@@ -140,6 +140,9 @@ fn run() -> Result<(), String> {
                 None,
             )),
             ["verify", src] => Some(Store::verify(src.as_ref(), k).map(|_| 0)),
+            ["db", src, p, "remove-session", s, dest] => {
+                Some(vault::remove_session(src.as_ref(), k, p, s, dest.as_ref()))
+            }
             ["db", src, p, "export", s, dest] => Some(vault::snapshot(
                 Some((src.as_ref(), true)),
                 dest.as_ref(),

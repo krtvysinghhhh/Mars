@@ -248,6 +248,50 @@ pub fn snapshot(
     key: &Key,
     scope: Option<(&str, &str)>,
 ) -> Result<u64> {
+    if let Some((path, encrypted)) = source {
+        let mut src = connect(path, encrypted.then_some(key), false)?;
+        let read = src.transaction()?;
+        write_snapshot(Some(&read), to, key, scope)
+    } else {
+        write_snapshot(None, to, key, None)
+    }
+}
+
+/// Removal is an explicit move to a recoverable encrypted transcript.
+/// Keep the same snapshot and reserved writer lock until the copy is durable.
+pub fn remove_session(
+    path: &Path,
+    key: &Key,
+    project: &str,
+    session: &str,
+    to: &Path,
+) -> Result<u64> {
+    let mut store = Store::unlock(path, key)?;
+    let tx = store
+        .0
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let allowed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM session WHERE project_id=?1 AND id=?2 AND NOT EXISTS(SELECT 1 FROM draft WHERE session_id=?2))",[project,session],|r|r.get(0))?;
+    if !allowed {
+        return Err("session unavailable".into());
+    }
+    let count = write_snapshot(Some(&tx), to, key, Some((project, session)))?;
+    if tx.execute(
+        "DELETE FROM session WHERE project_id=?1 AND id=?2",
+        [project, session],
+    )? != 1
+    {
+        return Err("session unavailable".into());
+    }
+    tx.commit()?;
+    Ok(count)
+}
+
+fn write_snapshot(
+    source: Option<&Connection>,
+    to: &Path,
+    key: &Key,
+    scope: Option<(&str, &str)>,
+) -> Result<u64> {
     let parent = to
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -284,20 +328,17 @@ pub fn snapshot(
     Store::migrate(&db)?;
     let mut count = 0;
     let mut expected = None;
-    if let Some((path, encrypted)) = source {
-        let mut src = connect(path, encrypted.then_some(key), false)?;
-        let read = src.transaction()?;
-        let version = validate(&read)?;
+    if let Some(read) = source {
+        let version = validate(read)?;
         // Only the new, unpublished destination has triggers suspended. Import
         // recorded task events verbatim and construct the FTS index in one pass.
         use rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER;
         db.set_db_config(SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
         let tx = db.transaction()?;
-        let (digest, n) = transfer(&read, Some(&tx), version, scope)?;
+        let (digest, n) = transfer(read, Some(&tx), version, scope)?;
         tx.execute_batch("INSERT INTO search(search) VALUES('rebuild');")?;
         tx.commit()?;
         db.set_db_config(SQLITE_DBCONFIG_ENABLE_TRIGGER, true)?;
-        read.commit()?;
         count = n;
         expected = Some((version, digest));
     }

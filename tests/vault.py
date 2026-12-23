@@ -101,6 +101,26 @@ class Vault(unittest.TestCase):
         self.invoke("db", transcript, "p", "create", "other", data="new")
         self.db("export", "s", transcript, fail=True)
 
+    def test_removal_requires_verified_recovery_and_correct_scope(self):
+        self.legacy()
+        self.invoke("migrate", self.old, self.path)
+        backup = self.folder / "removed.mars"
+        self.db("remove-session", "s", backup, fail=True)
+        self.assertFalse(backup.exists())
+        self.db("discard", "s")
+        self.invoke("db", self.path, "other", "remove-session", "s", backup, fail=True)
+        self.assertFalse(backup.exists())
+        self.db("remove-session", "s", self.old, fail=True)
+        self.assertEqual(self.db("history", "s")[0][2], MARK)
+        self.assertEqual(self.db("remove-session", "s", backup), 1)
+        self.assertFalse(self.db("history", "s"))
+        self.assertFalse(self.db("find", "private"))
+        self.assertEqual(self.db("recall", "preference"), MARK)
+        recovered = self.folder / "restored.mars"
+        self.invoke("restore", backup, recovered)
+        self.assertEqual(self.invoke("db", recovered, "p", "history", "s")[0][2], MARK)
+        self.assertFalse(self.invoke("db", recovered, "p", "memories"))
+
     def test_v1_upgrade_and_recovery(self):
         self.legacy(1)
         self.invoke("migrate", self.old, self.path)
