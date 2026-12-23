@@ -9,3 +9,11 @@ Run sh scripts/verify.sh. The fault fixture drops the HTTP stream before its ter
 Synthetic HTTP, placeholder worker and seeded recovery checks do not establish live provider compatibility or power-loss durability. See PERFORMANCE_REPORT.md for separate real inference. No physical Mac, long soak, leak analysis, signing, network billing or interactive VoiceOver validation has been performed.
 
 Additional release check at c2effff ran python3 scripts/bench_cli.py through all four schema versions with 100,000 records and an integrity check. GitHub run 51115195964 passed Ubuntu at that commit. Pending Mac checks must be read from Actions before accepting a candidate.
+
+## Native integration checkpoint
+
+At 2cfcb4c23fd1e9a4fff804fb4709ce82d9bcce03 on Linux x86_64, sh scripts/verify.sh passed rustfmt, locked Clippy with warnings denied, debug and optimized builds, 22 Rust tests, 5 Python storage checks and 10 CLI tests. All 10 CLI tests passed again in release mode. This gives 37 distinct tests.
+
+New cases cover scoped history, incomplete pairs, byte limits, role mapping, prompt-only defaults, temporary sends, model lists and JSONL export. The Python server from tests/runner_check.py was also exercised against the Linux release helper using a temporary subprocess driver. Streaming, termination, partial draft inspection, discard and export passed. The Swift entry point requires macOS and is excluded from this count.
+
+Hosted run 51218260960 at 4bb9d71 passed both jobs including Swift compilation and bundle verification. The newer script exercises Runner against a real packaged-equivalent CLI in target/release, with no Keychain or UI interaction. Check Actions for that separate result. No physical Mac was available.

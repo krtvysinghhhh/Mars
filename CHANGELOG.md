@@ -5,7 +5,11 @@
 - ba5c019 introduced resumable pinned GGUF transfers.
 - cf273d4 added a SwiftUI development workspace, Keychain calls and macOS build checks.
 - c2effff added draft ownership checks, dynamic loopback ports and an end-to-end fault fixture.
+- 4bb9d71 added per-send history, temporary chat, keyboard controls and draft discard.
+- c7374a1 added bounded first-page model discovery and native selection.
+- 22f5468 added private, no-overwrite plaintext transcript export.
+- 2cfcb4c moved stream reads off the main actor and added a macOS process integration check.
 
 Run sh scripts/verify.sh. See TEST_REPORT.md for covered cases. No production release has been published.
 
-Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+Development evidence at `2cfcb4c` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)

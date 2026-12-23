@@ -16,3 +16,7 @@ Threats include accidental cross-provider transfer, stale writes, malicious repo
 The [OSV archive](https://osv-vulnerabilities.storage.googleapis.com/crates.io/all.zip) used here had SHA-256 621775a8136f001db366de333f62b20baedc837ccfaaf45811b7114dcc6ce1f2. No explicit affected-version list matched the 154 external Cargo.lock entries. This screen skips range-only records. It does not prove safety. Run cargo audit and a full source, build-script and native dependency review before release. The Linux inventory contains 127 external packages in reports/licenses-linux.json. Mac-specific obligations and redistribution notices remain open. No project license has been selected.
 
 Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+
+## Checks at 2cfcb4c
+
+Linux tests confirmed opt-in history, project separation, omission of preferences from provider requests, local discovery without a key, suppressed HTTP error bodies and owner-only export creation. Existing files and final symlink destinations were refused. Use a trusted export directory. The plaintext transcript includes all committed message roles. Cancellation or disk errors can leave a partial file. Neither encrypted migration nor physical Keychain behavior is verified.
