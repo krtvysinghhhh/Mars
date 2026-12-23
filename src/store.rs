@@ -66,6 +66,16 @@ impl Store {
         }
         Ok(())
     }
+    /// Session metadata for sidebar lists: pinned first, then newest.
+    pub fn sessions(&self, p: &str) -> Result<Vec<(String, String, bool, bool)>> {
+        let mut q = self.0.prepare(
+            "SELECT id,title,pinned,archived FROM session WHERE project_id=? ORDER BY archived,pinned DESC,id DESC LIMIT 100",
+        )?;
+        let rows = q.query_map([p], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+        rows.collect()
+    }
     pub fn create(&mut self, p: &str, s: &str, title: &str) -> Result<()> {
         let tx = self.0.transaction()?;
         tx.execute(
@@ -243,6 +253,10 @@ impl Store {
                 0
             },
         )?;
+        // First message in a new conversation creates its project/session rows
+        // inside the same transaction; existing rows are reused unchanged.
+        tx.execute("INSERT INTO project VALUES(?1,?1) ON CONFLICT DO NOTHING",[p])?;
+        tx.execute("INSERT INTO session(id,project_id,title) VALUES(?1,?2,?1) ON CONFLICT DO NOTHING",params![s,p])?;
         let id:i64=tx.query_row("INSERT INTO message(session_id,role,body) SELECT id,'user',?3 FROM session WHERE project_id=?1 AND id=?2 RETURNING id",params![p,s,text],|r|r.get(0))?;
         tx.execute(
             "INSERT INTO draft(session_id,turn_id) VALUES(?,?)",

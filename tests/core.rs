@@ -25,6 +25,21 @@ fn branch_is_snapshot() {
     assert!(d.search("p", "first OR second").unwrap().is_empty());
 }
 #[test]
+fn sessions_list_and_autocreate() {
+    let mut d = db();
+    // First turn creates project/session rows atomically.
+    let turn = d.begin_turn("newproj", "fresh", "hello").unwrap();
+    d.checkpoint("newproj", "fresh", turn, "hi").unwrap();
+    d.close_turn("newproj", "fresh", Some(turn), true).unwrap();
+    let rows = d.sessions("newproj").unwrap();
+    assert_eq!(rows, vec![("fresh".to_string(), "fresh".to_string(), false, false)]);
+    assert!(d.flags("newproj", "fresh", true, false).unwrap());
+    let rows = d.sessions("newproj").unwrap();
+    assert!(rows[0].2);
+    assert_eq!(d.sessions("q").unwrap().len(), 1);
+    assert!(d.sessions("missing").unwrap().is_empty());
+}
+#[test]
 fn timeline_bounds_and_scope() {
     let d = db();
     for i in 0..60 {

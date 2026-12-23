@@ -612,7 +612,7 @@ struct Workspace: View {
     }
     func copyText(_ value: String) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .plainText)
+        NSPasteboard.general.setString(value, forType: .string)
     }
     func runSearch() {
         let term = searchTerm.trimmingCharacters(in: .whitespacesAndNewlines)

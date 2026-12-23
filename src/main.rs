@@ -329,6 +329,7 @@ fn run() -> Result<(), String> {
                     .finish(p, number(id)?, state, &input()?)
                     .map(|x| json!(x)),
 
+                ("sessions", []) => db.sessions(p).map(|x| json!(x)),
                 ("create", [s]) => db.create(p, s, s).map(|_| serde_json::json!(true)),
                 ("append", [s, role]) => db
                     .append(p, s, role, &input()?)
