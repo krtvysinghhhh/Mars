@@ -1,4 +1,22 @@
+use mars_core::store::vault::{self, Key};
 use serde_json::json;
+use zeroize::Zeroizing;
+const VAULT_FAILURE:&str="Private storage unavailable. Check the key, file integrity and destination. Existing files are never replaced.";
+fn storage(path: &str, key: Option<&Key>) -> Result<Store, String> {
+    if let Some(k) = key {
+        Store::unlock(path.as_ref(), k).map_err(|_| VAULT_FAILURE.into())
+    } else {
+        Store::open(path).map_err(|e| e.to_string())
+    }
+}
+fn secret<const N: usize>() -> Result<Zeroizing<[u8; N]>, String> {
+    let mut value = Zeroizing::new([0u8; N]);
+    io::stdin()
+        .read_exact(&mut *value)
+        .map_err(|_| "Missing private input")?;
+    Ok(value)
+}
+
 fn number(s: &str) -> Result<i64, String> {
     s.parse().map_err(|_| "Expected integer".into())
 }
@@ -8,7 +26,32 @@ fn now() -> Result<i64, String> {
         .map_err(|_| "Clock error")?
         .as_secs() as i64)
 }
-fn credential(provider: &str, endpoint: &Endpoint) -> Result<String, String> {
+fn credential(
+    provider: &str,
+    endpoint: &Endpoint,
+    piped: bool,
+) -> Result<Zeroizing<String>, String> {
+    if piped {
+        if endpoint.is_local() {
+            return Err("Credentials forbidden for loopback".into());
+        }
+        let n = u16::from_be_bytes(*secret::<2>()?) as usize;
+        if !(1..=8192).contains(&n) {
+            return Err("Invalid credential length".into());
+        }
+        let mut token = Zeroizing::new(vec![0u8; n]);
+        io::stdin()
+            .read_exact(&mut token)
+            .map_err(|_| "Missing credential")?;
+        return Ok(Zeroizing::new(
+            std::str::from_utf8(&token)
+                .map_err(|_| "Invalid credential")?
+                .to_owned(),
+        ));
+    }
+    Ok(Zeroizing::new(credential_env(provider, endpoint)?))
+}
+fn credential_env(provider: &str, endpoint: &Endpoint) -> Result<String, String> {
     Ok(if endpoint.is_local() {
         String::new()
     } else {
@@ -43,9 +86,68 @@ fn input() -> Result<String, String> {
     Ok(s)
 }
 fn run() -> Result<(), String> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    if args == ["--native"] {
+        let n = u32::from_be_bytes(*secret::<4>()?) as usize;
+        if !(1..=65536).contains(&n) {
+            return Err("Invalid request size".into());
+        }
+        let mut header = Zeroizing::new(vec![0u8; n]);
+        io::stdin()
+            .read_exact(&mut header)
+            .map_err(|_| "Incomplete request")?;
+        args = serde_json::from_slice(&header).map_err(|_| "Invalid request")?;
+        let private = args.first().is_some_and(|s| s == "--vault");
+        let operation = args
+            .iter()
+            .find(|s| !s.starts_with("--"))
+            .map(String::as_str);
+        match operation {
+            Some("db" | "chat" | "init" | "backup" | "restore" | "verify" | "migrate")
+                if private => {}
+            Some("models" | "ask" | "download" | "preview") if !private => (),
+            _ => return Err("Unsupported native operation".into()),
+        }
+    }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args.as_slice() {
+    let mut args = args.as_slice();
+    let key = if let Some(rest) = args.strip_prefix(&["--vault"]) {
+        args = rest;
+        Some(secret::<32>()?)
+    } else {
+        None
+    };
+    let private = key.as_deref();
+    let piped = args.first() == Some(&"--token");
+    if piped {
+        args = &args[1..];
+    }
+    if let Some(k) = private {
+        let result = match args {
+            ["init", dest] => Some(vault::snapshot(None, dest.as_ref(), k, None)),
+            [op @ ("migrate" | "backup" | "restore"), src, dest] => Some(vault::snapshot(
+                Some((src.as_ref(), *op != "migrate")),
+                dest.as_ref(),
+                k,
+                None,
+            )),
+            ["verify", src] => Some(Store::verify(src.as_ref(), k).map(|_| 0)),
+            ["db", src, p, "export", s, dest] => Some(vault::snapshot(
+                Some((src.as_ref(), true)),
+                dest.as_ref(),
+                k,
+                Some((p, s)),
+            )),
+            ["db" | "chat", ..] => None,
+            _ => return Err("Unknown private operation".into()),
+        };
+        if let Some(result) = result {
+            let count = result.map_err(|_| VAULT_FAILURE)?;
+            println!("{count}");
+            return Ok(());
+        }
+    }
+    match args {
         ["download", dir, sha, size] => {
             let url = input()?;
             let path = mars_core::download::download(
@@ -59,10 +161,10 @@ fn run() -> Result<(), String> {
         }
         ["chat", path, p, s, provider, model]
         | ["chat", path, p, s, provider, model, "--history"] => {
-            let request = input()?;
             let endpoint = Endpoint::named(provider, model).map_err(|_| "Unknown destination")?;
-            let key = credential(provider, &endpoint)?;
-            let mut db = Store::open(path).map_err(|e| e.to_string())?;
+            let key = credential(provider, &endpoint, piped)?;
+            let request = input()?;
+            let mut db = storage(path, private)?;
             let (turn, history) = db
                 .start_chat(p, s, &request, args.len() == 7)
                 .map_err(|_| "Cannot start turn. Check session or recover existing draft.")?;
@@ -114,14 +216,14 @@ fn run() -> Result<(), String> {
         }
         ["models",provider]=>{
             let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
-            let key=credential(provider,&endpoint)?;
+            let key=credential(provider,&endpoint,piped)?;
             let ids=endpoint.models(&key).map_err(|e|format!("Model discovery failed: {e:?}"))?;
             println!("{}",json!(ids));
         }
         ["ask", provider, model] => {
             let endpoint =
                 Endpoint::named(provider, model).map_err(|_| "Invalid provider or model")?;
-            let key = credential(provider, &endpoint)?;
+            let key = credential(provider, &endpoint,piped)?;
             let cancel = AtomicBool::new(false);
             let mut out = io::stdout().lock();
             endpoint
@@ -139,7 +241,7 @@ fn run() -> Result<(), String> {
                 .map_err(|e| e.to_string())?)
         ),
         ["db", path, p, op, rest @ ..] => {
-            let mut db = Store::open(path).map_err(|e| e.to_string())?;
+            let mut db = storage(path, private)?;
             let result = match (*op, rest) {
                 ("export",[s,destination])=>{
                     let count=db.export(p,s,destination.as_ref()).map_err(|e|format!("Export failed. Use a new file and check for an incomplete transcript. {e}"))?;
@@ -221,8 +323,28 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 fn main() {
+    let native = env::args().nth(1).as_deref() == Some("--native");
+    #[cfg(unix)]
+    if native || env::args().nth(1).as_deref() == Some("--vault") {
+        let limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: this affects only this helper and any child it starts.
+        unsafe {
+            libc::setrlimit(libc::RLIMIT_CORE, &limit);
+        }
+    }
     if let Err(e) = run() {
-        eprintln!("{e}");
+        if native
+            && !e.starts_with("Request failed: ")
+            && !e.starts_with("Model discovery failed: ")
+            && e != VAULT_FAILURE
+        {
+            eprintln!("Operation failed. Check storage, permissions and input.");
+        } else {
+            eprintln!("{e}");
+        }
         std::process::exit(1)
     }
 }

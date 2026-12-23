@@ -7,5 +7,7 @@ cargo build --locked
 cargo test --locked
 python3 tests/storage.py
 python3 tests/cli.py
+python3 tests/vault.py
 cargo build --release --locked
 PROFILE=release python3 tests/cli.py
+PROFILE=release python3 tests/vault.py

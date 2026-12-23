@@ -1,0 +1,370 @@
+//! SQLCipher stores. The destination is always new and published only after verification.
+use super::Store;
+use rusqlite::{ffi, params_from_iter, types::ValueRef, Connection, OpenFlags};
+use sha2::{Digest, Sha256};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+use zeroize::Zeroizing;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub type Key = [u8; 32];
+
+fn check_path(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Err("regular file required".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err("linked file".into());
+        }
+    }
+    Ok(())
+}
+
+fn connect(path: &Path, key: Option<&Key>, write: bool) -> Result<Connection> {
+    check_path(path)?;
+    let flags = if write {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    if let Some(key) = key {
+        // SQLCipher raw key syntax. No SQL statement, argv or environment contains the key.
+        let mut raw = Zeroizing::new([0u8; 67]);
+        raw[..2].copy_from_slice(b"x'");
+        const HEX: &[u8] = b"0123456789abcdef";
+        for (i, b) in key.iter().enumerate() {
+            raw[2 + i * 2] = HEX[(b >> 4) as usize];
+            raw[3 + i * 2] = HEX[(b & 15) as usize];
+        }
+        raw[66] = b'\'';
+        // SAFETY: live exclusive connection and 67 bytes valid throughout sqlite3_key.
+        let status = unsafe { ffi::sqlite3_key(db.handle(), raw.as_ptr().cast(), 67) };
+        if status != ffi::SQLITE_OK {
+            return Err("key rejected".into());
+        }
+        db.execute_batch("PRAGMA cipher_memory_security=ON;")?;
+        let hmac: String = db.query_row("PRAGMA cipher_use_hmac", [], |r| r.get(0))?;
+        if hmac != "1" {
+            return Err("missing authentication".into());
+        }
+    }
+    db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-2048; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;")?;
+    if write {
+        db.execute_batch(
+            "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;",
+        )?;
+    } else {
+        db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+    }
+    Ok(db)
+}
+
+fn validate(db: &Connection) -> Result<i64> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if !(1..=4).contains(&version) {
+        return Err("unsupported schema".into());
+    }
+    // Reject future or foreign tables rather than silently omit user data.
+    let mut tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'")?;
+    for name in tables.query_map([], |r| r.get::<_, String>(0))? {
+        match name?.as_str() {
+            "project" | "session" | "message" | "search" | "search_data" | "search_idx"
+            | "search_docsize" | "search_config" | "sqlite_sequence" | "sqlite_stat1"
+            | "sqlite_stat4" => (),
+            "memory" | "source" | "task" if version >= 2 => (),
+            "draft" | "task_event" if version >= 3 => (),
+            _ => return Err("unknown table".into()),
+        }
+    }
+    let status: String = db.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+    if status != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+        return Err("integrity failure".into());
+    }
+    Ok(version)
+}
+
+// Copy only known Mars records, never import SQL or triggers from the source.
+// Version-specific projections also allow comparing old rows after the schema upgrade.
+fn transfer(
+    src: &Connection,
+    dest: Option<&Connection>,
+    version: i64,
+    scope: Option<(&str, &str)>,
+) -> Result<([u8; 32], u64)> {
+    let tables = [
+        (1, "project", "id,name", "id=?1"),
+        (
+            1,
+            "session",
+            "id,project_id,title,pinned,archived",
+            "project_id=?1 AND id=?2",
+        ),
+        (
+            1,
+            "message",
+            "id,session_id,role,body",
+            "session_id=?2 AND EXISTS(SELECT 1 FROM session WHERE id=?2 AND project_id=?1)",
+        ),
+        (2, "memory", "project_id,name,value,source,expires", ""),
+        (2, "source", "id,project_id,title,body", ""),
+        (
+            2,
+            "task",
+            if version >= 3 {
+                "id,project_id,description,due,state,outcome,priority,dependency,lease_until"
+            } else {
+                "id,project_id,description,due,state,outcome"
+            },
+            "",
+        ),
+        (3, "task_event", "seq,task_id,state,at", ""),
+        (
+            3,
+            "draft",
+            if version >= 4 {
+                "session_id,body,updated,turn_id"
+            } else {
+                "session_id,body,updated"
+            },
+            "",
+        ),
+        (1, "sqlite_sequence", "name,seq", ""),
+    ];
+    let mut digest = Sha256::new();
+    let mut count = 0;
+    for (since, table, columns, filter) in tables {
+        if version < since || (scope.is_some() && filter.is_empty()) {
+            continue;
+        }
+        let mut sql = format!("SELECT {columns} FROM {table}");
+        if scope.is_some() {
+            sql.push_str(" WHERE ");
+            sql.push_str(filter)
+        }
+        sql.push_str(if table == "memory" {
+            " ORDER BY 1,2"
+        } else {
+            " ORDER BY 1"
+        });
+        let mut query = src.prepare(&sql)?;
+        let n = query.column_count();
+        let mut rows = match scope {
+            Some((p, _)) if table == "project" => query.query([p])?,
+            Some((p, s)) => query.query([p, s])?,
+            None => query.query([])?,
+        };
+        let mut insert = None;
+        if let Some(db) = dest {
+            if matches!(table, "task_event" | "sqlite_sequence") {
+                db.execute(&format!("DELETE FROM {table}"), [])?;
+            }
+            let marks = vec!["?"; n].join(",");
+            insert = Some(db.prepare(&format!("INSERT INTO {table}({columns}) VALUES({marks})"))?);
+        }
+        let mut seen = 0;
+        while let Some(row) = rows.next()? {
+            seen += 1;
+            digest.update(table.as_bytes());
+            let mut values = Vec::with_capacity(n);
+            for i in 0..n {
+                let value = row.get_ref(i)?;
+                match value {
+                    ValueRef::Null => digest.update([0]),
+                    ValueRef::Integer(x) => {
+                        digest.update([1]);
+                        digest.update(x.to_be_bytes());
+                    }
+                    ValueRef::Text(bytes) => {
+                        digest.update([2]);
+                        digest.update((bytes.len() as u64).to_be_bytes());
+                        digest.update(bytes);
+                    }
+                    _ => return Err("invalid column".into()),
+                }
+                values.push(rusqlite::types::ToSqlOutput::Borrowed(value));
+            }
+            if let Some(stmt) = insert.as_mut() {
+                stmt.execute(params_from_iter(values))?;
+            }
+        }
+        if table == "session" && scope.is_some() && seen != 1 {
+            return Err("session not found".into());
+        }
+        if table == "message" {
+            count = seen
+        }
+    }
+    Ok((digest.finalize().into(), count))
+}
+
+fn publish(stage: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let from = CString::new(stage.as_os_str().as_bytes())?;
+        let dest = CString::new(to.as_os_str().as_bytes())?;
+        // SAFETY: both C strings live through the atomic, no-replace rename.
+        #[cfg(target_os = "linux")]
+        let rc = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                dest.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let rc = unsafe { libc::renamex_np(from.as_ptr(), dest.as_ptr(), libc::RENAME_EXCL) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    Err(io::Error::other("unsupported platform"))
+}
+
+struct Stage(PathBuf);
+impl Drop for Stage {
+    fn drop(&mut self) {
+        // Only clean up our own private staging files, never a supplied path.
+        let _ = fs::remove_file(self.0.join("data"));
+        let _ = fs::remove_file(self.0.join("data-journal"));
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+pub fn snapshot(
+    source: Option<(&Path, bool)>,
+    to: &Path,
+    key: &Key,
+    scope: Option<(&str, &str)>,
+) -> Result<u64> {
+    let parent = to
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    let to = parent.join(to.file_name().ok_or("no filename")?);
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut path = to.as_os_str().to_owned();
+        path.push(suffix);
+        if !matches!(fs::symlink_metadata(path),Err(e) if e.kind()==io::ErrorKind::NotFound) {
+            return Err("destination exists".into());
+        }
+    }
+    let mut builder = fs::DirBuilder::new();
+    let mut file = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        builder.mode(0o700);
+        file.mode(0o600);
+    }
+    let dir = parent.join(format!(
+        ".mars-stage-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    builder.create(&dir)?;
+    let stage = Stage(dir);
+    let tmp = stage.0.join("data");
+    file.create_new(true).write(true).open(&tmp)?;
+    let mut db = connect(&tmp, Some(key), true)?;
+    Store::migrate(&db)?;
+    let mut count = 0;
+    let mut expected = None;
+    if let Some((path, encrypted)) = source {
+        let mut src = connect(path, encrypted.then_some(key), false)?;
+        let read = src.transaction()?;
+        let version = validate(&read)?;
+        let tx = db.transaction()?;
+        let (digest, n) = transfer(&read, Some(&tx), version, scope)?;
+        tx.commit()?;
+        read.commit()?;
+        count = n;
+        expected = Some((version, digest));
+    }
+    db.execute_batch("INSERT INTO search(search,rank) VALUES('integrity-check',1);")?;
+    db.close().map_err(|(_, e)| e)?;
+    let check = connect(&tmp, Some(key), false)?;
+    if validate(&check)? != 4 {
+        return Err("invalid schema".into());
+    }
+    if let Some((version, digest)) = expected {
+        if transfer(&check, None, version, scope)? != (digest, count) {
+            return Err("copy mismatch".into());
+        }
+    }
+    drop(check);
+    fs::File::open(&tmp)?.sync_all()?;
+    publish(&tmp, &to)?;
+    fs::File::open(parent)?.sync_all()?;
+    Ok(count)
+}
+
+impl Store {
+    pub fn unlock(path: &Path, key: &Key) -> Result<Self> {
+        let db = connect(path, Some(key), true)?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version != 4 {
+            return Err("invalid vault version".into());
+        }
+        Ok(Self(db))
+    }
+    pub fn verify(path: &Path, key: &Key) -> Result<()> {
+        let db = connect(path, Some(key), false)?;
+        let version = validate(&db)?;
+        transfer(&db, None, version, None)?;
+        Ok(())
+    }
+}
+
+#[test]
+fn live_journal_is_private_and_uncommitted_writes_roll_back() {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        "mars-check-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let path = dir.join("check");
+    let key = [42; 32];
+    snapshot(None, &path, &key, None).unwrap();
+    let mut store = Store::unlock(&path, &key).unwrap();
+    let marker = "sensitive-journal-record";
+    store.create("p", "s", "test").unwrap();
+    store.append("p", "s", "user", marker).unwrap();
+    {
+        let tx = store.0.transaction().unwrap();
+        tx.execute("UPDATE message SET body='uncommitted'", [])
+            .unwrap();
+        assert!(dir.join("check-journal").exists());
+        assert!(!dir.join("check-wal").exists());
+        for entry in fs::read_dir(&dir).unwrap() {
+            let data = fs::read(entry.unwrap().path()).unwrap();
+            assert!(!data.windows(marker.len()).any(|w| w == marker.as_bytes()));
+        }
+    }
+    drop(store);
+    assert_eq!(
+        Store::unlock(&path, &key).unwrap().message("p", 1).unwrap(),
+        marker
+    );
+    fs::remove_file(&path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}

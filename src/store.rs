@@ -1,3 +1,4 @@
+pub mod vault;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::path::Path;
 pub struct Store(Connection);
@@ -43,6 +44,10 @@ impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA cache_size=-2048; PRAGMA busy_timeout=3000;")?;
+        Self::migrate(&db)?;
+        Ok(Self(db))
+    }
+    fn migrate(db: &Connection) -> Result<()> {
         let version: i32 = db.query_row("pragma user_version", [], |r| r.get(0))?;
         if version > 4 {
             return Err(rusqlite::Error::InvalidQuery);
@@ -59,7 +64,7 @@ impl Store {
         if version < 4 {
             db.execute_batch(include_str!("004.sql"))?;
         }
-        Ok(Self(db))
+        Ok(())
     }
     pub fn create(&mut self, p: &str, s: &str, title: &str) -> Result<()> {
         let tx = self.0.transaction()?;
