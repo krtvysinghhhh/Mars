@@ -71,3 +71,11 @@ See [model compatibility](MODEL_COMPATIBILITY.md) for checksummed downloads and 
 History is scoped to the selected project and session. It stops at an incomplete pair, a system or tool record, 65,536 history bytes or 262,144 combined text bytes. Preferences and documents are excluded. These limits do not guarantee that a particular model has enough context.
 
 Development evidence on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+
+## Export a conversation
+
+Use Export in Chat or run the following command with a new path inside a trusted private directory.
+
+    "$bin" db "$db" demo export first /private/path/chat.jsonl
+
+The transcript contains a mars.chat.v1 header, ordered messages with their IDs, roles and complete bodies, then a final message count. It includes all committed roles, including tool and system records. Check the count and successful exit before using it. Interrupted writes can leave an incomplete file. The helper refuses existing destinations, creates Unix files with owner-only permissions and writes plaintext. Drafts, preferences, documents and other conversations stay out of the transcript. This export does not include attachments or provide restore functionality.

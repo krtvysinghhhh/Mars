@@ -94,6 +94,8 @@ final class Runner: ObservableObject {
             output = String(decoding: data, as: UTF8.self)
             if process.terminationStatus != 0 {
                 output += "\nStopped or failed."
+            } else if args.first == "db", args.dropFirst(3).first == "export" {
+                output = "Exported " + output.trimmingCharacters(in: .whitespacesAndNewlines) + " messages."
             } else if discovering {
                 if let names = try? JSONDecoder().decode([String].self, from: data) {
                     models = names
@@ -191,6 +193,13 @@ struct Workspace: View {
             }.fixedSize()
         }
     }
+    func exportChat() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Mars-chat.jsonl"
+        panel.message = "Save all committed messages as plaintext. Choose a new filename in a private folder."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        runner.run(db + ["export", session, url.path])
+    }
     func save(_ value: String) {
         runner.models = []
         let status = Credentials.put(provider, value)
@@ -219,6 +228,7 @@ struct Workspace: View {
             HStack {
                 Group {
                     Button("Create") { runner.run(db + ["create", session]) }
+                    Button("Export…") { exportChat() }
                     Button("History") { runner.run(db + ["history", session]) }
                     Button("Draft") { runner.run(db + ["draft", session]) }
                     Button("Keep partial reply") { runner.run(db + ["recover", session]) }

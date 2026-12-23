@@ -244,3 +244,45 @@ impl Store {
         rows.collect()
     }
 }
+
+impl Store {
+    /// A consistent transcript with a terminal count so interrupted exports are detectable.
+    pub fn export(
+        &mut self,
+        p: &str,
+        s: &str,
+        path: &Path,
+    ) -> std::result::Result<u64, Box<dyn std::error::Error>> {
+        use serde_json::json;
+        use std::io::{BufWriter, Write};
+        let tx = self.0.transaction()?;
+        let title:String=tx.query_row("SELECT title FROM session WHERE project_id=? AND id=? AND length(CAST(title AS BLOB))<=262144",params![p,s],|r|r.get(0))?;
+        let mut stmt=tx.prepare("SELECT id, role, CASE WHEN length(CAST(body AS BLOB))<=1048576 THEN body END FROM message WHERE session_id=? ORDER BY id")?;
+        let mut rows = stmt.query([s])?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut out = BufWriter::new(options.open(path)?);
+        writeln!(
+            out,
+            "{}",
+            json!({"format":"mars.chat.v1","project":p,"session":s,"title":title})
+        )?;
+        let mut count = 0u64;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let role: String = row.get(1)?;
+            let body: String = row.get(2)?;
+            writeln!(out, "{}", json!({"id":id,"role":role,"body":body}))?;
+            count += 1;
+        }
+        writeln!(out, "{}", json!({"messages":count}))?;
+        out.flush()?;
+        out.get_ref().sync_all()?;
+        Ok(count)
+    }
+}

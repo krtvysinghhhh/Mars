@@ -147,6 +147,37 @@ class CLI(unittest.TestCase):
                 thread.join()
         self.assertEqual(requests, [("/v1/models", None)] * 4)
 
+    def test_export_snapshot(self):
+        import stat
+
+        path = self.root / "chat.jsonl"
+        body = "long\n🙂" * 10000
+        self.call("append", "s", "assistant", text=body)
+        self.call("remember", "test", text="private")
+        self.call("create", "other")
+        self.call("append", "other", "user", text="private")
+        cmd = [BIN, "db", self.db, "p", "export", "s"]
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO draft(session_id,body) VALUES('s','private')")
+        self.assertEqual(self.call("export", "s", str(path)), 2)
+        raw = path.read_bytes()
+        self.assertNotIn(b"private", raw)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        header, first, last, footer = map(json.loads, raw.splitlines())
+        self.assertEqual(header["format"], "mars.chat.v1")
+        self.assertEqual(first["body"], "v1")
+        self.assertEqual(last["body"], body)
+        self.assertEqual(footer, {"messages": 2})
+        link = self.root / "link"
+        link.symlink_to(path)
+        for output in [path, link]:
+            self.assertNotEqual(subprocess.run([*cmd, output], capture_output=True).returncode, 0)
+        self.assertEqual(path.read_bytes(), raw)
+        cmd[3] = "another-project"
+        missing = self.root / "wrong.jsonl"
+        self.assertNotEqual(subprocess.run([*cmd, missing], capture_output=True).returncode, 0)
+        self.assertFalse(missing.exists())
+
     def test_history_opt_in_and_temporary_prompt(self):
         from http.server import HTTPServer, BaseHTTPRequestHandler
         from threading import Thread

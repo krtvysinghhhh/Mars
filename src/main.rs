@@ -141,6 +141,11 @@ fn run() -> Result<(), String> {
         ["db", path, p, op, rest @ ..] => {
             let mut db = Store::open(path).map_err(|e| e.to_string())?;
             let result = match (*op, rest) {
+                ("export",[s,destination])=>{
+                    let count=db.export(p,s,destination.as_ref()).map_err(|e|format!("Export failed. Use a new file and check for an incomplete transcript. {e}"))?;
+                    println!("{count}");
+                    return Ok(());
+                }
                 ("read", [id]) => db.message(p, number(id)?).map(|x| json!(x)),
                 ("edit", [id]) => db.edit(p, number(id)?, &input()?).map(|x| json!(x)),
                 ("branch", [s, new, id]) => db.branch(p, s, new, number(id)?).map(|_| json!(true)),
