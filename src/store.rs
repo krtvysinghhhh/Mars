@@ -67,12 +67,13 @@ impl Store {
         Ok(())
     }
     /// Session metadata for sidebar lists: pinned first, then newest.
-    pub fn sessions(&self, p: &str) -> Result<Vec<(String, String, bool, bool)>> {
+    pub fn sessions(&self, p: &str) -> Result<Vec<(String, String, bool, bool, i64)>> {
         let mut q = self.0.prepare(
-            "SELECT id,title,pinned,archived FROM session WHERE project_id=? ORDER BY archived,pinned DESC,id DESC LIMIT 100",
+            "SELECT s.id,s.title,s.pinned,s.archived,(SELECT COUNT(*) FROM message m WHERE m.session_id=s.id)
+ FROM session s WHERE s.project_id=? ORDER BY s.archived,s.pinned DESC,s.id DESC LIMIT 100",
         )?;
         let rows = q.query_map([p], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?;
         rows.collect()
     }

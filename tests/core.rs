@@ -32,7 +32,10 @@ fn sessions_list_and_autocreate() {
     d.checkpoint("newproj", "fresh", turn, "hi").unwrap();
     d.close_turn("newproj", "fresh", Some(turn), true).unwrap();
     let rows = d.sessions("newproj").unwrap();
-    assert_eq!(rows, vec![("fresh".to_string(), "fresh".to_string(), false, false)]);
+    assert_eq!(
+        rows,
+        vec![("fresh".to_string(), "fresh".to_string(), false, false, 2)]
+    );
     assert!(d.flags("newproj", "fresh", true, false).unwrap());
     let rows = d.sessions("newproj").unwrap();
     assert!(rows[0].2);
