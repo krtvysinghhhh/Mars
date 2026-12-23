@@ -17,3 +17,22 @@ At 2cfcb4c23fd1e9a4fff804fb4709ce82d9bcce03 on Linux x86_64, sh scripts/verify.s
 New cases cover scoped history, incomplete pairs, byte limits, role mapping, prompt-only defaults, temporary sends, model lists and JSONL export. The Python server from tests/runner_check.py was also exercised against the Linux release helper using a temporary subprocess driver. Streaming, termination, partial draft inspection, discard and export passed. The Swift entry point requires macOS and is excluded from this count.
 
 Hosted run 51218260960 at 4bb9d71 passed both jobs including Swift compilation and bundle verification. The newer script exercises Runner against a real packaged-equivalent CLI in target/release, with no Keychain or UI interaction. Check Actions for that separate result. No physical Mac was available.
+
+## Private storage checkpoint
+
+Tested code revision 07b65fd97e85ed9d7f95fc50ac7ee346feaaa29a on Linux x86_64 with Rust 1.88.0. Run sh scripts/verify.sh from the repository root.
+
+| Check | Result |
+|---|---|
+| Formatting, locked Clippy with warnings denied, debug and release compilation | Passed |
+| Rust | 24 passed |
+| Python SQL fixtures | 5 passed |
+| CLI workflows | 10 passed, 10 repeated in release |
+| Vault workflows | 10 passed, 10 repeated in release |
+| Encrypted loopback protocol | Passed separately in release |
+
+The 49 distinct tests exclude repeat runs and the additional Python protocol driver. The latter exercises private framing, model listing, Unicode streaming, usage separation, cancellation, draft inspection, discard and encrypted export. Additional tests cover all supported schema versions, concurrent legacy WAL visibility, committed record selection, termination and retry, invalid keys, partial files, damaged pages, unknown tables, session scope, verified recovery before removal, refusal on outstanding drafts, FTS after migration and live rollback journals. All data was synthetic.
+
+[Checkpoint push 51219394349](https://github.com/krtvysinghhhh/Mars/actions/runs/51219394349) passed the original Swift integration on macOS at b67c03a. The corresponding PR run 51219402888 passed Ubuntu and still had macOS queued at review. Ubuntu passed the encrypted implementation through PR run 51222280044. New Swift changes remain unverified until a corresponding Mac job finishes.
+
+The executor is Linux x86_64 without Xcode, macOS frameworks, Instruments, Keychain or access to the physical M2. No live provider authorization or credentials were used. No results are claimed for power interruption, hardware acceleration, physical memory, live billing, application launch or UI interaction.

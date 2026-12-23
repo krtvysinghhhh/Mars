@@ -15,7 +15,7 @@ The initial migration expects a fresh database. Use synthetic data only during t
 
 ## Run the development build
 
-Install Rust with rustfmt and Clippy, Python 3 with SQLite FTS5, and a native C build toolchain. Rust 1.88 was used for development. Run these commands in the repository root.
+Install Rust with rustfmt and Clippy, Python 3 with SQLite FTS5, and a native C build toolchain. Linux builds of bundled SQLCipher also require OpenSSL development headers and libcrypto. Rust 1.88 was used for development. Run these commands in the repository root.
 
     sh scripts/verify.sh
     bin=target/release/mars-core
@@ -51,7 +51,13 @@ The ask command sends only its stdin prompt and does not load or save history. T
 
 ## Mac development app
 
-On a Mac with Xcode and Rust 1.88, run `sh scripts/mac.sh` then `open target/Mars.app`. This creates an ad hoc signed local app. Choose a project and a unique session ID, click Create once, then select the provider and type its model ID. Start a compatible local server separately. The development app uses port 8080 for local, 11434 for Ollama and 1234 for LM Studio. Use Settings to store a test key if needed. Sending a cloud prompt requires explicit consent. Prompt only saves the exchange locally. Include history shares up to 12 recent user and assistant pairs once, including exchanges with other providers. Temporary skips local persistence and history. Provider retention policies still apply. Use Command-Return to send and Escape to stop. App data is stored in ~/Library/Application Support/MarsDevelopment. The database is plaintext. Avoid personal or sensitive content.
+On a Mac with Xcode and Rust 1.88, run `sh scripts/mac.sh` then `open target/Mars.app`. This creates an ad hoc signed local app. Open Settings and choose Create encrypted vault or Migrate a copy. Then choose a project and a unique session ID, click Create once, then select the provider and type its model ID. Start a compatible local server separately. The development app uses port 8080 for local, 11434 for Ollama and 1234 for LM Studio. Use Settings to store a test key if needed. Sending a cloud prompt requires explicit consent. Prompt only saves the exchange locally. Include history shares up to 12 recent user and assistant pairs once, including exchanges with other providers. Temporary skips local persistence and history. Provider retention policies still apply. Use Command-Return to send and Escape to stop. App data is stored in ~/Library/Application Support/MarsDevelopment. The app uses a separate encrypted history.mars vault. Old history.sqlite files, their sidecars and existing JSONL exports remain plaintext. Use synthetic data until Mac Keychain and recovery tests pass.
+
+### Backup and recovery
+
+Close old versions before migration. In Settings, use Verify and Back up, then Restore a copy. Select the restored vault and check the conversations before relying on it. Restore creates a new file and leaves the current vault untouched. The Session menu exports an encrypted conversation or removes it after saving a verified recovery copy. Resolve outstanding drafts first.
+
+**Keep the original Keychain entry.** The same device key is required for all encrypted vaults, backups and exports. A file alone cannot restore data after key loss or on another Mac. See [private storage](PRIVATE_STORAGE.md).
 
 In Chat, inspect Draft after cancellation. Keep partial reply commits that text. Discard draft removes the partial reply after confirmation and keeps the original question. Tasks only records work for review. Code reads a selected file. Research looks for literal text within stored documents. The developer interface displays raw results. See [development instructions](DEVELOPMENT.md) and [release gates](RELEASE_GUIDE.md).
 
@@ -72,9 +78,9 @@ History is scoped to the selected project and session. It stops at an incomplete
 
 Development evidence on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
 
-## Export a conversation
+## Legacy plaintext CLI export
 
-Use Export in Chat or run the following command with a new path inside a trusted private directory.
+For disposable unencrypted test databases only, run the following command with a new path inside a trusted private directory.
 
     "$bin" db "$db" demo export first /private/path/chat.jsonl
 

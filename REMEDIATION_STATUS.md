@@ -1,6 +1,6 @@
 # Acceptance scorecard
 
-These are conservative evidence scores using Linux x86_64 results at 2cfcb4c and the last confirmed macOS build at 4bb9d71. They do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
+These are conservative evidence scores using Linux x86_64 results at 07b65fd and the confirmed baseline macOS build at b67c03a. They do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
 
 | Area | /100 | Demonstrated | Open gates |
 |---|---:|---|---|
@@ -12,8 +12,8 @@ These are conservative evidence scores using Linux x86_64 results at 2cfcb4c and
 | Mars Code | 20 | Restricted preview | Indexing, approved changes, isolated execution, integrations |
 | Agents | 40 | Atomic priority scheduling, state recovery | Real executor, recurring approvals, multi-model roles |
 | Research | 20 | Literal source excerpts | Web retrieval, PDF/media, verification, synthesis |
-| macOS | 20 | SwiftUI build and bundle signature at 4bb9d71 | Launch, Keychain, interactions, physical validation |
-| Security | 40 | Link denial, explicit local routing | Private storage, sandbox, full audit |
+| macOS | 20 | SwiftUI build and bundle signature at b67c03a | Launch, Keychain, interactions, physical validation |
+| Security | 40 | Link denial, explicit local routing | Private storage including Mac key handling, sandbox, full audit |
 | Performance | 40 | Linux memory sampling, query benchmark | Mac ceiling, UI latency, battery/thermal |
 | Reliability | 60 | Regression suite, interrupted turn recovery, duplicate claim prevention | Soak, power-loss restore |
 | Testing | 60 | Unit, integration, CLI fault tests | Live provider tests, physical Mac tests |
@@ -22,14 +22,14 @@ These are conservative evidence scores using Linux x86_64 results at 2cfcb4c and
 
 ## Evidence boundaries
 
-[PR run 51116088860](https://github.com/krtvysinghhhh/Mars/actions/runs/51116088860) passed both platforms at 8aabc87. The separate push run 51116076685 had a cancelled macOS job. [Push run 51218260960](https://github.com/krtvysinghhhh/Mars/actions/runs/51218260960) passed both platforms at 4bb9d71. Recheck the latest branch before accepting the Swift changes. The new Swift runner check in 2cfcb4c has no local macOS result.
+[PR run 51116088860](https://github.com/krtvysinghhhh/Mars/actions/runs/51116088860) passed both platforms at 8aabc87. The separate push run 51116076685 had a cancelled macOS job. [Push run 51218260960](https://github.com/krtvysinghhhh/Mars/actions/runs/51218260960) passed both platforms at 4bb9d71. [Push run 51219394349](https://github.com/krtvysinghhhh/Mars/actions/runs/51219394349) passed both jobs at b67c03a, including the previous Swift helper integration. [PR run 51219402888](https://github.com/krtvysinghhhh/Mars/actions/runs/51219402888) had Ubuntu success and a queued Mac job at review. Neither run tests the new SQLCipher version of the app.
 
-Bounded opt-in history, loopback model discovery and plaintext transcript export passed Linux tests. The discovery gate requires live validation. Export lacks attachments and restore. CLI memory measurements exclude SwiftUI and do not close the Mac ceiling gate.
+Linux passed migration from schemas 1–4, scoped encrypted export, restore, recovery-first session removal, wrong-key refusal, journal checks and the private protocol. Native Keychain, crash diagnostics and physical validation remain open, so private storage earns no additional gate yet. Token counts have fixture coverage only. The 100 MB gate requires aggregate native measurements.
 
 ## Remaining order
 
 1. Validate macOS CI and the SwiftUI process boundary. Add stronger helper containment, app-wide limits and cancellation under process failure.
-2. Protect private records and validate backup and migration before storing user data. Complete permission and credential review.
+2. Validate encrypted backup, migration and recovery with a real device-only Keychain entry before storing user data. Complete permission and credential review.
 3. Complete attachment portability and retention, then validate provider-specific discovery, usage and fallback with authorized credentials.
 4. Validate Metal and MLX on actual hardware. Gate simultaneous loads on measured capacity.
 5. Implement reviewed coding actions and agent execution in isolation before enabling workflows. Add research evidence checks and media support.

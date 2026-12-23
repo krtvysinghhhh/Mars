@@ -36,3 +36,20 @@ Run python3 scripts/bench_rss.py after the release build. A small C launcher rec
 | Export | 6,193,152 |
 
 The 26,566,874-byte export passed ordered ID and terminal count checks. This test fails above 100,000,000 bytes for any measured child. Aggregate client memory, GUI overhead, streaming, inference workers, CPU, GPU, energy and physical Apple Silicon remain unmeasured in this run.
+
+## Encrypted storage at 40fdb12
+
+Run python3 scripts/bench_vault.py after a release build. The script creates a disposable v4 fixture with 100,000 messages and passes an ephemeral key over stdin. Each operation includes a fresh helper and a wait4 measurement launcher. It checks the original encrypted vault and restored search results. The output vault measured 34,365,440 bytes. Raw measurements are in [reports/vault-linux.json](reports/vault-linux.json).
+
+| Linux x86_64 operation | Runs | Median ms | p95 ms | Highest child RSS in bytes |
+|---|---:|---:|---:|---:|
+| Migration | 1 | 10803.638 | — | 14327808 |
+| Search | 30 | 20.953 | 24.185 | 8577024 |
+| History | 30 | 9.830 | 14.202 | 7524352 |
+| Backup | 1 | 11622.610 | — | 14266368 |
+| Restore | 1 | 10983.450 | — | 14217216 |
+| Verification | 1 | 723.081 | — | 9543680 |
+
+The first exploratory migration with per-row indexing took 32,438.048 ms and peaked at 11,849,728 bytes. Rebuilding the index once increased peak RSS and reduced elapsed time in this sample. The host was shared and these single trials do not establish a general speedup. Search is materially slower than earlier plaintext measurements. Startup, wrapping, authentication and database access are combined here.
+
+No SwiftUI, Keychain, inference process or aggregate client measurement is included. The 100 MB client gate, physical M2 timing, GPU usage and energy remain open.

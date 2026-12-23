@@ -10,6 +10,12 @@
 - 22f5468 added private, no-overwrite plaintext transcript export.
 - 2cfcb4c moved stream reads off the main actor and added a macOS process integration check.
 
+- 44aa1f5 added SQLCipher storage, transactional migration and verified encrypted snapshots.
+- 8ac4b28 wired native vault controls, Keychain and private request framing.
+- 40fdb12 added batch indexing and encrypted storage benchmarks.
+- 053f8f8 separated reported token counts from chat content.
+- 07b65fd added recoverable session removal and refusal on active drafts.
+
 Run sh scripts/verify.sh. See TEST_REPORT.md for covered cases. No production release has been published.
 
-Development evidence at `2cfcb4c` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+Development evidence at `07b65fd` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
