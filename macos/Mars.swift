@@ -73,24 +73,30 @@ final class Runner: ObservableObject {
             try? writer.close()
         }
         Task {
-            var data = Data()
-            var last = Date.distantPast
-            do {
-                for try await byte in reader.bytes {
-                    data.append(byte)
-                    if data.count > 524288 {
-                        stop()
+            let data = await Task.detached(priority: .userInitiated) { [self] in
+                var data = Data()
+                var last = Date.distantPast
+                // Read chunks off the UI thread. Await each refresh to bound queued work.
+                let limit = args.first == "db" ? 6 * 1048576 + 1024 : 1048576 + 1
+                while true {
+                    let chunk = reader.availableData
+                    if chunk.isEmpty { break }
+                    if chunk.count > limit - data.count {
+                        await self.stop()
                         data.append(Data("\nOutput limit reached.".utf8))
                         break
                     }
+                    data.append(chunk)
                     if !discovering && Date().timeIntervalSince(last) > 0.08 {
-                        output = String(decoding: data, as: UTF8.self)
+                        let snapshot = String(decoding: data, as: UTF8.self)
+                        await MainActor.run { self.output = snapshot }
                         last = Date()
                     }
                 }
-            } catch { data.append(Data("\nRead interrupted.".utf8)) }
-            try? reader.close()
-            await Task.detached { process.waitUntilExit() }.value
+                try? reader.close()
+                process.waitUntilExit()
+                return data
+            }.value
             output = String(decoding: data, as: UTF8.self)
             if process.terminationStatus != 0 {
                 output += "\nStopped or failed."
@@ -288,6 +294,7 @@ struct Workspace: View {
     }
 }
 
+#if !MARS_RUNNER_TEST
 @main
 struct MarsApp: App {
     init() { signal(SIGPIPE, SIG_IGN) }
@@ -305,3 +312,4 @@ struct MarsApp: App {
         return folder
     }
 }
+#endif

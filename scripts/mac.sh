@@ -23,3 +23,8 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app/Contents/MacOS/mars-core"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
+
+# Keep the test entry point out of the app bundle.
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
+    -D MARS_RUNNER_TEST macos/Mars.swift tests/RunnerCheck.swift -o target/release/runner-check
+python3 tests/runner_check.py target/release/runner-check
