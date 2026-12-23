@@ -99,6 +99,17 @@ impl Endpoint {
         cancel: &AtomicBool,
         emit: impl FnMut(&str),
     ) -> Result<(), Error> {
+        self.stream_with_history(model, key, prompt, &[], cancel, emit)
+    }
+    pub fn stream_with_history(
+        &self,
+        model: &str,
+        key: &str,
+        prompt: &str,
+        history: &[(String, String)],
+        cancel: &AtomicBool,
+        emit: impl FnMut(&str),
+    ) -> Result<(), Error> {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(Error::Invalid);
         }
@@ -110,13 +121,24 @@ impl Endpoint {
                 .build()
                 .expect("runtime")
         });
-        rt.block_on(self.stream_async(model, key, prompt, cancel, emit))
+        rt.block_on(self.send(model, key, prompt, history, cancel, emit))
     }
     pub async fn stream_async(
         &self,
         model: &str,
         key: &str,
         prompt: &str,
+        cancel: &AtomicBool,
+        emit: impl FnMut(&str),
+    ) -> Result<(), Error> {
+        self.send(model, key, prompt, &[], cancel, emit).await
+    }
+    async fn send(
+        &self,
+        model: &str,
+        key: &str,
+        prompt: &str,
+        history: &[(String, String)],
         cancel: &AtomicBool,
         mut emit: impl FnMut(&str),
     ) -> Result<(), Error> {
@@ -133,18 +155,15 @@ impl Endpoint {
         static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         let mut req = client()?.post(&self.url);
-        let mut body =
-            json!({"model":model,"stream":true,"messages":[{"role":"user","content":prompt}]});
+        let body = payload(self.format, model, prompt, history)?;
         match self.format {
             Format::Claude => {
                 req = req
                     .header("x-api-key", key)
                     .header("anthropic-version", "2023-06-01");
-                body["max_tokens"] = json!(2048);
             }
             Format::Gemini => {
                 req = req.header("x-goog-api-key", key);
-                body = json!({"contents":[{"role":"user","parts":[{"text":prompt}]}]});
             }
             Format::Chat if !local => req = req.header("Authorization", format!("Bearer {key}")),
             _ => (),
@@ -346,4 +365,62 @@ fn dispatch(format: Format, data: &str, emit: &mut impl FnMut(&str)) -> Result<b
         emit(t)
     }
     Ok(false)
+}
+
+fn payload(
+    format: Format,
+    model: &str,
+    prompt: &str,
+    history: &[(String, String)],
+) -> Result<Value, Error> {
+    if history.len() > 12 {
+        return Err(Error::Oversize);
+    }
+    let mut left = 262144usize
+        .checked_sub(prompt.len())
+        .ok_or(Error::Oversize)?
+        .min(65536);
+    let mut messages = Vec::new();
+    let message = |reply: bool, text: &str| {
+        if format == Format::Gemini {
+            json!({"role":if reply{"model"}else{"user"},"parts":[{"text":text}]})
+        } else {
+            json!({"role":if reply{"assistant"}else{"user"},"content":text})
+        }
+    };
+    for (user, assistant) in history {
+        left = left
+            .checked_sub(user.len())
+            .and_then(|n| n.checked_sub(assistant.len()))
+            .ok_or(Error::Oversize)?;
+        messages.push(message(false, user));
+        messages.push(message(true, assistant));
+    }
+    messages.push(message(false, prompt));
+    Ok(match format {
+        Format::Gemini => json!({"contents":messages}),
+        Format::Claude => {
+            json!({"model":model,"stream":true,"messages":messages,"max_tokens":2048})
+        }
+        Format::Chat => json!({"model":model,"stream":true,"messages":messages}),
+    })
+}
+#[test]
+fn provider_history_roles() {
+    let history = [("first".into(), "answer".into())];
+    let gemini = payload(Format::Gemini, "id", "next", &history).unwrap();
+    assert_eq!(
+        gemini,
+        json!({"contents":[{"role":"user","parts":[{"text":"first"}]},{"role":"model","parts":[{"text":"answer"}]},{"role":"user","parts":[{"text":"next"}]}]})
+    );
+    let claude = payload(Format::Claude, "id", "next", &history).unwrap();
+    assert_eq!(
+        claude["messages"][1],
+        json!({"role":"assistant","content":"answer"})
+    );
+    assert_eq!(claude["max_tokens"], 2048);
+    assert_eq!(
+        payload(Format::Chat, "id", "next", &vec![history[0].clone(); 13]),
+        Err(Error::Oversize)
+    );
 }

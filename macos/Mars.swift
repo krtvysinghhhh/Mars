@@ -108,6 +108,9 @@ struct Workspace: View {
     @State private var field = ""
     @State private var digest = ""
     @State private var bytes = ""
+    enum ChatMode: Hashable { case prompt, history, temporary }
+    @State private var mode: ChatMode = .prompt
+    @State private var confirmDiscard = false
     @State private var network = false
     @State private var folder = ""
     let local = ["local", "ollama", "lmstudio"]
@@ -143,13 +146,19 @@ struct Workspace: View {
                 }
             }.disabled(runner.active)
             HStack {
-                if runner.active { ProgressView().controlSize(.small); Button("Stop") { runner.stop() } }
+                if runner.active { ProgressView().controlSize(.small); Button("Stop") { runner.stop() }.keyboardShortcut(.cancelAction) }
                 Spacer()
             }
             ScrollView { Text(runner.output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                 .frame(maxWidth: .infinity, minHeight: 140, maxHeight: .infinity)
         }.padding().frame(minWidth: 720, minHeight: 500)
         .onChange(of: section) { _ in input = ""; field = ""; key = ""; network = false; runner.output = "" }
+        .onChange(of: [provider, model, project, session, section]) { _ in
+            if mode == .history { mode = .prompt }
+            network = false
+        }
+        .onChange(of: input) { _ in network = false }
+        .onChange(of: mode) { _ in network = false }
         .onDisappear { runner.stop() }
     }
     func save(_ value: String) {
@@ -159,21 +168,44 @@ struct Workspace: View {
     }
     @ViewBuilder var controls: some View {
         if section != "Code" {
-            TextEditor(text: $input).frame(height: 100).border(Color.secondary)
+            TextEditor(text: $input).accessibilityLabel(section + " input").frame(height: 100).border(Color.secondary)
         }
         switch section {
         case "Chat":
-            if remote.contains(provider) { Toggle("Send this prompt to \(provider). Charges may apply.", isOn: $network) }
+            Picker("Next message", selection: $mode) {
+                Text("Prompt only").tag(ChatMode.prompt)
+                Text("Include history").tag(ChatMode.history)
+                Text("Temporary").tag(ChatMode.temporary)
+            }.pickerStyle(.segmented)
+            Text(mode == .history ? "Send up to 12 recent exchanges from this session, including replies from other providers." :
+                 mode == .temporary ? "Mars will skip local history. The provider may retain this request." :
+                 "Send only this prompt and save the exchange locally.")
+                .font(.callout).foregroundColor(.secondary)
+            if remote.contains(provider) {
+                Toggle(mode == .history ? "Send prompt and history to \(provider). Charges may apply." :
+                       "Send prompt to \(provider). Charges may apply.", isOn: $network)
+            }
             HStack {
-                Button("Create") { runner.run(db + ["create", session]) }
-                Button("History") { runner.run(db + ["history", session]) }
-                Button("Draft") { runner.run(db + ["draft", session]) }
-                Button("Keep partial reply") { runner.run(db + ["recover", session]) }
+                Group {
+                    Button("Create") { runner.run(db + ["create", session]) }
+                    Button("History") { runner.run(db + ["history", session]) }
+                    Button("Draft") { runner.run(db + ["draft", session]) }
+                    Button("Keep partial reply") { runner.run(db + ["recover", session]) }
+                    Button("Discard draft") { confirmDiscard = true }
+                        .confirmationDialog("Discard the partial reply in \(session)?", isPresented: $confirmDiscard) {
+                            Button("Discard reply", role: .destructive) { runner.run(db + ["discard", session]) }
+                        }
+                }.disabled(mode == .temporary)
+                Spacer()
                 Button("Send") {
-                    runner.run(["chat",db[1],project,session,provider,model], input: input,
-                               cloud: remote.contains(provider) ? provider : nil)
+                    let args = mode == .temporary ? ["ask", provider, model] :
+                        ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : [])
+                    runner.run(args, input: input, cloud: remote.contains(provider) ? provider : nil)
                     network = false
-                }.disabled(input.isEmpty || model.isEmpty || (remote.contains(provider) && !network))
+                    if mode == .history { mode = .prompt }
+                }.keyboardShortcut(.return, modifiers: .command)
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              input.utf8.count > 262144 || model.isEmpty || (remote.contains(provider) && !network))
             }
         case "Memory":
             TextField("Preference name", text: $field)

@@ -51,15 +51,16 @@ The ask command sends only its stdin prompt and does not load or save history. T
 
 ## Mac development app
 
-On a Mac with Xcode and Rust 1.88, run `sh scripts/mac.sh` then `open target/Mars.app`. This creates an ad hoc signed local app. Choose a project and a unique session ID, click Create once, then select the provider and type its model ID. Start a compatible local server separately. The development app uses port 8080 for local, 11434 for Ollama and 1234 for LM Studio. Use Settings to store a test key if needed. Sending a cloud prompt requires explicit consent. Only the current prompt is sent. App data is stored in ~/Library/Application Support/MarsDevelopment. The database is plaintext. Avoid personal or sensitive content.
+On a Mac with Xcode and Rust 1.88, run `sh scripts/mac.sh` then `open target/Mars.app`. This creates an ad hoc signed local app. Choose a project and a unique session ID, click Create once, then select the provider and type its model ID. Start a compatible local server separately. The development app uses port 8080 for local, 11434 for Ollama and 1234 for LM Studio. Use Settings to store a test key if needed. Sending a cloud prompt requires explicit consent. Prompt only saves the exchange locally. Include history shares up to 12 recent user and assistant pairs once, including exchanges with other providers. Temporary skips local persistence and history. Provider retention policies still apply. Use Command-Return to send and Escape to stop. App data is stored in ~/Library/Application Support/MarsDevelopment. The database is plaintext. Avoid personal or sensitive content.
 
-In Chat, inspect Draft after cancellation. Keep partial reply commits that text. Use the discard command below for an unwanted draft. Tasks only records work for review. Code reads a selected file. Research looks for literal text within stored documents. The developer interface displays raw results. See [development instructions](DEVELOPMENT.md) and [release gates](RELEASE_GUIDE.md).
+In Chat, inspect Draft after cancellation. Keep partial reply commits that text. Discard draft removes the partial reply after confirmation and keeps the original question. Tasks only records work for review. Code reads a selected file. Research looks for literal text within stored documents. The developer interface displays raw results. See [development instructions](DEVELOPMENT.md) and [release gates](RELEASE_GUIDE.md).
 
 ## Persistent CLI session
 
 After creating the demo session above, use these commands on a disposable database. Each command is independent. Recover or discard only an interrupted draft.
 
     printf 'Hello' | "$bin" chat "$db" demo first local:8080 MODEL_ID
+    printf 'What did I say?' | "$bin" chat "$db" demo first local:8080 MODEL_ID --history
     "$bin" db "$db" demo draft first
     "$bin" db "$db" demo recover first
     "$bin" db "$db" demo discard first
@@ -67,4 +68,6 @@ After creating the demo session above, use these commands on a disposable databa
 
 See [model compatibility](MODEL_COMPATIBILITY.md) for checksummed downloads and [provider matrix](PROVIDER_MATRIX.md) for integration status.
 
-Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+History is scoped to the selected project and session. It stops at an incomplete pair, a system or tool record, 65,536 history bytes or 262,144 combined text bytes. Preferences and documents are excluded. These limits do not guarantee that a particular model has enough context.
+
+Development evidence on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)

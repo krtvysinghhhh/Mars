@@ -1,6 +1,44 @@
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::path::Path;
 pub struct Store(Connection);
+pub type History = Vec<(String, String)>;
+
+fn recent(db: &Connection, p: &str, s: &str, budget: usize) -> Result<History> {
+    let mut left = budget.min(65536);
+    let mut pairs = Vec::new();
+    if left == 0 {
+        return Ok(pairs);
+    }
+    let mut query = db.prepare(
+        "SELECT role, CASE WHEN length(CAST(body AS BLOB))<=?3 THEN body END
+ FROM message m JOIN session s ON m.session_id=s.id
+ WHERE s.project_id=?1 AND s.id=?2 ORDER BY m.id DESC LIMIT 24",
+    )?;
+    let mut rows = query.query(params![p, s, left])?;
+    while let Some(reply) = rows.next()? {
+        if reply.get::<_, String>(0)? != "assistant" {
+            break;
+        }
+        let Some(answer) = reply.get::<_, Option<String>>(1)? else {
+            break;
+        };
+        let Some(question) = rows.next()? else { break };
+        if question.get::<_, String>(0)? != "user" {
+            break;
+        }
+        let Some(text) = question.get::<_, Option<String>>(1)? else {
+            break;
+        };
+        let size = text.len() + answer.len();
+        if size > left || text.is_empty() || answer.is_empty() {
+            break;
+        }
+        left -= size;
+        pairs.push((text, answer));
+    }
+    pairs.reverse();
+    Ok(pairs)
+}
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open(path)?;
@@ -147,14 +185,38 @@ impl Store {
         Ok(self.0.execute("UPDATE message SET body=? WHERE id=? AND session_id IN (SELECT id FROM session WHERE project_id=?) AND role='user'",params![text,id,p])?==1)
     }
     pub fn begin_turn(&mut self, p: &str, s: &str, text: &str) -> Result<i64> {
-        let tx = self.0.transaction()?;
+        self.start_chat(p, s, text, false).map(|(id, _)| id)
+    }
+    pub fn context(&self, p: &str, s: &str, budget: usize) -> Result<History> {
+        recent(&self.0, p, s, budget)
+    }
+    pub fn start_chat(
+        &mut self,
+        p: &str,
+        s: &str,
+        text: &str,
+        share: bool,
+    ) -> Result<(i64, History)> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let history = recent(
+            &tx,
+            p,
+            s,
+            if share {
+                262144usize.saturating_sub(text.len())
+            } else {
+                0
+            },
+        )?;
         let id:i64=tx.query_row("INSERT INTO message(session_id,role,body) SELECT id,'user',?3 FROM session WHERE project_id=?1 AND id=?2 RETURNING id",params![p,s,text],|r|r.get(0))?;
         tx.execute(
             "INSERT INTO draft(session_id,turn_id) VALUES(?,?)",
             params![s, id],
         )?;
         tx.commit()?;
-        Ok(id)
+        Ok((id, history))
     }
     pub fn checkpoint(&self, p: &str, s: &str, turn: i64, text: &str) -> Result<bool> {
         if text.len() > 1048576 {

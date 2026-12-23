@@ -57,40 +57,42 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("Download failed: {e:?}"))?;
             println!("{}", json!(path));
         }
-        ["chat", path, p, s, provider, model] => {
+        ["chat", path, p, s, provider, model]
+        | ["chat", path, p, s, provider, model, "--history"] => {
             let request = input()?;
             let endpoint = Endpoint::named(provider, model).map_err(|_| "Unknown destination")?;
             let key = credential(provider, &endpoint)?;
             let mut db = Store::open(path).map_err(|e| e.to_string())?;
-            let turn = db
-                .begin_turn(p, s, &request)
+            let (turn, history) = db
+                .start_chat(p, s, &request, args.len() == 7)
                 .map_err(|_| "Cannot start turn. Check session or recover existing draft.")?;
             let cancel = AtomicBool::new(false);
             let mut answer = String::new();
             let mut last = std::time::Instant::now();
             let mut out = io::stdout().lock();
             let mut failed = false;
-            let result = endpoint.stream(model, &key, &request, &cancel, |delta| {
-                if answer.len() + delta.len() > 1048576 {
-                    failed = true;
-                    cancel.store(true, std::sync::atomic::Ordering::Release);
-                    return;
-                }
-                let first = answer.is_empty();
-                answer.push_str(delta);
-                if first || last.elapsed() >= std::time::Duration::from_millis(500) {
-                    if !matches!(db.checkpoint(p, s, turn, &answer), Ok(true)) {
+            let result =
+                endpoint.stream_with_history(model, &key, &request, &history, &cancel, |delta| {
+                    if answer.len() + delta.len() > 1048576 {
                         failed = true;
                         cancel.store(true, std::sync::atomic::Ordering::Release);
                         return;
                     }
-                    last = std::time::Instant::now();
-                }
-                if !output(&mut out, delta) {
-                    failed = true;
-                    cancel.store(true, std::sync::atomic::Ordering::Release)
-                }
-            });
+                    let first = answer.is_empty();
+                    answer.push_str(delta);
+                    if first || last.elapsed() >= std::time::Duration::from_millis(500) {
+                        if !matches!(db.checkpoint(p, s, turn, &answer), Ok(true)) {
+                            failed = true;
+                            cancel.store(true, std::sync::atomic::Ordering::Release);
+                            return;
+                        }
+                        last = std::time::Instant::now();
+                    }
+                    if !output(&mut out, delta) {
+                        failed = true;
+                        cancel.store(true, std::sync::atomic::Ordering::Release)
+                    }
+                });
             if !db
                 .checkpoint(p, s, turn, &answer)
                 .map_err(|e| e.to_string())?
