@@ -12,7 +12,7 @@ chat = ["chat", path, "demo", "session", provider, "fixture"]
 
 
 def run(args, data="", interrupt=False):
-    private = args[0] != "models"
+    private = args[0] not in ("models", "attachment", "ask")
     header = json.dumps((["--vault"] if private else []) + args).encode()
     frame = len(header).to_bytes(4, "big") + header + (b"#" * 32 if private else b"") + data.encode()
     command = [binary, "--native"]
@@ -37,6 +37,9 @@ assert run(chat, "one") == "reply 🌙"
 run(chat + ["--history"], "two", interrupt=True)
 assert json.loads(run(db + ["draft", "session"])) == "partial"
 run(db + ["discard", "session"])
+copy = json.loads(run(["attachment", str(Path(path).parent), "notes.md"]))
+Path(path).with_name("notes.md").write_text("mutated")
+assert run(["ask", provider, "fixture"], "review\n\n" + copy) == "reply 🌙"
 assert run(db + ["export", "session", path + ".mars"]) == "3"
 
 root = Path(path).parent

@@ -109,10 +109,29 @@ final class Runner: ObservableObject {
         if let process = worker, process.isRunning { process.terminate() }
     }
 
+    @Published private(set) var attachment: String?
+
+    func clearAttachment() {
+        if output == attachment { output = "" }
+        attachment = nil
+    }
+
+    func sendChat(_ args: [String], prompt: String, cloud: String? = nil, approved: String?) {
+        guard !active, approved == attachment else { return }
+        let message = prompt + (approved.map { "\n\n" + $0 } ?? "")
+        guard message.utf8.count <= 262144 else {
+            output = "Shorten the prompt or remove the attachment."
+            return
+        }
+        run(args, input: message, cloud: cloud)
+        if active { attachment = nil }
+    }
+
     func run(_ args: [String], input: String = "", cloud: String? = nil) {
         guard !active, input.utf8.count <= 262144 else { return }
         usage = ""
         let discovering = args.first == "models"
+        if args.first == "attachment" { clearAttachment() }
         if discovering { models = [] }
         guard let executable = Bundle.main.executableURL?.deletingLastPathComponent()
             .appendingPathComponent("mars-core") else { output = "Core unavailable"; return }
@@ -225,7 +244,7 @@ final class Runner: ObservableObject {
                         break
                     }
                     data.append(chunk)
-                    if !discovering && Date().timeIntervalSince(last) > 0.08 {
+                    if !discovering && op != "attachment" && Date().timeIntervalSince(last) > 0.08 {
                         let snapshot = String(decoding: data, as: UTF8.self)
                         await MainActor.run { self.output = snapshot }
                         last = Date()
@@ -240,6 +259,9 @@ final class Runner: ObservableObject {
             if process.terminationStatus != 0 {
                 let detail = String(decoding: status, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
+            } else if op == "attachment" {
+                attachment = try? JSONDecoder().decode(String.self, from: data)
+                output = attachment ?? "Unable to read this attachment."
             } else if planning {
                 if let info = try? JSONDecoder().decode(ModelPlan.self, from: data) {
                     let bytes = ByteCountFormatter.string(fromByteCount: info.estimate, countStyle: .memory)
@@ -288,6 +310,7 @@ struct Workspace: View {
     @State private var bytes = ""
     enum ChatMode: Hashable { case prompt, history, temporary }
     @State private var mode: ChatMode = .prompt
+    @State private var confirmAttachment = false
     @State private var confirmRemoval = false
     @State private var confirmDiscard = false
     @State private var network = false
@@ -356,15 +379,17 @@ struct Workspace: View {
         }.padding().frame(minWidth: 720, minHeight: 500)
         .onChange(of: section) { _ in input = ""; field = ""; key = ""; network = false; runner.output = "" }
         .onChange(of: [provider, model, project, session, section]) { _ in
+            runner.clearAttachment()
             runner.usage = ""
             if mode == .history { mode = .prompt }
             network = false
         }
         .onChange(of: input) { _ in network = false }
-        .onChange(of: mode) { _ in network = false }
+        .onChange(of: mode) { _ in runner.clearAttachment(); network = false }
         .onAppear { refreshVaults() }
         .onChange(of: runner.vaultRevision) { _ in refreshVaults() }
         .onChange(of: activeVault) { _ in
+            runner.clearAttachment()
             runner.output = ""
             mode = .prompt
             network = false
@@ -432,6 +457,33 @@ struct Workspace: View {
             }
         }
     }
+    func sendMessage(_ approved: String?) {
+        guard !remote.contains(provider) || network else { return }
+        let args = mode == .temporary ? ["ask", provider, model] :
+            ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : [])
+        runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved)
+        network = false
+        if mode == .history && runner.active { mode = .prompt }
+    }
+
+    var attachmentControls: some View {
+        HStack {
+            if let copy = runner.attachment {
+                Button("Review attachment") { runner.output = copy }
+                Button("Remove attachment") { runner.clearAttachment(); network = false }
+            } else {
+                Button("Attach text…") {
+                    let panel = NSOpenPanel()
+                    panel.resolvesAliases = false
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    network = false
+                    runner.run(["attachment", url.deletingLastPathComponent().path, url.lastPathComponent])
+                }
+                Text("UTF-8 TXT, MD or CSV up to 64 KiB").font(.caption)
+            }
+        }
+    }
+
     func exportChat(removing: Bool = false) {
         let selection = db + [removing ? "remove-session" : "export", session]
         let panel = NSSavePanel()
@@ -506,6 +558,7 @@ struct Workspace: View {
         case "Local":
             localControls
         case "Chat":
+            attachmentControls
             Picker("Next message", selection: $mode) {
                 Text("Prompt only").tag(ChatMode.prompt)
                 Text("Include history").tag(ChatMode.history)
@@ -541,12 +594,18 @@ struct Workspace: View {
                 }.disabled(mode == .temporary)
                 Spacer()
                 Button("Send") {
-                    let args = mode == .temporary ? ["ask", provider, model] :
-                        ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : [])
-                    runner.run(args, input: input, cloud: remote.contains(provider) ? provider : nil)
-                    network = false
-                    if mode == .history { mode = .prompt }
+                    if runner.attachment != nil { confirmAttachment = true }
+                    else { sendMessage(nil) }
                 }.keyboardShortcut(.return, modifiers: .command)
+                    .confirmationDialog("Send the reviewed copy to \(provider) / \(model)?",
+                                        isPresented: $confirmAttachment, titleVisibility: .visible,
+                                        presenting: runner.attachment) { copy in
+                        Button("Send with attachment") { sendMessage(copy) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: { _ in
+                        Text(mode == .temporary ? "The provider may retain the filename and text." :
+                             "The filename and text will be saved with this prompt and may appear in shared history and exports.")
+                    }
                     .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                               input.utf8.count > 262144 || model.isEmpty || (remote.contains(provider) && !network))
             }

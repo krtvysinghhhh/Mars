@@ -38,6 +38,18 @@ struct RunnerCheck {
         precondition(runner.output.trimmingCharacters(in: .whitespacesAndNewlines) == "\"partial\"")
         runner.run(db + ["discard", "session"])
         try await finish(runner)
+        let notes = URL(fileURLWithPath: file).deletingLastPathComponent().appendingPathComponent("notes.md")
+        runner.run(["attachment", notes.deletingLastPathComponent().path, notes.lastPathComponent])
+        try await finish(runner)
+        guard let copy = runner.attachment else { fatalError("No preview") }
+        precondition(runner.output == copy)
+        try "mutated".write(to: notes, atomically: true, encoding: .utf8)
+        let temporary = ["ask", provider, "fixture"]
+        runner.sendChat(temporary, prompt: "review", approved: nil)
+        precondition(!runner.active && runner.attachment == copy)
+        runner.sendChat(temporary, prompt: "review", approved: copy)
+        try await finish(runner)
+        precondition(runner.attachment == nil && runner.output == "reply 🌙")
         runner.run(db + ["export", "session", file + ".mars"])
         try await finish(runner)
         precondition(runner.output == "Exported 3 messages.")

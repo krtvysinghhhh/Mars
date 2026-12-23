@@ -113,7 +113,7 @@ fn run() -> Result<(), String> {
         match operation {
             Some("db" | "chat" | "init" | "backup" | "restore" | "verify" | "migrate")
                 if private => {}
-            Some("models" | "ask" | "download" | "preview") if !private => (),
+            Some("models" | "ask" | "download" | "preview" | "attachment") if !private => (),
             _ => return Err("Unsupported native operation".into()),
         }
     }
@@ -259,6 +259,7 @@ fn run() -> Result<(), String> {
             usage_report(usage);
             writeln!(out).map_err(|e| e.to_string())?;
         }
+        ["attachment", root, file] => println!("{}", serde_json::json!(mars_core::policy::attachment(root.as_ref(),file).map_err(|_| "Attachment refused")?)),
         ["preview", root, file] => println!(
             "{}",
             serde_json::json!(mars_core::policy::preview(root.as_ref(), file.as_ref())
