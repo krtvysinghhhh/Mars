@@ -4,10 +4,19 @@ import Foundation
 import SwiftUI
 import Security
 
+private enum KeyServices {
+    #if MARS_KEYCHAIN_TEST
+    // The separate hosted test binary cannot select production service names.
+    static let namespace = "dev.mars.ci." + UUID(uuidString: CommandLine.arguments[1])!.uuidString
+    #else
+    static let namespace = "dev.mars"
+    #endif
+}
+
 enum Credentials {
     static func query(_ name: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "dev.mars.provider",
+         kSecAttrService as String: KeyServices.namespace + ".provider",
          kSecAttrAccount as String: name]
     }
 
@@ -33,16 +42,17 @@ enum Credentials {
 }
 
 enum VaultKey {
+    static var item: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: KeyServices.namespace + ".private-storage",
+         kSecAttrAccount as String: "development-v1",
+         kSecAttrSynchronizable as String: false]
+    }
+
     static func read(create: Bool) -> Data? {
         #if MARS_RUNNER_TEST
         return Data(repeating: 35, count: 32)
         #else
-        let item: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "dev.mars.private-storage",
-            kSecAttrAccount as String: "development-v1",
-            kSecAttrSynchronizable as String: false
-        ]
         var query = item
         query[kSecReturnData as String] = true
         var value: CFTypeRef?
@@ -490,7 +500,7 @@ struct Workspace: View {
     }
 }
 
-#if !MARS_RUNNER_TEST
+#if !MARS_RUNNER_TEST && !MARS_KEYCHAIN_TEST
 @main
 struct MarsApp: App {
     init() { signal(SIGPIPE, SIG_IGN) }

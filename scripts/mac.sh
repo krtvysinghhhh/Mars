@@ -28,3 +28,11 @@ codesign --verify --strict --deep "$app"
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
     -D MARS_RUNNER_TEST macos/Mars.swift tests/RunnerCheck.swift -o target/release/runner-check
 python3 tests/runner_check.py target/release/runner-check
+
+# Only hosted ephemeral runners exercise the real Keychain. Local builds use
+# the injected key above and never create test secrets in the user's account.
+if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+    xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
+        -D MARS_KEYCHAIN_TEST macos/Mars.swift tests/KeychainCheck.swift -o target/release/keychain-check
+    python3 tests/keychain_check.py target/release/keychain-check
+fi
