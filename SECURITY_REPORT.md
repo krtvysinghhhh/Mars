@@ -46,3 +46,7 @@ Direct GGUF completion requires approval of a trusted local executable. Its envi
 The b52d372 lineage could still append with a hard-linked journal or WAL, or with a linked shared-memory sidecar in disposable Linux tests. The vault now checks existing -journal, -wal and -shm entries before connecting, including legacy migration sources. Each must be a regular file with one link. All six symbolic and hard link combinations now reject writes and preserve the unrelated fixture. The check is a point-in-time guard. It cannot protect against concurrent replacement by a writer with access to the directory. Use trusted private directories.
 
 Storage review retained authenticated pages, secure deletion, full synchronization, memory temp storage and device-only key creation. No legacy files were removed. Crash diagnostics, backups outside Mars, physical erasure and device key loss remain separate risks.
+
+## Native credential routing
+
+A malformed frame with --vault and --token on a database append created a record from the credential frame in a disposable regression test. No production credential was used. Rust now permits the token prefix only for chat, temporary ask and model discovery and refuses environment credentials for native remote calls. Swift rejects non-provider operations and mismatched provider IDs before reading Keychain. The ordinary developer CLI still supports provider-specific environment variables. This does not provide process isolation from another program running as the user.

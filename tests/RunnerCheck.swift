@@ -12,6 +12,10 @@ struct RunnerCheck {
         let db = ["db", file, "demo"]
         let provider = CommandLine.arguments[2]
         let chat = ["chat", file, "demo", "session", provider, "fixture"]
+        runner.run(chat, input: "refuse", cloud: "openai")
+        precondition(!runner.active && runner.output == "Provider does not match the selected credential.")
+        runner.run(db + ["remember", "blocked"], input: "refuse", cloud: "openai")
+        precondition(!runner.active && runner.output == "Unexpected provider credential.")
         runner.run(["init", file])
         try await finish(runner)
         precondition(runner.output == "Encrypted storage created.")

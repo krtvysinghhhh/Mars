@@ -49,6 +49,9 @@ fn credential(
                 .to_owned(),
         ));
     }
+    if env::args().nth(1).as_deref() == Some("--native") && !endpoint.is_local() {
+        return Err("Native provider requires an explicit credential".into());
+    }
     Ok(Zeroizing::new(credential_env(provider, endpoint)?))
 }
 fn credential_env(provider: &str, endpoint: &Endpoint) -> Result<String, String> {
@@ -129,6 +132,10 @@ fn run() -> Result<(), String> {
     let private = key.as_deref();
     let piped = args.first() == Some(&"--token");
     if piped {
+        // Reject a misplaced token before its length and bytes can be read as user content.
+        if !matches!(args.get(1), Some(&("models" | "chat" | "ask"))) {
+            return Err("Unexpected credential".into());
+        }
         args = &args[1..];
     }
     if let Some(k) = private {

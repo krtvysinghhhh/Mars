@@ -143,9 +143,17 @@ final class Runner: ObservableObject {
         let op = args.first ?? ""
         let localWorker = op == "gguf-stdin"
         let planning = op == "gguf-plan"
-        if (localWorker || planning) && cloud != nil {
-            output = "Local commands cannot receive provider credentials."
-            return
+        if let provider = cloud {
+            let index: Int
+            switch op {
+            case "models", "ask": index = 1
+            case "chat": index = 4
+            default: output = "Unexpected provider credential."; return
+            }
+            guard args.indices.contains(index), args[index] == provider else {
+                output = "Provider does not match the selected credential."
+                return
+            }
         }
         let stored = ["db", "chat", "init", "migrate", "backup", "verify", "restore"].contains(op)
         var flags = [String]()

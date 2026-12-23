@@ -68,3 +68,7 @@ The repaired Linux release protocol replay and all ten release CLI tests passed.
 All 15 vault cases passed in debug and release on Linux. Before the fix four of six linked sidecar cases permitted appending. After the fix all six were refused. A second test runs twelve concurrent appends followed by four competing backups to one new path. It checks unique IDs, complete source and copy contents, one successful publication, integrity and no leftover staging folders. This case also passed four consecutive extra runs. The full Linux run passed 63 distinct tests and 25 release repeats plus the protocol check.
 
 The original Mac failure also reproduced at f9f928d in push job 158646450959. Linux verification of 66bce42 passed both hosted Ubuntu jobs, the full local suite and the exact native output checks. Run the separate opt-in profile described in PERFORMANCE_REPORT.md to reproduce the two successful SQLCipher timing runs.
+
+## Credential boundary
+
+The malformed token regression now rejects the append, leaves history empty and omits the synthetic credential from both output channels. Swift runner tests also check rejection of a provider mismatch and a token on a storage action before process launch. Linux passed formatting, Clippy, 29 Rust, 5 storage, 10 CLI, 16 vault, 2 attachment and 2 RSS tests (64 total), 26 release repeats and the protocol replay. The separate opt-in encrypted search profile is excluded from that count. Hosted Swift results are tracked in PR #1.

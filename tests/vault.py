@@ -223,6 +223,18 @@ class Vault(unittest.TestCase):
         self.invoke("verify", alias / "history.mars", fail=True)
         self.invoke("verify", real / "history.mars")
 
+    def test_token_never_becomes_storage_input(self):
+        self.invoke("init", self.path)
+        self.db("create", "s")
+        header = json.dumps(["--vault", "--token", "db", str(self.path), "p",
+                             "append", "s", "user"]).encode()
+        token = MARK.encode()
+        frame = len(header).to_bytes(4, "big") + header + self.key + len(token).to_bytes(2, "big") + token
+        result = subprocess.run([BIN, "--native"], input=frame, capture_output=True, timeout=5)
+        self.assertNotIn(token, result.stdout + result.stderr)
+        self.assertEqual(self.db("history", "s"), [])
+        self.assertNotEqual(result.returncode, 0)
+
     def test_native_frame_fails_closed(self):
         def send(header, body=b""):
             raw = json.dumps(header).encode()
