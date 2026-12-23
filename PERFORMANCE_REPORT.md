@@ -103,3 +103,27 @@ At `5f6af94`, the opt-in profile ran on macOS 27.2.1 and an Apple M2 with 8 GB u
 | Fresh helper end to end | 11.401 / 17.696 ms |
 
 One initial helper sample was 302.036 ms during cold startup; the maximum is retained in the raw data and is not treated as representative. This synthetic search profile measures neither UI latency nor aggregate app memory, inference, GPU use, energy, thermal behavior, or the hard client-memory ceiling. It does not establish a production speedup against Linux.
+
+## Native app on Apple M2 (2026-12-23)
+
+Measured on the physical M2 (8 GB unified memory), macOS 27.2.1, with the `MARS_UI_TEST`
+build of `macos/Mars.swift` using the disposable test profile (the only difference from
+the shipped build is the injected vault key and the data-directory override). One app
+instance, no helper running, window open on the chat screen.
+
+| Sample | RSS | Physical footprint (`top` MEM) | Compressed | CPU |
+|---|---:|---:|---:|---:|
+| Launch transient (first seconds) | 127,280 KB | 57 MB+ | — | burst during startup |
+| Idle after warm-up (3 samples, 2 s apart) | 86,640 KB | 43 MB | 35 MB+ | 0.0 % |
+
+- No `mars-core` helper is resident at idle: Rust work runs on demand per operation and
+  exits, so idle cost is the SwiftUI app only.
+- The launch transient is roughly 1.5× the settled RSS; it falls back within seconds.
+- `ps` RSS counts shared pages and is not Apple physical footprint; both values are shown.
+  These are single-session samples, not an Instruments trace.
+- A streaming round trip against a loopback OpenAI-compatible fixture completed with the
+  reply persisted to the encrypted vault; interactive latency is dominated by the helper
+  (encrypted search helper: 11.4 ms median / 17.7 ms p95 end to end at `5f6af94`, see the
+  section above).
+- Aggregate client memory during inference, GPU use, energy and thermal behavior remain
+  unmeasured; the 100,000,000-byte client gate is not established by these samples.

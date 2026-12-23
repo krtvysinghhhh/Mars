@@ -50,7 +50,8 @@ enum VaultKey {
     }
 
     static func read(create: Bool) -> Data? {
-        #if MARS_RUNNER_TEST
+        #if MARS_RUNNER_TEST || MARS_UI_TEST
+        // Test builds never touch this Mac's Keychain.
         return Data(repeating: 35, count: 32)
         #else
         var query = item
@@ -110,6 +111,28 @@ final class Runner: ObservableObject {
     }
     @Published var timeline: [TimelineMessage] = []
 
+    struct SessionItem: Decodable, Identifiable, Equatable {
+        let id: String
+        let title: String
+        let pinned: Bool
+        let archived: Bool
+        let messages: Int
+        init(from decoder: Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            id = try container.decode(String.self)
+            title = try container.decode(String.self)
+            pinned = try container.decode(Bool.self)
+            archived = try container.decode(Bool.self)
+            messages = try container.decode(Int.self)
+        }
+    }
+    @Published var sessions: [SessionItem] = []
+    @Published var draftAvailable = false
+    @Published var errorText = ""
+    @Published var chatRevision = 0
+    @Published var sessionRevision = 0
+    @Published var runSerial = 0
+
     private struct Counts: Decodable {
         let input, output, total, cache_read, cache_write: UInt64?
         var label: String {
@@ -151,7 +174,7 @@ final class Runner: ObservableObject {
     func run(_ args: [String], input: String = "", cloud: String? = nil) {
         guard !active, input.utf8.count <= 262144 else { return }
         usage = ""
-        if !(args.first == "db" && args.dropFirst(3).first == "timeline") { timeline = [] }
+        errorText = ""
         let discovering = args.first == "models"
         if args.first == "attachment" { clearAttachment() }
         if discovering { models = [] }
@@ -310,6 +333,11 @@ final class Runner: ObservableObject {
             } else if process.terminationStatus != 0 {
                 let detail = String(decoding: status, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
+                // Keep failures visible even when the conversation already has
+                // messages, which otherwise hide the raw output.
+                if op == "chat" || op == "ask" {
+                    errorText = detail.isEmpty ? "The request did not complete." : detail
+                }
             } else if op == "attachment" {
                 attachment = try? JSONDecoder().decode(String.self, from: data)
                 output = attachment ?? "Unable to read this attachment."
@@ -327,12 +355,28 @@ final class Runner: ObservableObject {
                 } else { output = "Could not read model metadata." }
             } else if op == "chat" || op == "ask" {
                 usage = (try? JSONDecoder().decode(Counts.self, from: status))?.label ?? "Token usage unavailable"
+                if op == "chat" { chatRevision += 1 }
+            } else if args.first == "db", args.dropFirst(3).first == "sessions" {
+                if let rows = try? JSONDecoder().decode([SessionItem].self, from: data) {
+                    sessions = rows
+                }
+                output = ""
+            } else if args.first == "db", args.dropFirst(3).first == "draft" {
+                draftAvailable = (try? JSONDecoder().decode(String.self, from: data)) != nil
+                output = ""
+            } else if args.first == "db", args.dropFirst(3).first == "flags" {
+                sessionRevision += 1
+                output = ""
             } else if args.first == "db", args.dropFirst(3).first == "timeline" {
-                if let rows = try? JSONDecoder().decode([TimelineMessage].self, from: data), !rows.isEmpty {
+                if let rows = try? JSONDecoder().decode([TimelineMessage].self, from: data) {
                     timeline = rows
-                    output = "\(rows.count) messages loaded."
+                    output = rows.isEmpty ? "" : "\(rows.count) messages loaded."
                 } else { output = "Could not read timeline." }
+            } else if args.first == "db", args.dropFirst(3).first == "recover" || args.dropFirst(3).first == "discard" {
+                draftAvailable = false
+                chatRevision += 1
             } else if args.first == "db", args.dropFirst(3).first == "remove-session" {
+                sessionRevision += 1
                 output = "Session removed from this vault. An encrypted recovery copy was saved."
             } else if args.first == "db", args.dropFirst(3).first == "export" {
                 output = "Exported " + output.trimmingCharacters(in: .whitespacesAndNewlines) + " messages."
@@ -355,14 +399,482 @@ final class Runner: ObservableObject {
             if Self.directWorker === process { Self.directWorker = nil }
             worker = nil
             active = false
+            runSerial += 1
         }
     }
 }
 
+struct HiddenWindowTitle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.toolbar(removing: .title)
+        } else {
+            content
+        }
+    }
+}
+
+struct MessageRow: View {
+    let message: Runner.TimelineMessage
+    @State private var hovering = false
+    var body: some View {
+        Group {
+            if message.role == "user" {
+                HStack {
+                    Spacer(minLength: 60)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        markdown(message.body)
+                            .font(.system(size: 16))
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(DesignTokens.selected.opacity(0.55), in: RoundedRectangle(cornerRadius: 18))
+                        actions
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    markdown(message.body)
+                        .font(.system(size: 16))
+                        .textSelection(.enabled)
+                    actions
+                }
+            }
+        }
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .contain)
+    }
+    var actions: some View {
+        HStack(spacing: 10) {
+            if message.truncated {
+                Text("Preview truncated").font(.caption2).foregroundColor(.secondary)
+            }
+            Button("Copy") { copy(message.body) }
+                .font(.caption)
+                .buttonStyle(.plain)
+                .foregroundColor(.secondary)
+                .opacity(hovering ? 1 : 0.45)
+                .accessibilityLabel("Copy message")
+        }
+    }
+    func markdown(_ value: String) -> Text {
+        if let attributed = try? AttributedString(markdown: value) { return Text(attributed) }
+        return Text(value)
+    }
+    func copy(_ value: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+    }
+}
+
+struct VaultControlsView: View {
+    @ObservedObject var runner: Runner
+    let home: URL
+    @AppStorage("activeVault") private var activeVault = "history.mars"
+    @State private var vaults = [String]()
+    var legacy: String { home.appendingPathComponent("history.sqlite").path }
+    var vault: String {
+        home.appendingPathComponent(Workspace.validVault(activeVault) ? activeVault : "history.mars").path
+    }
+    func refresh() {
+        vaults = ((try? FileManager.default.contentsOfDirectory(atPath: home.path)) ?? [])
+            .filter(Workspace.validVault).sorted()
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Private storage").font(.headline)
+            Text("Vaults and exports require this Mac’s Keychain entry. Losing it prevents recovery.")
+                .font(.callout).foregroundColor(.secondary)
+            if FileManager.default.fileExists(atPath: legacy) {
+                Text("Legacy history is plaintext. Close older Mars windows before migration. The original stays on disk.")
+                    .foregroundColor(.orange).font(.callout)
+            }
+            if !vaults.isEmpty {
+                Picker("Active vault", selection: $activeVault) {
+                    ForEach(vaults, id: \.self) { name in Text(name).tag(name) }
+                }
+            }
+            HStack {
+                if !vaults.contains("history.mars") {
+                    Button(FileManager.default.fileExists(atPath: legacy) ? "Migrate a copy" : "Create encrypted vault") {
+                        let path = home.appendingPathComponent("history.mars").path
+                        runner.run(FileManager.default.fileExists(atPath: legacy) ? ["migrate", legacy, path] : ["init", path])
+                    }
+                }
+                if vaults.contains(activeVault) {
+                    Button("Verify") { runner.run(["verify", vault]) }
+                    Button("Back up…") {
+                        let panel = NSSavePanel()
+                        panel.nameFieldStringValue = "Mars-backup.mars"
+                        panel.message = "Choose a new file. This encrypted backup requires your original Keychain entry."
+                        if panel.runModal() == .OK, let url = panel.url {
+                            runner.run(["backup", vault, url.path])
+                        }
+                    }
+                }
+                Button("Restore a copy…") {
+                    let panel = NSOpenPanel()
+                    panel.message = "Restore an encrypted backup or export into a separate vault."
+                    if panel.runModal() == .OK, let url = panel.url {
+                        let name = "restored-" + UUID().uuidString + ".mars"
+                        runner.run(["restore", url.path, home.appendingPathComponent(name).path])
+                    }
+                }
+            }
+            if !runner.output.isEmpty {
+                Text(runner.output).font(.callout).foregroundColor(.secondary).textSelection(.enabled)
+            }
+        }
+        .onAppear { refresh() }
+        .onChange(of: runner.vaultRevision) { _ in refresh() }
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var runner: Runner
+    let home: URL
+    @State private var settingsProvider = "local"
+    @State private var settingsKey = ""
+    let localProviders = ["local", "ollama", "lmstudio"]
+    let remoteProviders = ["anthropic", "openai", "gemini", "xai", "groq", "deepseek", "mistral", "openrouter", "together", "fireworks", "huggingface"]
+    var body: some View {
+        TabView {
+            VaultControlsView(runner: runner, home: home)
+                .padding(20)
+                .tabItem { Label("Storage", systemImage: "lock.shield") }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Provider credentials").font(.headline)
+                Picker("Provider", selection: $settingsProvider) {
+                    ForEach(localProviders + remoteProviders, id: \.self) { Text($0).tag($0) }
+                }
+                if remoteProviders.contains(settingsProvider) {
+                    SecureField("API key", text: $settingsKey)
+                    HStack {
+                        Button("Save in Keychain") { saveSettingsKey() }.disabled(settingsKey.isEmpty)
+                        Button("Remove key") { settingsKey = ""; saveSettingsKey() }
+                    }
+                    Text("Cloud requests use this Mac’s Keychain entry and are sent only after your explicit consent in the conversation.")
+                        .font(.caption).foregroundColor(.secondary)
+                } else {
+                    Text("Local providers run on this Mac or your chosen loopback server and need no key.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                Spacer()
+            }
+            .padding(20)
+            .tabItem { Label("Providers", systemImage: "key") }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Keyboard shortcuts").font(.headline)
+                shortcutRow("New conversation", "⌘N")
+                shortcutRow("Command palette", "⌘K")
+                shortcutRow("Search conversations", "⌘F")
+                shortcutRow("Settings", "⌘,")
+                shortcutRow("Coding workspace", "⌘2")
+                shortcutRow("Research", "⌘3")
+                shortcutRow("Tasks", "⌘4")
+                shortcutRow("Toggle sidebar", "⌥⌘S")
+                shortcutRow("Toggle inspector", "⌥⌘I")
+                shortcutRow("Send message", "⌘↩")
+                shortcutRow("Stop generating", "Esc")
+                Spacer()
+            }
+            .padding(20)
+            .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+            VStack(alignment: .leading, spacing: 8) {
+                BrandMark(width: 72)
+                Text("Mars").font(.title3.weight(.semibold))
+                Text("Version 0.1.0-dev").foregroundColor(.secondary)
+                Text("Intelligence, unified.").foregroundColor(.secondary)
+                Spacer()
+            }
+            .padding(20)
+            .tabItem { Label("About", systemImage: "info.circle") }
+        }
+        .frame(width: 560, height: 400)
+    }
+    func shortcutRow(_ label: String, _ keys: String) -> some View {
+        HStack { Text(label); Spacer(); Text(keys).foregroundColor(.secondary).monospaced() }
+            .font(.callout)
+    }
+    func saveSettingsKey() {
+        let status = Credentials.put(settingsProvider, settingsKey)
+        runner.output = status == errSecSuccess ? "Keychain updated." : "Keychain error \(status)"
+        settingsKey = ""
+    }
+}
+
+enum DesignTokens {
+    static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let darkMode = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let value = darkMode ? dark : light
+            return NSColor(
+                red: CGFloat((value >> 16) & 0xFF) / 255,
+                green: CGFloat((value >> 8) & 0xFF) / 255,
+                blue: CGFloat(value & 0xFF) / 255,
+                alpha: 1
+            )
+        })
+    }
+    static let workspace = adaptive(light: 0xFFFFFF, dark: 0x101012)
+    static let sidebar = adaptive(light: 0xF4F4F6, dark: 0x171719)
+    static let elevated = adaptive(light: 0xFFFFFF, dark: 0x1C1C1F)
+    static let hover = adaptive(light: 0xECECF0, dark: 0x262628)
+    static let selected = adaptive(light: 0xE3E3E8, dark: 0x2B2B2E)
+    static let border = adaptive(light: 0xD9D9DE, dark: 0x343437)
+    static let primaryText = adaptive(light: 0x1C1C1E, dark: 0xF2F2F3)
+    static let secondaryText = adaptive(light: 0x6E6E73, dark: 0xA1A1A6)
+    static let mutedText = adaptive(light: 0x8E8E93, dark: 0x77777D)
+    static let readingColumn: CGFloat = 740
+    static let composerWidth: CGFloat = 700
+}
+
+struct BrandMark: View {
+    var width: CGFloat = 100
+    var tint: Color = DesignTokens.primaryText
+    var body: some View {
+        Group {
+            if let url = Bundle.main.url(forResource: "BrandMark", withExtension: "png"),
+               let image = NSImage(contentsOf: url) {
+                Image(nsImage: image)
+                    .resizable()
+                    .renderingMode(.template)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: width)
+                    .foregroundColor(tint)
+            } else {
+                Image(systemName: "circle.dotted")
+                    .font(.system(size: width * 0.5))
+                    .foregroundColor(DesignTokens.secondaryText)
+            }
+        }
+        .accessibilityLabel("Mars")
+    }
+}
+
+struct SidebarRow: View {
+    let title: String
+    let symbol: String
+    var selected: Bool = false
+    var action: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16))
+                    .foregroundColor(DesignTokens.primaryText.opacity(0.8))
+                    .frame(width: 20)
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(DesignTokens.primaryText)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 35)
+            .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
+                        in: RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(title)
+    }
+}
+
+struct ConversationRow<MenuContent: View>: View {
+    let item: Runner.SessionItem
+    let selected: Bool
+    var onSelect: () -> Void
+    @ViewBuilder var menu: () -> MenuContent
+    @State private var hovering = false
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 8) {
+                if item.pinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 10))
+                        .foregroundColor(DesignTokens.mutedText)
+                }
+                Text(item.title.isEmpty ? item.id : item.title)
+                    .font(.system(size: 13))
+                    .foregroundColor(DesignTokens.primaryText)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
+                        in: RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .contextMenu { menu() }
+        .accessibilityLabel("Open conversation \(item.title)")
+    }
+}
+
+struct ModelSelector<PopoverContent: View>: View {
+    let title: String
+    let provider: String
+    let isLocal: Bool
+    @Binding var presented: Bool
+    @ViewBuilder var popover: () -> PopoverContent
+    @State private var hovering = false
+    var body: some View {
+        Button { presented = true } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isLocal ? "desktopcomputer" : "cloud")
+                    .font(.system(size: 12))
+                    .foregroundColor(DesignTokens.secondaryText)
+                Text(title.isEmpty ? "Select model" : title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(DesignTokens.primaryText)
+                    .lineLimit(1)
+                Text(provider)
+                    .font(.system(size: 11))
+                    .foregroundColor(DesignTokens.mutedText)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(DesignTokens.mutedText)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(hovering ? DesignTokens.hover : DesignTokens.elevated, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(DesignTokens.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel("Choose model")
+        .popover(isPresented: $presented) { popover() }
+    }
+}
+
+struct ChatComposer<ToolsContent: View>: View {
+    @Binding var text: String
+    let isActive: Bool
+    let canSend: Bool
+    var focused: FocusState<Bool>.Binding
+    var onSend: () -> Void
+    var onStop: () -> Void
+    var onAttach: () -> Void
+    @ViewBuilder var tools: () -> ToolsContent
+    @State private var hovering = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text("Ask anything…")
+                        .font(.system(size: 15))
+                        .foregroundColor(DesignTokens.mutedText)
+                        .padding(.top, 1)
+                        .padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $text)
+                    .focused(focused)
+                    .font(.system(size: 15))
+                    .scrollContentBackground(.hidden)
+                    .background(Color.clear)
+                    .frame(height: editorHeight)
+                    .accessibilityLabel("Message")
+            }
+            HStack(spacing: 12) {
+                Button(action: onAttach) {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 15))
+                        .foregroundColor(DesignTokens.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Attach a text file")
+                .accessibilityLabel("Attach text file")
+                Menu {
+                    tools()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "wrench.and.screwdriver").font(.system(size: 13))
+                        Text("Tools").font(.system(size: 13))
+                        Image(systemName: "chevron.down").font(.system(size: 9))
+                    }
+                    .foregroundColor(DesignTokens.secondaryText)
+                }
+                .menuStyle(.borderlessButton)
+                .accessibilityLabel("Tools")
+                Spacer()
+                if isActive {
+                    Button(action: onStop) {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.primary.opacity(0.85), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel("Stop generating")
+                } else {
+                    Button(action: onSend) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(canSend ? .white : DesignTokens.mutedText)
+                            .frame(width: 30, height: 30)
+                            .background(canSend ? DesignTokens.primaryText : DesignTokens.hover, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send message")
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: DesignTokens.composerWidth)
+        .background(DesignTokens.elevated, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(DesignTokens.border, lineWidth: 1))
+        .onHover { hovering = $0 }
+    }
+    var editorHeight: CGFloat {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            max(1, Int(ceil(Double(max(line.count, 1)) / 58.0)))
+        }
+        let total = max(1, lines.reduce(0, +))
+        return min(170, max(52, CGFloat(total) * 21 + 10))
+    }
+}
+
+struct EmptyConversationView<ComposerContent: View>: View {
+    @ViewBuilder var composer: () -> ComposerContent
+    var body: some View {
+        VStack(spacing: 18) {
+            BrandMark(width: 104)
+            Text("What’s on your mind?")
+                .font(.system(size: 31, weight: .medium))
+                .foregroundColor(DesignTokens.primaryText)
+            composer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct WorkspaceToolbar<SelectorContent: View, TrailingContent: View>: View {
+    @ViewBuilder var selector: () -> SelectorContent
+    @ViewBuilder var trailing: () -> TrailingContent
+    var body: some View {
+        HStack(spacing: 8) {
+            selector()
+            Spacer()
+            trailing()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+}
+
+
 struct Workspace: View {
-    @StateObject private var runner = Runner()
-    @State private var provider = "local"
-    @State private var model = ""
+    @ObservedObject var runner: Runner
+    let home: URL
+    @AppStorage("lastProvider") private var provider = "local"
+    @AppStorage("lastModel") private var model = ""
     @State private var key = ""
     @SceneStorage("mars.section") private var section = "Chat"
     @SceneStorage("mars.project") private var project = "personal"
@@ -372,6 +884,12 @@ struct Workspace: View {
     @State private var showPalette = false
     @State private var searchTerm = ""
     @FocusState private var searchFocused: Bool
+    @FocusState private var composerFocused: Bool
+    @State private var showArchived = false
+    @State private var showModelPopover = false
+    @State private var modelFilter = ""
+    @FocusState private var modelFilterFocused: Bool
+    @AppStorage("recentModels") private var recentModels = ""
     struct SectionItem { let name: String; let symbol: String }
     let sections = [
         SectionItem(name: "Chat", symbol: "bubble.left.and.bubble.right"),
@@ -399,22 +917,17 @@ struct Workspace: View {
     @State private var confirmLocal = false
     let local = ["local", "ollama", "lmstudio"]
     let remote = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface"]
-    let home: URL
     @AppStorage("activeVault") private var activeVault = "history.mars"
-    @State private var vaults = [String]()
     var legacy: String { home.appendingPathComponent("history.sqlite").path }
     var vault: String {
         home.appendingPathComponent(Self.validVault(activeVault) ? activeVault : "history.mars").path
     }
+    var vaultExists: Bool { FileManager.default.fileExists(atPath: vault) }
     var db: [String] { ["db", vault, project] }
     static func validVault(_ name: String) -> Bool {
         if name == "history.mars" { return true }
         guard name.hasPrefix("restored-"), name.hasSuffix(".mars") else { return false }
         return UUID(uuidString: String(name.dropFirst(9).dropLast(5))) != nil
-    }
-    func refreshVaults() {
-        vaults = ((try? FileManager.default.contentsOfDirectory(atPath: home.path)) ?? [])
-            .filter(Self.validVault).sorted()
     }
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -422,9 +935,10 @@ struct Workspace: View {
         } detail: {
             detail
         }
-        .frame(minWidth: 720, minHeight: 500)
+        .frame(minWidth: 760, minHeight: 520)
+        .modifier(HiddenWindowTitle())
         .sheet(isPresented: $showPalette) { palette }
-        .onChange(of: section) { _ in input = ""; field = ""; key = ""; network = false; runner.output = ""; runner.timeline = [] }
+        .onChange(of: section) { _ in input = ""; field = ""; key = ""; network = false; runner.output = ""; runner.timeline = []; runner.draftAvailable = false }
         .onChange(of: [provider, model, project, session, section]) { _ in
             runner.clearAttachment()
             runner.usage = ""
@@ -433,118 +947,480 @@ struct Workspace: View {
         }
         .onChange(of: input) { _ in network = false }
         .onChange(of: mode) { _ in runner.clearAttachment(); network = false }
-        .onAppear { refreshVaults() }
-        .onChange(of: runner.vaultRevision) { _ in refreshVaults() }
+        .onChange(of: session) { _ in loadConversation() }
+        .onChange(of: project) { _ in loadConversation() }
         .onChange(of: activeVault) { _ in
             runner.clearAttachment()
             runner.output = ""
+            runner.timeline = []
             mode = .prompt
             network = false
             input = ""
+            loadConversation()
+        }
+        .onChange(of: runner.chatRevision) { _ in
+            if section == "Chat" { loadConversation() }
+        }
+        .onChange(of: runner.runSerial) { _ in
+            // Resume the most recent non-empty conversation once per window
+            // when the restored session is unknown. Never interrupt a chat in
+            // progress or an unsent draft. The timeline is started directly
+            // because a session change alone could be dropped while a helper
+            // is active; the remaining loads drain on later completions.
+            if !didAutoSelect, !runner.active, input.isEmpty,
+               !runner.sessions.contains(where: { $0.id == session }),
+               let latest = runner.sessions.first(where: { !$0.archived && $0.messages > 0 }) {
+                didAutoSelect = true
+                pendingSessions = false
+                pendingDraft = false
+                session = latest.id
+                loadTimeline()
+                pendingSessions = true
+                return
+            }
+            if pendingSessions {
+                pendingSessions = false
+                pendingDraft = true
+                loadSessions()
+            } else if pendingDraft {
+                pendingDraft = false
+                checkDraft()
+            }
+        }
+        .onChange(of: runner.sessionRevision) { _ in loadSessions() }
+        .onAppear {
+            // Ephemeral intent never survives a launch: temporary mode bypasses
+            // local storage, so it must always be an explicit per-request choice.
+            mode = .prompt
+            network = false
+            loadConversation()
+            DispatchQueue.main.async { composerFocused = true }
         }
         .onDisappear { runner.stop() }
     }
     var sidebar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { newSession() } label: {
-                Label("New conversation", systemImage: "square.and.pencil")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                BrandMark(width: 30, tint: DesignTokens.secondaryText)
+                Text("MARS").font(.system(size: 15, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
+                Spacer()
             }
-            .accessibilityLabel("New conversation")
+            .padding(.bottom, 4)
+            SidebarRow(title: "New conversation", symbol: "square.and.pencil") { newSession() }
             TextField("Search conversations", text: $searchTerm)
+                .font(.system(size: 13))
                 .focused($searchFocused)
                 .accessibilityLabel("Search conversations in the current project")
                 .onSubmit { runSearch() }
-            List {
-                ForEach(sections, id: \.name) { item in
-                    Button { section = item.name } label: {
-                        Label(item.name, systemImage: item.symbol)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .background(section == item.name ? Color(nsColor: .selectedContentBackgroundColor) : Color.clear)
-                    .accessibilityLabel(item.name)
-                }
-            }
-            .listStyle(.sidebar)
-            VStack(alignment: .leading, spacing: 4) {
-                TextField("Project", text: $project).accessibilityLabel("Project")
-                TextField("Session", text: $session).accessibilityLabel("Session")
+            if vaultExists {
+                conversationList
+            } else {
+                onboardingRow
+                    .padding(.top, 8)
             }
             Spacer()
+            settingsAccess
         }
-        .padding(10)
-        .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 320)
+        .padding(12)
+        .background(DesignTokens.sidebar)
+        .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 300)
     }
+    @ViewBuilder var onboardingRow: some View {
+        if #available(macOS 14.0, *) {
+            SettingsLink {
+                Label("Set up private storage", systemImage: "lock.shield")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Button { section = "Settings" } label: {
+                Label("Set up private storage", systemImage: "lock.shield")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+    @ViewBuilder var settingsAccess: some View {
+        if #available(macOS 14.0, *) {
+            SettingsLink { Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading) }
+                .buttonStyle(.plain)
+        } else {
+            Button { section = "Settings" } label: {
+                Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+    var conversationList: some View {
+        let active = runner.sessions.filter { !$0.archived }
+        let archived = runner.sessions.filter { $0.archived }
+        return VStack(alignment: .leading, spacing: 6) {
+            if !active.isEmpty {
+                Text("Conversations").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(active) { item in sessionRow(item) }
+                    }
+                }
+            }
+            if !archived.isEmpty {
+                DisclosureGroup(isExpanded: $showArchived) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(archived) { item in sessionRow(item) }
+                    }
+                } label: {
+                    Text("Archived").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                }
+            }
+        }
+    }
+    func sessionRow(_ item: Runner.SessionItem) -> some View {
+        ConversationRow(item: item, selected: session == item.id, onSelect: { selectSession(item.id) }) {
+            Button(item.pinned ? "Unpin" : "Pin") {
+                runner.run(db + ["flags", item.id, item.pinned ? "false" : "true", item.archived ? "true" : "false"])
+            }
+            Button(item.archived ? "Unarchive" : "Archive") {
+                runner.run(db + ["flags", item.id, item.pinned ? "true" : "false", item.archived ? "false" : "true"])
+            }
+            Divider()
+            Button("Export…") { exportSession(item.id, removing: false) }
+            Button("Remove with Recovery Copy…", role: .destructive) {
+                confirmRemoval = true
+                pendingRemovalSession = item.id
+            }
+        }
+    }
+    @State private var pendingRemovalSession = ""
     var detail: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading) {
+            VStack(spacing: 0) {
                 shortcutButtons
-                Group {
-                    if section == "Chat" || section == "Settings" {
-                        HStack {
-                            Picker("Provider", selection: $provider) {
-                                ForEach(local + remote, id: \.self) { Text($0) }
-                            }.onChange(of: provider) { _ in key = ""; network = false; model = ""; runner.models = [] }
-                            TextField("Model ID", text: $model)
-                            modelControls
-                        }
-                    }
-                    if section == "Settings" {
-                        vaultControls
-                        if remote.contains(provider) {
-                            SecureField("API key", text: $key)
-                            HStack {
-                                Button("Save in Keychain") { save(key) }.disabled(key.isEmpty)
-                                Button("Remove key") { save("") }
-                            }
-                        }
+                if section == "Chat" {
+                    conversationToolbar
+                    if runner.timeline.isEmpty && !runner.active && runner.output.isEmpty {
+                        EmptyConversationView { composerBlock }
                     } else {
-                        controls
-                    }
-                }.disabled(runner.active)
-                HStack {
-                    if runner.active { ProgressView().controlSize(.small); Button("Stop") { runner.stop() }.keyboardShortcut(.cancelAction) }
-                    if !runner.usage.isEmpty {
-                        Text(runner.usage).font(.caption).foregroundColor(.secondary)
-                    }
-                    Spacer()
-                    Button(showInspector ? "Hide inspector" : "Inspector") { showInspector.toggle() }
-                        .accessibilityLabel(showInspector ? "Hide inspector" : "Show inspector")
-                }
-                if section == "Chat", !runner.timeline.isEmpty {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(runner.timeline) { message in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text(message.role).font(.caption).foregroundColor(.secondary)
-                                        if message.truncated {
-                                            Text("preview truncated").font(.caption).foregroundColor(.secondary)
-                                        }
-                                        Spacer()
-                                        Button("Copy") { copyText(message.body) }
-                                            .font(.caption)
-                                            .accessibilityLabel("Copy message")
-                                    }
-                                    Text(message.body)
-                                        .textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
+                        if runner.draftAvailable {
+                            draftBanner
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        conversationScroll
+                        composerBlock
+                            .padding(.bottom, 14)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 140, maxHeight: .infinity)
+                } else if section == "Settings" {
+                    settingsPage
                 } else {
-                    ScrollView { Text(runner.output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                        .frame(maxWidth: .infinity, minHeight: 140, maxHeight: .infinity)
+                    workspacePage
                 }
-            }.padding()
+            }
             if showInspector {
                 Divider()
                 inspector
                     .frame(width: 260)
             }
+        }
+        .background(DesignTokens.workspace)
+    }
+    var conversationToolbar: some View {
+        WorkspaceToolbar {
+            ModelSelector(title: model, provider: provider, isLocal: local.contains(provider), presented: $showModelPopover) {
+                modelPopover
+            }
+        } trailing: {
+            if !runner.usage.isEmpty {
+                Text(runner.usage).font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
+            }
+            Button { showInspector.toggle() } label: {
+                Image(systemName: "sidebar.right")
+            }
+            .buttonStyle(.plain)
+            .help("Inspector")
+            .accessibilityLabel("Toggle inspector")
+        }
+        .confirmationDialog("Remove \(pendingRemovalSession) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
+            Button("Save a copy and remove…", role: .destructive) { exportSession(pendingRemovalSession, removing: true) }
+        } message: {
+            Text("Resolve any draft first. The recovery copy requires this Mac’s Keychain entry. Memories and other copies will remain.")
+        }
+    }
+    var modelPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Search models", text: $modelFilter)
+                .focused($modelFilterFocused)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    let typed = modelFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let match = runner.models.first { typed.isEmpty || $0.localizedCaseInsensitiveContains(typed) }
+                    if let match {
+                        model = match
+                    } else if !typed.isEmpty {
+                        // Explicit fallback for custom OpenAI-compatible endpoints.
+                        model = typed
+                    }
+                    if !model.isEmpty { showModelPopover = false }
+                }
+            Picker("Provider", selection: $provider) {
+                ForEach(local + remote, id: \.self) { Text($0).tag($0) }
+            }
+            .onChange(of: provider) { _ in key = ""; network = false; model = ""; runner.models = [] }
+            let recents = recentModels.split(separator: ",").map(String.init)
+            if !recents.isEmpty {
+                Text("Recent").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                ForEach(recents.prefix(5), id: \.self) { entry in
+                    let parts = entry.split(separator: ":", maxSplits: 1).map(String.init)
+                    if parts.count == 2 {
+                        Button {
+                            provider = parts[0]; model = parts[1]; showModelPopover = false
+                        } label: {
+                            HStack { Text(parts[1]); Spacer(); Text(parts[0]).foregroundColor(.secondary).font(.caption) }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            if !runner.models.isEmpty {
+                Text(local.contains(provider) ? "On this provider" : "Cloud models").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(runner.models.filter { modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter) }.prefix(40), id: \.self) { id in
+                            Button(id) { model = id; showModelPopover = false }
+                                .buttonStyle(.plain)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .frame(maxHeight: 180)
+            }
+            HStack {
+                Button("Fetch models") {
+                    network = false
+                    runner.run(["models", provider], cloud: remote.contains(provider) ? provider : nil)
+                }
+                Spacer()
+                TextField("Custom model ID", text: $model).frame(width: 140)
+            }
+            Text(local.contains(provider) ? "Local models run on this Mac or your loopback server. Nothing is sent to the cloud." :
+                 "Cloud models contact \(provider) only when you send a message.")
+                .font(.caption).foregroundColor(.secondary)
+        }
+        .padding(14)
+        .frame(width: 340)
+        .onAppear { DispatchQueue.main.async { modelFilterFocused = true } }
+    }
+    var draftBanner: some View {
+        HStack {
+            Image(systemName: "arrow.clockwise.circle").foregroundColor(.secondary)
+            Text("Your previous response was interrupted. Keep what arrived?")
+            Spacer()
+            Button("Keep") {
+                runner.run(db + ["recover", session])
+                runner.draftAvailable = false
+            }
+            Button("Discard", role: .destructive) {
+                runner.run(db + ["discard", session])
+                runner.draftAvailable = false
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(Color.primary.opacity(0.05))
+    }
+    var conversationScroll: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(runner.timeline) { message in
+                        MessageRow(message: message).id(message.id)
+                    }
+                    if runner.active || (runner.timeline.isEmpty && !runner.output.isEmpty) {
+                        if !runner.output.isEmpty {
+                            Text(runner.output)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id("streaming")
+                        }
+                        if runner.active {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .frame(maxWidth: DesignTokens.readingColumn)
+                .frame(maxWidth: .infinity)
+            }
+            .onChange(of: runner.timeline.count) { _ in
+                if let last = runner.timeline.last {
+                    withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                }
+            }
+            .onChange(of: runner.output) { _ in
+                proxy.scrollTo("streaming", anchor: .bottom)
+            }
+        }
+    }
+    var composerBlock: some View {
+        VStack(spacing: 6) {
+            if runner.attachment != nil {
+                HStack {
+                    Image(systemName: "doc.text").foregroundColor(DesignTokens.secondaryText)
+                    Text("Attachment ready to review").font(.system(size: 12))
+                    Spacer()
+                    Button("Review") { runner.output = runner.attachment ?? "" }
+                    Button("Remove") { runner.clearAttachment(); network = false }
+                }
+                .font(.system(size: 12))
+                .frame(maxWidth: DesignTokens.composerWidth)
+            }
+            if !runner.errorText.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                        .font(.system(size: 12))
+                    Text(runner.errorText)
+                        .font(.system(size: 12))
+                        .textSelection(.enabled)
+                        .lineLimit(4)
+                    Spacer()
+                    Button { runner.errorText = "" } label: {
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(DesignTokens.secondaryText)
+                    .accessibilityLabel("Dismiss error")
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .frame(maxWidth: DesignTokens.composerWidth)
+            }
+            if remote.contains(provider) {
+                HStack {
+                    Text(network ? "Will send to \(provider). Charges may apply." :
+                         "Cloud requests go to \(provider). Charges may apply.")
+                        .font(.system(size: 12)).foregroundColor(DesignTokens.secondaryText)
+                    Spacer()
+                    if !network {
+                        Button("I understand") { network = true }
+                            .font(.system(size: 12))
+                    }
+                }
+                .frame(maxWidth: DesignTokens.composerWidth)
+            }
+            ChatComposer(text: $input, isActive: runner.active, canSend: canSend, focused: $composerFocused,
+                         onSend: sendFromComposer, onStop: { runner.stop() }, onAttach: attachText) {
+                toolsMenuContent
+            }
+            .confirmationDialog("Send the reviewed copy to \(provider) / \(model)?",
+                                isPresented: $confirmAttachment, titleVisibility: .visible,
+                                presenting: runner.attachment) { copy in
+                Button("Send with attachment") { sendMessage(copy) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text(mode == .temporary ? "The provider may retain the filename and text." :
+                     "The filename and text will be saved with this prompt and may appear in shared history and exports.")
+            }
+            Text(mode == .temporary ? "Temporary chat — nothing is saved on this Mac." :
+                 mode == .history ? "History will be shared with \(provider) for this message." :
+                 "Saved on this Mac only.")
+                .font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+    }
+    var canSend: Bool {
+        !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && input.utf8.count <= 262144 && !model.isEmpty
+            && (!remote.contains(provider) || network)
+    }
+    @ViewBuilder var toolsMenuContent: some View {
+        Button { mode = mode == .history ? .prompt : .history } label: {
+            Label("Include conversation history", systemImage: mode == .history ? "checkmark" : "")
+        }
+        Button { mode = mode == .temporary ? .prompt : .temporary } label: {
+            Label("Temporary chat", systemImage: mode == .temporary ? "checkmark" : "")
+        }
+        Divider()
+        ForEach(sections.filter { $0.name != "Chat" && $0.name != "Settings" }, id: \.name) { item in
+            Button(item.name) { section = item.name }
+        }
+        Button("Load timeline") { loadTimeline() }
+    }
+    func sendFromComposer() {
+        if runner.attachment != nil {
+            confirmAttachment = true
+        } else {
+            sendMessage(nil)
+        }
+    }
+    func attachText() {
+        let panel = NSOpenPanel()
+        panel.resolvesAliases = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        network = false
+        runner.run(["attachment", url.deletingLastPathComponent().path, url.lastPathComponent])
+    }
+    var workspacePage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(section).font(.title3.weight(.semibold))
+                Group {
+                    controls
+                }
+                .disabled(runner.active)
+                if runner.active {
+                    HStack { ProgressView().controlSize(.small); Button("Stop") { runner.stop() }.keyboardShortcut(.cancelAction) }
+                }
+                if !runner.output.isEmpty {
+                    Text(runner.output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    var settingsPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Settings").font(.title3.weight(.semibold))
+                VaultControlsView(runner: runner, home: home)
+                Divider()
+                Text("Project").font(.headline)
+                TextField("Project name", text: $project).accessibilityLabel("Project")
+                Text("Conversations are stored per project. Your current project is used for new chats.")
+                    .font(.caption).foregroundColor(.secondary)
+                Divider()
+                Text("Provider").font(.headline)
+                Picker("Provider", selection: $provider) {
+                    ForEach(local + remote, id: \.self) { Text($0).tag($0) }
+                }
+                .onChange(of: provider) { _ in key = ""; network = false; model = ""; runner.models = [] }
+                if remote.contains(provider) {
+                    SecureField("API key", text: $key)
+                    HStack {
+                        Button("Save in Keychain") { save(key) }.disabled(key.isEmpty)
+                        Button("Remove key") { save("") }
+                    }
+                }
+                Divider()
+                Text("Advanced").font(.headline)
+                HStack {
+                    Button("Export conversation…") { exportSession(session, removing: false) }
+                    Button("Remove conversation…", role: .destructive) { confirmRemoval = true; pendingRemovalSession = session }
+                }
+                .confirmationDialog("Remove \(pendingRemovalSession) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
+                    Button("Save a copy and remove…", role: .destructive) { exportSession(pendingRemovalSession, removing: true) }
+                } message: {
+                    Text("Resolve any draft first. The recovery copy requires this Mac’s Keychain entry. Memories and other copies will remain.")
+                }
+                if !runner.output.isEmpty {
+                    Text(runner.output).font(.callout).foregroundColor(.secondary).textSelection(.enabled)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 700, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
     var inspector: some View {
@@ -554,7 +1430,7 @@ struct Workspace: View {
             LabeledContent("Model", value: model.isEmpty ? "Not set" : model)
             LabeledContent("Section", value: section)
             LabeledContent("Project", value: project)
-            LabeledContent("Session", value: session)
+            LabeledContent("Conversation", value: session)
             LabeledContent("Activity", value: runner.active ? "Working" : "Idle")
             if !runner.usage.isEmpty {
                 Text(runner.usage).font(.caption).foregroundColor(.secondary)
@@ -576,10 +1452,6 @@ struct Workspace: View {
             }
             Divider()
             Button("New conversation") { newSession(); showPalette = false }
-            Button("List models") {
-                showPalette = false
-                runner.run(["models", provider], cloud: remote.contains(provider) ? provider : nil)
-            }
             Button("Toggle sidebar") { toggleSidebar(); showPalette = false }
             Button("Toggle inspector") { showInspector.toggle(); showPalette = false }
         }
@@ -588,7 +1460,6 @@ struct Workspace: View {
     }
     var shortcutButtons: some View {
         Group {
-            Button("") { newSession() }.keyboardShortcut("n", modifiers: .command)
             Button("") { showPalette = true }.keyboardShortcut("k", modifiers: .command)
             Button("") { section = "Settings" }.keyboardShortcut(",", modifiers: .command)
             Button("") { section = "Chat" }.keyboardShortcut("1", modifiers: .command)
@@ -597,8 +1468,8 @@ struct Workspace: View {
             Button("") { section = "Tasks" }.keyboardShortcut("4", modifiers: .command)
             Button("") { toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .option])
             Button("") { showInspector.toggle() }.keyboardShortcut("i", modifiers: [.command, .option])
-            Button("") { section = "Chat"; searchFocused = true }.keyboardShortcut("f", modifiers: .command)
-            Button("") { section = "Chat"; searchFocused = true }.keyboardShortcut("f", modifiers: [.command, .shift])
+            Button("") { searchFocused = true }.keyboardShortcut("f", modifiers: .command)
+            Button("") { searchFocused = true }.keyboardShortcut("f", modifiers: [.command, .shift])
         }
         .frame(width: 0, height: 0)
         .opacity(0)
@@ -608,113 +1479,65 @@ struct Workspace: View {
         session = "chat-" + String(UUID().uuidString.prefix(8)).lowercased()
         input = ""
         runner.output = ""
+        runner.timeline = []
         section = "Chat"
     }
-    func copyText(_ value: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
+    func selectSession(_ id: String) {
+        session = id
+        section = "Chat"
+        runner.timeline = []
+    }
+    @State private var pendingSessions = false
+    @State private var pendingDraft = false
+    @State private var didAutoSelect = false
+    func loadConversation() {
+        guard vaultExists, !runner.active else { return }
+        pendingSessions = true
+        loadTimeline()
+    }
+    func loadSessions() {
+        guard vaultExists, !runner.active else { return }
+        runner.run(db + ["sessions"])
+    }
+    func loadTimeline() {
+        guard vaultExists, !runner.active else { return }
+        runner.run(db + ["timeline", session, String(Int64.max)])
+    }
+    func checkDraft() {
+        guard vaultExists, !runner.active else { return }
+        runner.run(db + ["draft", session])
     }
     func runSearch() {
         let term = searchTerm.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return }
         runner.run(db + ["find", term])
+        if section != "Chat" { section = "Chat" }
     }
     func toggleSidebar() {
         columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
     }
-    @ViewBuilder var modelControls: some View {
-        Button("List models") {
-            network = false
-            runner.run(["models", provider], cloud: remote.contains(provider) ? provider : nil)
-        }.help("Contact \(provider) for model IDs. No prompt or conversation is sent.")
-        if !runner.models.isEmpty {
-            Menu("Choose") {
-                let matches = runner.models.filter { model.isEmpty || $0.localizedCaseInsensitiveContains(model) }
-                Button("Clear filter") { model = "" }
-                Divider()
-                ForEach(matches.prefix(30), id: \.self) { id in
-                    Button(id) { model = id }
-                }
-                if matches.count > 30 { Text("Type to narrow the list") }
-                if matches.isEmpty { Text("No matches") }
-            }.fixedSize()
-        }
-    }
-    @ViewBuilder var vaultControls: some View {
-        let old = FileManager.default.fileExists(atPath: legacy)
-        Text("Private storage").font(.headline)
-        Text("Vaults and exports require this Mac’s Keychain entry. Losing it prevents recovery.")
-            .font(.callout)
-        if old {
-            Text("Legacy history is plaintext. Close older Mars windows before migration. The original stays on disk.")
-                .foregroundColor(.orange)
-        }
-        if !vaults.isEmpty {
-            Picker("Active vault", selection: $activeVault) {
-                ForEach(vaults, id: \.self) { name in Text(name).tag(name) }
-            }
-        }
-        HStack {
-            if !vaults.contains("history.mars") {
-                Button(old ? "Migrate a copy" : "Create encrypted vault") {
-                    let path = home.appendingPathComponent("history.mars").path
-                    runner.run(old ? ["migrate", legacy, path] : ["init", path])
-                }
-            }
-            if vaults.contains(activeVault) {
-                Button("Verify") { runner.run(["verify", vault]) }
-                Button("Back up…") {
-                    let panel = NSSavePanel()
-                    panel.nameFieldStringValue = "Mars-backup.mars"
-                    panel.message = "Choose a new file. This encrypted backup requires your original Keychain entry."
-                    if panel.runModal() == .OK, let url = panel.url {
-                        runner.run(["backup", vault, url.path])
-                    }
-                }
-            }
-            Button("Restore a copy…") {
-                let panel = NSOpenPanel()
-                panel.message = "Restore an encrypted backup or export into a separate vault."
-                if panel.runModal() == .OK, let url = panel.url {
-                    let name = "restored-" + UUID().uuidString + ".mars"
-                    runner.run(["restore", url.path, home.appendingPathComponent(name).path])
-                }
-            }
-        }
-    }
     func sendMessage(_ approved: String?) {
         guard !remote.contains(provider) || network else { return }
+        let entry = provider + ":" + model
+        var entries = recentModels.split(separator: ",").map(String.init)
+        entries.removeAll { $0 == entry }
+        entries.insert(entry, at: 0)
+        recentModels = entries.prefix(8).joined(separator: ",")
         let args = mode == .temporary ? ["ask", provider, model] :
             ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : [])
         runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved)
         network = false
+        // The message is on its way; clear the composer so the next prompt
+        // starts empty (a rejected send leaves the text intact).
+        if runner.active { input = "" }
         if mode == .history && runner.active { mode = .prompt }
     }
-
-    var attachmentControls: some View {
-        HStack {
-            if let copy = runner.attachment {
-                Button("Review attachment") { runner.output = copy }
-                Button("Remove attachment") { runner.clearAttachment(); network = false }
-            } else {
-                Button("Attach text…") {
-                    let panel = NSOpenPanel()
-                    panel.resolvesAliases = false
-                    guard panel.runModal() == .OK, let url = panel.url else { return }
-                    network = false
-                    runner.run(["attachment", url.deletingLastPathComponent().path, url.lastPathComponent])
-                }
-                Text("UTF-8 TXT, MD or CSV up to 64 KiB").font(.caption)
-            }
-        }
-    }
-
-    func exportChat(removing: Bool = false) {
-        let selection = db + [removing ? "remove-session" : "export", session]
+    func exportSession(_ target: String, removing: Bool) {
+        let selection = ["db", vault, project, removing ? "remove-session" : "export", target]
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Mars-chat.mars"
         panel.message = removing ?
-            "Choose a new recovery file. The session will be removed only after verification." :
+            "Choose a new recovery file. The conversation will be removed only after verification." :
             "Save committed messages in a new encrypted file. Your original Keychain entry is required to restore."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         runner.run(selection + [url.path])
@@ -790,60 +1613,7 @@ struct Workspace: View {
         case "Local":
             localControls
         case "Chat":
-            attachmentControls
-            Picker("Next message", selection: $mode) {
-                Text("Prompt only").tag(ChatMode.prompt)
-                Text("Include history").tag(ChatMode.history)
-                Text("Temporary").tag(ChatMode.temporary)
-            }.pickerStyle(.segmented)
-            Text(mode == .history ? "Send up to 12 recent exchanges from this session, including replies from other providers." :
-                 mode == .temporary ? "Mars will skip local history. The provider may retain this request." :
-                 "Send only this prompt and save the exchange locally.")
-                .font(.callout).foregroundColor(.secondary)
-            if remote.contains(provider) {
-                Toggle(mode == .history ? "Send prompt and history to \(provider). Charges may apply." :
-                       "Send prompt to \(provider). Charges may apply.", isOn: $network)
-            }
-            HStack {
-                Group {
-                    Button("Create") { runner.run(db + ["create", session]) }
-                    Menu("Session") {
-                        Button("Export…") { exportChat() }
-                        Button("Remove with recovery copy…") { confirmRemoval = true }
-                    }.fixedSize()
-                        .confirmationDialog("Remove \(session) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
-                            Button("Save a copy and remove…", role: .destructive) { exportChat(removing: true) }
-                        } message: {
-                            Text("Resolve any draft first. The recovery copy requires this Mac’s Keychain entry. Memories and other copies will remain.")
-                        }
-                    Button("History") { runner.run(db + ["history", session]) }
-                    Button("Load timeline") {
-                        runner.run(db + ["timeline", session, String(Int64.max)])
-                    }.accessibilityLabel("Load recent messages")
-                    Button("Draft") { runner.run(db + ["draft", session]) }
-                    Button("Keep partial reply") { runner.run(db + ["recover", session]) }
-                    Button("Discard draft") { confirmDiscard = true }
-                        .confirmationDialog("Discard the partial reply in \(session)?", isPresented: $confirmDiscard) {
-                            Button("Discard reply", role: .destructive) { runner.run(db + ["discard", session]) }
-                        }
-                }.disabled(mode == .temporary)
-                Spacer()
-                Button("Send") {
-                    if runner.attachment != nil { confirmAttachment = true }
-                    else { sendMessage(nil) }
-                }.keyboardShortcut(.return, modifiers: .command)
-                    .confirmationDialog("Send the reviewed copy to \(provider) / \(model)?",
-                                        isPresented: $confirmAttachment, titleVisibility: .visible,
-                                        presenting: runner.attachment) { copy in
-                        Button("Send with attachment") { sendMessage(copy) }
-                        Button("Cancel", role: .cancel) {}
-                    } message: { _ in
-                        Text(mode == .temporary ? "The provider may retain the filename and text." :
-                             "The filename and text will be saved with this prompt and may appear in shared history and exports.")
-                    }
-                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              input.utf8.count > 262144 || model.isEmpty || (remote.contains(provider) && !network))
-            }
+            EmptyView()
         case "Memory":
             TextField("Preference name", text: $field)
             HStack {
@@ -864,6 +1634,10 @@ struct Workspace: View {
                 Button("Events") { runner.run(db + ["events",field]) }
                 Button("Cancel task") { runner.run(db + ["finish",field,"cancelled"],input: "User cancelled") }
             }
+            Button("Discard draft") { confirmDiscard = true }
+                .confirmationDialog("Discard the partial reply in \(session)?", isPresented: $confirmDiscard) {
+                    Button("Discard reply", role: .destructive) { runner.run(db + ["discard", session]) }
+                }
         case "Code":
             Button("Choose project directory") {
                 let panel = NSOpenPanel()
@@ -887,16 +1661,35 @@ struct Workspace: View {
 #if !MARS_RUNNER_TEST && !MARS_KEYCHAIN_TEST
 @main
 struct MarsApp: App {
+    @StateObject private var runner = Runner()
     init() { signal(SIGPIPE, SIG_IGN) }
     var body: some Scene {
         WindowGroup {
             if let folder = try? Self.directory() {
-                Workspace(home: folder)
+                Workspace(runner: runner, home: folder)
+            } else { Text("Cannot open Mars data directory.") }
+        }
+        .defaultSize(width: 1120, height: 760)
+        Settings {
+            if let folder = try? Self.directory() {
+                SettingsView(runner: runner, home: folder)
             } else { Text("Cannot open Mars data directory.") }
         }
     }
     static func directory() throws -> URL {
         let fm = FileManager.default
+        #if MARS_UI_TEST
+        // Disposable profile for UI automation; never compiled into the shipped app.
+        let arguments = CommandLine.arguments
+        var override = ProcessInfo.processInfo.environment["MARS_DATA_DIR"]
+        if let index = arguments.firstIndex(of: "--ui-test-data"), index + 1 < arguments.count {
+            override = arguments[index + 1]
+        }
+        if let override {
+            try fm.createDirectory(atPath: override, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            return URL(fileURLWithPath: override)
+        }
+        #endif
         let folder = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("MarsDevelopment")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return folder

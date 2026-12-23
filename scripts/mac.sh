@@ -4,12 +4,24 @@ cd "$(dirname "$0")/.."
 test "$(uname -s)" = Darwin
 cargo build --release --locked
 app=target/Mars.app
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/mars-core "$app/Contents/MacOS/"
+# Official artwork: pre-cropped luminance-alpha derivative (template-tinted in
+# the app) plus the full-square app icon built below from macos/logo.png.
+cp macos/brandmark.png "$app/Contents/Resources/BrandMark.png"
+mkdir -p target/AppIcon.iconset
+for size in 16 32 64 128 256 512; do
+  sips -z $size $size macos/logo.png --out "target/AppIcon.iconset/icon_${size}x${size}.png" >/dev/null
+done
+for size in 32 64 128 256 512 1024; do
+  sips -z $size $size macos/logo.png --out "target/AppIcon.iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns target/AppIcon.iconset -o "$app/Contents/Resources/AppIcon.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Mars</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIdentifier</key><string>dev.mars.workspace</string>
 <key>CFBundleName</key><string>Mars</string>
 <key>CFBundlePackageType</key><string>APPL</string>

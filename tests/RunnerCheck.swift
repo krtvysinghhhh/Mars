@@ -39,7 +39,7 @@ struct RunnerCheck {
         try await finish(runner)
         runner.run(db + ["draft", "session"])
         try await finish(runner)
-        precondition(runner.output.trimmingCharacters(in: .whitespacesAndNewlines) == "\"partial\"")
+        precondition(runner.draftAvailable)
         runner.run(db + ["discard", "session"])
         try await finish(runner)
         let notes = URL(fileURLWithPath: file).deletingLastPathComponent().appendingPathComponent("notes.md")
