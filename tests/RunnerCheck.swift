@@ -64,6 +64,14 @@ struct RunnerCheck {
         let dir = URL(fileURLWithPath: file).deletingLastPathComponent()
         let model = dir.appendingPathComponent("probe.gguf").path
         let executable = dir.appendingPathComponent("llama-cli").path
+        let q4 = dir.appendingPathComponent("q4.gguf").path
+        let q6 = dir.appendingPathComponent("q6.gguf").path
+        runner.run(["gguf-select", "8589934592", q4, q6])
+        try await finish(runner)
+        precondition(runner.localModel == q6 && runner.output.contains("Q6_K"))
+        runner.run(["gguf-select", "1024", q4, q6])
+        try await finish(runner)
+        precondition(runner.localModel.isEmpty)
         runner.run(["gguf-plan", model, "8589934592"])
         try await finish(runner)
         precondition(runner.output.contains("2048 tokens"))
@@ -73,8 +81,15 @@ struct RunnerCheck {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         precondition(runner.active && runner.output == "worker-ready")
+        let other = Runner()
+        let next = ["gguf-stdin", executable, q6, "8589934592", "cpu"]
+        other.run(next, input: "restart")
+        precondition(!other.active && other.output.contains("another window"))
         runner.stop()
         try await finish(runner)
+        other.run(next, input: "restart")
+        try await finish(other)
+        precondition(other.output == "restarted")
         runner.run(["verify", file])
         try await finish(runner)
         precondition(runner.output == "Vault checks passed.")

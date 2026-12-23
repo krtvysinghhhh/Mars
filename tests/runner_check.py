@@ -50,10 +50,16 @@ def local_fixture(root):
                        (b"block_count", 5), (b"attention.head_count", 8)]:
         model += string(b"llama." + key) + struct.pack("<II", 4, value)
     (root / "probe.gguf").write_bytes(model + bytes(128))
+    model[16:24] = struct.pack("<Q", 6)
+    for name, kind in [("q4", 15), ("q6", 18), ("unknown", 999)]:
+        variant = model + string(b"general.file_type") + struct.pack("<II", 4, kind)
+        (root / (name + ".gguf")).write_bytes(variant + bytes(128))
     probe = root / "llama-cli"
     probe.write_text("""#!/bin/sh
 test "$3" = -f && test "$4" = /dev/stdin || exit 1
-test "$(/bin/cat)" = "pipe only" || exit 2
+prompt=$(/bin/cat)
+if test "$prompt" = "restart"; then printf 'restarted'; exit 0; fi
+test "$prompt" = "pipe only" || exit 2
 printf 'worker-ready'
 exec /bin/sleep 30
 """)

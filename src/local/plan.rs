@@ -11,6 +11,7 @@ pub struct Plan {
     pub kv_bytes: u64,
     pub estimate: u64,
     pub file_type: Option<u64>,
+    pub(super) shape: [u64; 6],
 }
 
 fn number<const N: usize>(input: &mut impl Read) -> io::Result<u64> {
@@ -136,6 +137,7 @@ pub fn plan(reader: impl Read, weights: u64, hardware: u64) -> io::Result<Plan> 
                 context,
                 kv_bytes,
                 estimate,
+                shape: [width, layers, heads, kv_heads, k, v],
                 file_type: dims.get("general.file_type").copied(),
             });
         }

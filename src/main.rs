@@ -117,7 +117,8 @@ fn run() -> Result<(), String> {
         match operation {
             Some("db" | "chat" | "init" | "backup" | "restore" | "verify" | "migrate")
                 if private => {}
-            Some("models" | "ask" | "download" | "preview" | "attachment") if !private => (),
+            Some("models" | "ask" | "download" | "preview" | "attachment" | "gguf-select")
+                if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
     }
@@ -230,6 +231,13 @@ fn run() -> Result<(), String> {
             usage_report(usage);
         }
 
+        #[cfg(unix)]
+        ["gguf-select", memory, files @ ..]=>{
+            let (index, plan, label) = mars_core::local::select_variant(files, memory.parse().map_err(|_|"Invalid memory")?)
+                .map_err(|_| "Cannot select GGUF variants")?;
+            println!("{}",json!({"index":index, "quantization":label, "architecture":plan.architecture,
+                "context":plan.context,"kv_bytes":plan.kv_bytes,"estimate":plan.estimate}));
+        }
         #[cfg(unix)]
         ["gguf-plan", model, memory]=>{
             let p=mars_core::local::configuration(model.as_ref(), memory.parse().map_err(|_|"Invalid memory")?)

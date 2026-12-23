@@ -117,3 +117,54 @@ case "$*" in *--no-display-prompt*"-c 2048"*"-ngl 0"*) cat ;; *) exit 2 ;; esac
     fs::remove_file(worker).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn variant_selection_obeys_capacity_shape_and_format() {
+    use mars_core::local::select_variant;
+    use std::fs;
+    let dir = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("mars-select-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let make = |name: &str, kind: u32, width: u32| {
+        let path = dir.join(name);
+        let mut bytes = metadata(width);
+        bytes.truncate(bytes.len() - 128);
+        bytes[16..24].copy_from_slice(&7u64.to_le_bytes());
+        let key = b"general.file_type";
+        bytes.extend((key.len() as u64).to_le_bytes());
+        bytes.extend(key);
+        bytes.extend(4u32.to_le_bytes());
+        bytes.extend(kind.to_le_bytes());
+        bytes.extend([0; 128]);
+        fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let small = make("a.gguf", 15, 512);
+    let large = make("b.gguf", 18, 512);
+    let unknown = make("c.gguf", 999, 512);
+    let mixed = make("d.gguf", 18, 1024);
+    let choices = [small.as_str(), large.as_str()];
+    assert_eq!(select_variant(&choices, 8 << 30).unwrap().0, 1);
+    assert!(select_variant(&choices, 1024).is_err());
+    assert!(select_variant(&[&small, &mixed], 8 << 30).is_err());
+    assert!(select_variant(&[&unknown, &unknown], 8 << 30).is_err());
+    assert!(select_variant(&[small.as_str(); 9], 8 << 30).is_err());
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&large)
+        .unwrap()
+        .set_len(8 << 20)
+        .unwrap();
+    // A 6 MiB margin above scratch holds the smaller full context only.
+    assert_eq!(
+        select_variant(&choices, 2 * ((512 + 6) << 20)).unwrap().0,
+        0
+    );
+    for name in [small, large, unknown, mixed] {
+        fs::remove_file(name).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+}

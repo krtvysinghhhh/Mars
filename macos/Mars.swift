@@ -84,7 +84,13 @@ final class Runner: ObservableObject {
     @Published var output = ""
     @Published var usage = ""
 
+    @Published var localModel = ""
+    // Runner is MainActor-isolated. Reserve before returning to the event loop.
+    private static var directWorker: Process?
+
     private struct ModelPlan: Decodable {
+        let index: Int?
+        let quantization: String?
         let architecture: String
         let context, kv_bytes, estimate: Int64
     }
@@ -143,6 +149,12 @@ final class Runner: ObservableObject {
         let op = args.first ?? ""
         let localWorker = op == "gguf-stdin"
         let planning = op == "gguf-plan"
+        let selecting = op == "gguf-select"
+        if selecting { localModel = "" }
+        if localWorker && Self.directWorker != nil {
+            output = "A local model is running in another window. Stop it or wait for completion."
+            return
+        }
         if let provider = cloud {
             let index: Int
             switch op {
@@ -208,6 +220,7 @@ final class Runner: ObservableObject {
             process.standardError = diagnostics
         }
         do { try process.run() } catch { output = error.localizedDescription; return }
+        if localWorker { Self.directWorker = process }
         worker = process
         output = ""
         active = true
@@ -252,7 +265,7 @@ final class Runner: ObservableObject {
                         break
                     }
                     data.append(chunk)
-                    if !discovering && op != "attachment" && Date().timeIntervalSince(last) > 0.08 {
+                    if !discovering && !selecting && op != "attachment" && Date().timeIntervalSince(last) > 0.08 {
                         let snapshot = String(decoding: data, as: UTF8.self)
                         await MainActor.run { self.output = snapshot }
                         last = Date()
@@ -264,17 +277,25 @@ final class Runner: ObservableObject {
             }.value
             let status = await metadata.value
             output = String(decoding: data, as: UTF8.self)
-            if process.terminationStatus != 0 {
+            if selecting && process.terminationStatus != 0 {
+                output = "Selection stopped or no compatible variants fit. Check the files or choose one GGUF."
+            } else if process.terminationStatus != 0 {
                 let detail = String(decoding: status, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
             } else if op == "attachment" {
                 attachment = try? JSONDecoder().decode(String.self, from: data)
                 output = attachment ?? "Unable to read this attachment."
-            } else if planning {
+            } else if planning || selecting {
                 if let info = try? JSONDecoder().decode(ModelPlan.self, from: data) {
                     let bytes = ByteCountFormatter.string(fromByteCount: info.estimate, countStyle: .memory)
                     let cache = ByteCountFormatter.string(fromByteCount: info.kv_bytes, countStyle: .memory)
                     output = "\(info.architecture) · \(info.context) tokens · estimated \(bytes) including \(cache) KV cache"
+                    if selecting {
+                        if let index = info.index, index >= 0, index < args.count - 2, let label = info.quantization {
+                            localModel = args[index + 2]
+                            output = label + " · " + output
+                        } else { output = "Invalid selection. Choose files again." }
+                    }
                 } else { output = "Could not read model metadata." }
             } else if op == "chat" || op == "ask" {
                 usage = (try? JSONDecoder().decode(Counts.self, from: status))?.label ?? "Token usage unavailable"
@@ -298,6 +319,7 @@ final class Runner: ObservableObject {
                         "Found \(names.count) IDs on the first page. Type part of an ID to filter. Chat support varies."
                 } else { output = "Unable to read the model list." }
             }
+            if Self.directWorker === process { Self.directWorker = nil }
             worker = nil
             active = false
         }
@@ -324,7 +346,6 @@ struct Workspace: View {
     @State private var network = false
     @State private var folder = ""
     @State private var localExecutable = ""
-    @State private var localModel = ""
     @State private var requestMetal = false
     @State private var confirmLocal = false
     let local = ["local", "ollama", "lmstudio"]
@@ -510,7 +531,9 @@ struct Workspace: View {
     }
     func chooseLocal(engine: Bool) {
         let panel = NSOpenPanel()
-        panel.message = engine ? "Choose a trusted llama-cli executable" : "Choose a trusted GGUF model"
+        panel.allowsMultipleSelection = !engine
+        panel.message = engine ? "Choose a trusted llama-cli executable" :
+            "Choose one GGUF or 2–8 quantizations of the same trusted model. Mars prioritizes context, then precision."
         panel.directoryURL = engine ? nil : home
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let path = url.resolvingSymlinksInPath()
@@ -521,11 +544,16 @@ struct Workspace: View {
             }
             localExecutable = path.path
         } else {
-            guard path.pathExtension.lowercased() == "gguf" else {
+            let files = panel.urls.map { $0.resolvingSymlinksInPath() }
+            guard files.count <= 8, files.allSatisfy({ $0.pathExtension.lowercased() == "gguf" }) else {
                 runner.output = "Choose a GGUF model."
                 return
             }
-            localModel = path.path
+            if files.count > 1 {
+                runner.run(["gguf-select", String(ProcessInfo.processInfo.physicalMemory)] + files.map { $0.path })
+                return
+            }
+            runner.localModel = path.path
         }
         runner.output = ""
     }
@@ -539,23 +567,23 @@ struct Workspace: View {
         }
         HStack {
             Button("Choose GGUF…") { chooseLocal(engine: false) }
-            Text(localModel).lineLimit(1).truncationMode(.middle)
+            Text(runner.localModel).lineLimit(1).truncationMode(.middle)
         }
         HStack {
-            Button("Estimate memory") { runner.run(["gguf-plan", localModel, memory]) }
-                .disabled(localModel.isEmpty)
+            Button("Estimate memory") { runner.run(["gguf-plan", runner.localModel, memory]) }
+                .disabled(runner.localModel.isEmpty)
             #if arch(arm64)
             Toggle("Request Metal offload", isOn: $requestMetal)
             #endif
             Spacer()
             Button("Run locally…") { confirmLocal = true }
-                .disabled(localExecutable.isEmpty || localModel.isEmpty ||
+                .disabled(localExecutable.isEmpty || runner.localModel.isEmpty ||
                           input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || input.utf8.count > 262144)
                 .confirmationDialog("Run this executable with the current prompt?", isPresented: $confirmLocal, titleVisibility: .visible) {
                     Button("Run once") {
-                        runner.run(["gguf-stdin", localExecutable, localModel, memory, requestMetal ? "metal" : "cpu"], input: input)
+                        runner.run(["gguf-stdin", localExecutable, runner.localModel, memory, requestMetal ? "metal" : "cpu"], input: input)
                     }
-                } message: { Text(localExecutable + "\n" + localModel) }
+                } message: { Text(localExecutable + "\n" + runner.localModel) }
         }
     }
     @ViewBuilder var controls: some View {

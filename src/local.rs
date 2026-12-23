@@ -128,3 +128,44 @@ pub fn run_stdin(binary: &Path, model: &Path, memory: u64, metal: bool) -> io::R
         .exec();
     Err(error)
 }
+
+/// Compare user-selected quantizations of the same model. Numeric codes match
+/// llama_ftype in llama.cpp b5401. These preferences are not quality scores.
+#[cfg(unix)]
+pub fn select_variant(files: &[&str], memory: u64) -> io::Result<(usize, Plan, &'static str)> {
+    if !(2..=8).contains(&files.len()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut best: Option<(usize, Plan, &'static str)> = None;
+    let mut best_score = (0, 0, 0);
+    for (index, file) in files.iter().enumerate() {
+        let candidate = match configuration(Path::new(file), memory) {
+            Ok(v) => v,
+            Err(e) if e.kind() == io::ErrorKind::OutOfMemory => continue,
+            Err(e) => return Err(e),
+        };
+        let (priority, label) = match candidate.file_type {
+            Some(7) => (8, "Q8_0"),
+            Some(18) => (7, "Q6_K"),
+            Some(17) => (6, "Q5_K_M"),
+            Some(16) => (5, "Q5_K_S"),
+            Some(15) => (4, "Q4_K_M"),
+            Some(14) => (3, "Q4_K_S"),
+            Some(2) => (2, "Q4_0"),
+            Some(12) => (1, "Q3_K_M"),
+            _ => continue,
+        };
+        if let Some((_, previous, _)) = &best {
+            if previous.architecture != candidate.architecture || previous.shape != candidate.shape
+            {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+        }
+        let score = (candidate.context, priority, u64::MAX - candidate.estimate);
+        if score > best_score {
+            best_score = score;
+            best = Some((index, candidate, label));
+        }
+    }
+    best.ok_or_else(|| io::ErrorKind::Unsupported.into())
+}

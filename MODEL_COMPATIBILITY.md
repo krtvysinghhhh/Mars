@@ -9,7 +9,7 @@ For a trusted direct HTTPS URL, pass the URL via stdin and select a private dire
 
     printf '%s' "$MODEL_URL" | target/release/mars-core download "$PRIVATE_DIR" "$SHA256" "$BYTES"
 
-Repeat with the same checksum to resume. A server ignoring Range restarts the transfer. A redirect fails. Cancellation by terminating the command leaves a partial file. The local header check accepts little-endian GGUF v2/v3. Specific architectures depend on the supplied executable. Context sizing is experimental. Model catalog, automatic quantization selection, MLX, Metal profiling and resident model scheduling remain open.
+Repeat with the same checksum to resume. A server ignoring Range restarts the transfer. A redirect fails. Cancellation by terminating the command leaves a partial file. The local header check accepts little-endian GGUF v2/v3. Specific architectures depend on the supplied executable. Context sizing is experimental. Model catalog, MLX, Metal profiling and resident model scheduling remain open.
 
 Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
 
@@ -24,4 +24,12 @@ The development CLI supports the same path. Supply the host's physical memory in
 
 The planner reads at most 32 MiB of v2 or v3 metadata for selected standard-attention architectures. It estimates the file size plus f16 K and V dimensions, layers, KV heads, context and 512 MiB scratch allowance. It selects 2048, 1024 or 512 tokens within the declared training context and half of the supplied physical memory. It rejects missing dimensions, overflow and oversized plans. It rechecks a 64-hex-character filename stem against the file SHA-256. Other filenames have no pinned digest. This check does not authenticate a publisher or validate tensor layouts.
 
-The worker receives a fixed 256-token generation limit, no context shifting, and zero offload layers by default. Apple Silicon can request 999 layers for an engine built with Metal. Offload and actual residency depend on the engine. Planning is an estimate only. It does not account for live pressure, other processes or multiple windows. There is no automatic quantization choice, MLX path or guaranteed memory ceiling. Only the b5401 CPU path with stories260K has real generation evidence. The new Swift controls and Metal path need Mac testing.
+The worker receives a fixed 256-token generation limit, no context shifting, and zero offload layers by default. Apple Silicon can request 999 layers for an engine built with Metal. Offload and actual residency depend on the engine. Planning is an estimate only. It does not account for live pressure, other processes or multiple windows. There is no MLX path or guaranteed memory ceiling. Only the b5401 CPU path with stories260K has real generation evidence. The new Swift controls and Metal path need Mac testing.
+
+## Choosing variants
+
+Select two to eight trusted single-file GGUF quantizations of the same model in the Local file picker. Mars reads one candidate at a time and skips options over budget or with an unrecognized quantization. It rejects malformed metadata and mismatched architecture or attention dimensions among eligible options. Matching dimensions cannot prove identical base weights, tokenizer or training. The user must confirm the selected model and executable before starting inference.
+
+The heuristic prioritizes larger planned context, then Q8_0, Q6_K, Q5_K_M, Q5_K_S, Q4_K_M, Q4_K_S, Q4_0 and Q3_K_M in order using llama.cpp b5401 file-type identifiers. Ties prefer the smaller estimate. This does not convert weights, download a model or measure quality. Choose one file to override the heuristic.
+
+Within one Mars app process all windows share one direct worker slot until the process exits and its output drains. Stop the current generation before switching models. Separate app instances, CLI invocations and external servers do not share this guard.

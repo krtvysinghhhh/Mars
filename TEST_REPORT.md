@@ -72,3 +72,13 @@ The original Mac failure also reproduced at f9f928d in push job 158646450959. Li
 ## Credential boundary
 
 The malformed token regression now rejects the append, leaves history empty and omits the synthetic credential from both output channels. Swift runner tests also check rejection of a provider mismatch and a token on a storage action before process launch. Linux passed formatting, Clippy, 29 Rust, 5 storage, 10 CLI, 16 vault, 2 attachment and 2 RSS tests (64 total), 26 release repeats and the protocol replay. The separate opt-in encrypted search profile is excluded from that count. Hosted Swift results are tracked in PR #1.
+
+## Confirmed hosted repair at 5f6af94
+
+[Push 51360437266](https://github.com/krtvysinghhhh/Mars/actions/runs/51360437266) passed macOS and Ubuntu. Mac job 158678994603 completed the SwiftUI build, original temporary reply assertion, whitespace and usage checks, credential rejection, cancellation and Swift runner integration. Keychain create, reopen and cleanup passed. No ResourceWarning appeared in that log. This job predates the cross-window and multi-variant tests.
+
+Additional Linux probes passed 10 native and 10 terminal streams with fragmented Unicode and intentional trailing newlines. An independent 10,000-row synthetic exercise killed backup and restore after staging exceeded 1 MB. Each attempt preserved the source checksum, published no partial destination, and left no readable marker in staged files. Each retry verified and recovered message 10,000. These probes did not simulate hardware power loss.
+
+## Variant and worker checks
+
+After Clippy identified a redundant unit expression, the corrected Linux suite passed 65 tests and 26 release repeats plus the protocol check. The selector tests exercise context and memory limits, shape mismatch, unknown formats, candidate count and preference order. The protocol fixture checks that the selected index and quantization match. Swift checks also exercise clearing a failed selection and refusing a second direct worker until the first exits. Refer to the commit-specific Mac job before crediting those Swift checks. Five Linux CPU generation runs completed on the tiny fixture.

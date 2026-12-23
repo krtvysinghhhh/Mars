@@ -1,6 +1,6 @@
 # Mars development status
 
-Baseline f8f9f26. Linux tests cover the native credential boundary. The original design milestone remains excluded. Run sh scripts/verify.sh on Linux x86_64 to reproduce 64 tests and the release protocol check. See [test evidence](../TEST_REPORT.md) and [acceptance scorecard](../REMEDIATION_STATUS.md).
+Baseline f8f9f26. Linux tests cover the GGUF selector. The original design milestone remains excluded. Run sh scripts/verify.sh on Linux x86_64 to reproduce 65 tests and the release protocol check. See [test evidence](../TEST_REPORT.md) and [acceptance scorecard](../REMEDIATION_STATUS.md).
 
 | Scope | Classification | Evidence and limits |
 |---|---|---|
@@ -13,6 +13,6 @@ Baseline f8f9f26. Linux tests cover the native credential boundary. The original
 | History and tasks | PARTIAL | V4 migrations, scoped context, reviewed text copies, encrypted session export, legacy CLI JSONL export, drafts, history, edit, branching, priority and dependency checks. No unattended executor. |
 | Memory | PARTIAL | Manual project preferences only. Logical deletion cannot remove backups. |
 | Code and research | PARTIAL | Bounded file previews and literal source excerpts. No autonomous writes or web synthesis. |
-| SwiftUI and Keychain | PARTIAL | Build, signature, process test and disposable real Keychain round trip passed at 8eca018. No physical interaction results. |
+| SwiftUI and Keychain | PARTIAL | Build, signature, process test and disposable real Keychain round trip passed at 5f6af94. No physical interaction results. |
 | Learning, multimodal generation, MLX, XPC | NOT STARTED | See [remaining gates](../REMEDIATION_STATUS.md). |
 | Production release | BLOCKED | Missing hardware, credentials, licensing, security and implementation gates. |

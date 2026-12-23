@@ -12,7 +12,7 @@ chat = ["chat", path, "demo", "session", provider, "fixture"]
 
 
 def run(args, data="", interrupt=False):
-    private = args[0] not in ("models", "attachment", "ask")
+    private = args[0] not in ("models", "attachment", "ask", "gguf-select")
     header = json.dumps((["--vault"] if private else []) + args).encode()
     frame = len(header).to_bytes(4, "big") + header + (b"#" * 32 if private else b"") + data.encode()
     command = [binary, "--native"]
@@ -45,6 +45,9 @@ assert run(["ask", provider, "fixture"], "whitespace") == "  indented 🌙\n\n"
 assert run(db + ["export", "session", path + ".mars"]) == "3"
 
 root = Path(path).parent
+variants = [str(root / (name + ".gguf")) for name in ("q4", "q6", "unknown")]
+pick = json.loads(run(["gguf-select", "8589934592", *variants]))
+assert pick["index"] == 1 and pick["quantization"] == "Q6_K"
 assert json.loads(subprocess.check_output([binary, "gguf-plan", root / "probe.gguf", "8589934592"],
                                           timeout=8))["context"] == 2048
 with subprocess.Popen([binary, "gguf-stdin", root / "llama-cli", root / "probe.gguf", "8589934592", "cpu"],
