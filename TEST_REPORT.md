@@ -56,3 +56,9 @@ Local Linux x86_64 ran sh scripts/verify.sh at e1624eb. Formatting, Clippy with 
 Two new migration tests failed before the fix when a foreign message column was silently omitted and a view could replace memory. Both now fail closed with no published vault. The extra-column test also checks the original bytes. Physical device validation, live APIs and production model performance remain open.
 
 The subsequent Linux verification added two RSS tests for descendant classification, missing roots, simultaneous peaks and the decimal threshold. The complete suite passed 61 distinct tests, 23 release repeats and the separate loopback protocol check. A one-second smoke test exercised process listing on a disposable Linux sleep executable named Mars. Neither that test nor the synthetic accounting tests measure the application.
+
+## Temporary chat regression at b52d372
+
+Mac job 158649435588 in PR run 51351907676 received three HTTP 200 chat responses before the assertion at RunnerCheck.swift line 52. The raw Linux protocol replay reproduced the mismatch after removing the driver's whitespace trimming. The Rust ask command appended a terminal newline to native output after usage reporting. Only the CLI now adds that newline. The original Swift assertion stays in place. A fourth request verifies indentation, Unicode, two model-supplied newlines and separate usage metadata. Both temporary calls remain outside the three-message encrypted export.
+
+The repaired Linux release protocol replay and all ten release CLI tests passed. Two CLI fixtures now close SQLite handles explicitly after their transaction scopes. Hosted validation is tracked in PR #1.

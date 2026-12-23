@@ -25,8 +25,9 @@ def run(args, data="", interrupt=False):
             proc.wait(timeout=5)
     else:
         result = subprocess.run(command, input=frame, capture_output=True, check=True, timeout=8)
-        if args[0] == "chat":
+        if args[0] in ("chat", "ask"):
             assert json.loads(result.stderr) == dict(input=5, output=3, total=8, cache_read=None, cache_write=None)
+            return result.stdout.decode()  # Native chat is a byte stream, not a line protocol.
         return result.stdout.decode().strip()
 
 
@@ -40,6 +41,7 @@ run(db + ["discard", "session"])
 copy = json.loads(run(["attachment", str(Path(path).parent), "notes.md"]))
 Path(path).with_name("notes.md").write_text("mutated")
 assert run(["ask", provider, "fixture"], "review\n\n" + copy) == "reply 🌙"
+assert run(["ask", provider, "fixture"], "whitespace") == "  indented 🌙\n\n"
 assert run(db + ["export", "session", path + ".mars"]) == "3"
 
 root = Path(path).parent

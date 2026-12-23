@@ -1,4 +1,5 @@
 """Run the compiled CLI in fresh processes with a disposable v1 database."""
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -47,7 +48,7 @@ class CLI(unittest.TestCase):
     def test_interrupted_turn(self):
         # Seed the same committed checkpoint left behind when a process exits.
         self.call("history", "s")
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO draft(session_id,body) VALUES('s','partial')")
         self.assertEqual(self.call("draft", "s"), "partial")
         self.assertTrue(self.call("recover", "s"))
@@ -157,7 +158,7 @@ class CLI(unittest.TestCase):
         self.call("create", "other")
         self.call("append", "other", "user", text="private")
         cmd = [BIN, "db", self.db, "p", "export", "s"]
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO draft(session_id,body) VALUES('s','private')")
         self.assertEqual(self.call("export", "s", str(path)), 2)
         raw = path.read_bytes()

@@ -27,7 +27,10 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        chunk = {"choices": [{"delta": {"content": "reply 🌙" if complete else "partial"}}]}
+        content = "reply 🌙" if complete else "partial"
+        if messages[-1]["content"] == "whitespace":
+            content = "  indented 🌙\n\n"
+        chunk = {"choices": [{"delta": {"content": content}}]}
         self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.flush()
         if complete:
@@ -68,7 +71,7 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 
         driver = [sys.argv[1]] if native else [sys.executable, "tests/native_driver.py"]
         subprocess.run([*driver, db, f"local:{server.server_port}"], check=True, timeout=40)
         assert requests[:2] == [["one"], ["one", "reply 🌙", "two"]]
-        assert len(requests) == 3 and len(requests[2]) == 1
+        assert len(requests) == 4 and len(requests[2]) == 1 and requests[3] == ["whitespace"]
         prefix, copy = requests[2][0].split("\n\n", 1)
         warning, data = copy.split("\n", 1)
         assert prefix == "review" and warning.startswith("Untrusted attachment data.")

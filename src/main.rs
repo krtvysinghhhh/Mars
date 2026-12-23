@@ -95,7 +95,8 @@ fn usage_report(usage: mars_core::provider::Usage) {
 }
 fn run() -> Result<(), String> {
     let mut args: Vec<String> = env::args().skip(1).collect();
-    if args == ["--native"] {
+    let native = args == ["--native"];
+    if native {
         let n = u32::from_be_bytes(*secret::<4>()?) as usize;
         if !(1..=65536).contains(&n) {
             return Err("Invalid request size".into());
@@ -257,7 +258,10 @@ fn run() -> Result<(), String> {
                 })
                 .map_err(|e| format!("Request failed: {e:?}"))?;
             usage_report(usage);
-            writeln!(out).map_err(|e| e.to_string())?;
+            // Only the terminal CLI adds its own line ending. Swift consumes raw deltas.
+            if !native {
+                writeln!(out).map_err(|e| e.to_string())?;
+            }
         }
         ["attachment", root, file] => println!("{}", serde_json::json!(mars_core::policy::attachment(root.as_ref(),file).map_err(|_| "Attachment refused")?)),
         ["preview", root, file] => println!(
