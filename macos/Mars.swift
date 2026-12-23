@@ -253,6 +253,8 @@ final class Runner: ObservableObject {
             defer { timeout.cancel() }
             let data = await Task.detached(priority: .userInitiated) { [self] in
                 var data = Data()
+                var shown = ""
+                var decoded = 0
                 var last = Date.distantPast
                 // Read chunks off the UI thread. Await each refresh to bound queued work.
                 let limit = args.first == "db" ? 6 * 1048576 + 1024 : 1048576 + 1
@@ -265,9 +267,19 @@ final class Runner: ObservableObject {
                         break
                     }
                     data.append(chunk)
-                    if !discovering && !selecting && op != "attachment" && Date().timeIntervalSince(last) > 0.08 {
-                        let snapshot = String(decoding: data, as: UTF8.self)
-                        await MainActor.run { self.output = snapshot }
+                    if !discovering && !selecting && op != "attachment" && Date().timeIntervalSince(last) > 0.12 {
+                        // Decode only newly arrived bytes. Hold back a trailing UTF-8
+                        // scalar split across pipe chunks; the final value assigned
+                        // after the loop is decoded from the complete buffer.
+                        var end = data.count
+                        while end > decoded,
+                              String(bytes: Array(data[decoded..<end]), encoding: .utf8) == nil { end -= 1 }
+                        if end > decoded, let text = String(bytes: Array(data[decoded..<end]), encoding: .utf8) {
+                            shown += text
+                            decoded = end
+                            let snapshot = shown
+                            await MainActor.run { self.output = snapshot }
+                        }
                         last = Date()
                     }
                 }
@@ -331,9 +343,25 @@ struct Workspace: View {
     @State private var provider = "local"
     @State private var model = ""
     @State private var key = ""
-    @State private var section = "Chat"
-    @State private var project = "personal"
-    @State private var session = "first"
+    @SceneStorage("mars.section") private var section = "Chat"
+    @SceneStorage("mars.project") private var project = "personal"
+    @SceneStorage("mars.session") private var session = "first"
+    @State private var columnVisibility = NavigationSplitColumnVisibility.all
+    @State private var showInspector = false
+    @State private var showPalette = false
+    @State private var searchTerm = ""
+    @FocusState private var searchFocused: Bool
+    struct SectionItem { let name: String; let symbol: String }
+    let sections = [
+        SectionItem(name: "Chat", symbol: "bubble.left.and.bubble.right"),
+        SectionItem(name: "Local", symbol: "externaldrive.badge.icloud"),
+        SectionItem(name: "Memory", symbol: "brain"),
+        SectionItem(name: "Research", symbol: "magnifyingglass"),
+        SectionItem(name: "Tasks", symbol: "checkmark.square"),
+        SectionItem(name: "Code", symbol: "chevron.left.forwardslash.chevron.right"),
+        SectionItem(name: "Downloads", symbol: "arrow.down.circle"),
+        SectionItem(name: "Settings", symbol: "gearshape"),
+    ]
     @State private var input = ""
     @State private var field = ""
     @State private var digest = ""
@@ -368,44 +396,13 @@ struct Workspace: View {
             .filter(Self.validVault).sorted()
     }
     var body: some View {
-        VStack(alignment: .leading) {
-            Group {
-                Picker("Workspace", selection: $section) {
-                    ForEach(["Chat","Local","Memory","Research","Tasks","Code","Downloads","Settings"], id: \.self) { Text($0) }
-                }.pickerStyle(.segmented)
-                HStack { TextField("Project", text: $project); TextField("Session", text: $session) }
-                if section == "Chat" || section == "Settings" {
-                    HStack {
-                        Picker("Provider", selection: $provider) {
-                            ForEach(local + remote, id: \.self) { Text($0) }
-                        }.onChange(of: provider) { _ in key = ""; network = false; model = ""; runner.models = [] }
-                        TextField("Model ID", text: $model)
-                        modelControls
-                    }
-                }
-                if section == "Settings" {
-                    vaultControls
-                    if remote.contains(provider) {
-                        SecureField("API key", text: $key)
-                        HStack {
-                            Button("Save in Keychain") { save(key) }.disabled(key.isEmpty)
-                            Button("Remove key") { save("") }
-                        }
-                    }
-                } else {
-                    controls
-                }
-            }.disabled(runner.active)
-            HStack {
-                if runner.active { ProgressView().controlSize(.small); Button("Stop") { runner.stop() }.keyboardShortcut(.cancelAction) }
-                if !runner.usage.isEmpty {
-                    Text(runner.usage).font(.caption).foregroundColor(.secondary)
-                }
-                Spacer()
-            }
-            ScrollView { Text(runner.output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                .frame(maxWidth: .infinity, minHeight: 140, maxHeight: .infinity)
-        }.padding().frame(minWidth: 720, minHeight: 500)
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            sidebar
+        } detail: {
+            detail
+        }
+        .frame(minWidth: 720, minHeight: 500)
+        .sheet(isPresented: $showPalette) { palette }
         .onChange(of: section) { _ in input = ""; field = ""; key = ""; network = false; runner.output = "" }
         .onChange(of: [provider, model, project, session, section]) { _ in
             runner.clearAttachment()
@@ -425,6 +422,154 @@ struct Workspace: View {
             input = ""
         }
         .onDisappear { runner.stop() }
+    }
+    var sidebar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { newSession() } label: {
+                Label("New conversation", systemImage: "square.and.pencil")
+            }
+            .accessibilityLabel("New conversation")
+            TextField("Search conversations", text: $searchTerm)
+                .focused($searchFocused)
+                .accessibilityLabel("Search conversations in the current project")
+                .onSubmit { runSearch() }
+            List {
+                ForEach(sections, id: \.name) { item in
+                    Button { section = item.name } label: {
+                        Label(item.name, systemImage: item.symbol)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .background(section == item.name ? Color(nsColor: .selectedContentBackgroundColor) : Color.clear)
+                    .accessibilityLabel(item.name)
+                }
+            }
+            .listStyle(.sidebar)
+            VStack(alignment: .leading, spacing: 4) {
+                TextField("Project", text: $project).accessibilityLabel("Project")
+                TextField("Session", text: $session).accessibilityLabel("Session")
+            }
+            Spacer()
+        }
+        .padding(10)
+        .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 320)
+    }
+    var detail: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading) {
+                shortcutButtons
+                Group {
+                    if section == "Chat" || section == "Settings" {
+                        HStack {
+                            Picker("Provider", selection: $provider) {
+                                ForEach(local + remote, id: \.self) { Text($0) }
+                            }.onChange(of: provider) { _ in key = ""; network = false; model = ""; runner.models = [] }
+                            TextField("Model ID", text: $model)
+                            modelControls
+                        }
+                    }
+                    if section == "Settings" {
+                        vaultControls
+                        if remote.contains(provider) {
+                            SecureField("API key", text: $key)
+                            HStack {
+                                Button("Save in Keychain") { save(key) }.disabled(key.isEmpty)
+                                Button("Remove key") { save("") }
+                            }
+                        }
+                    } else {
+                        controls
+                    }
+                }.disabled(runner.active)
+                HStack {
+                    if runner.active { ProgressView().controlSize(.small); Button("Stop") { runner.stop() }.keyboardShortcut(.cancelAction) }
+                    if !runner.usage.isEmpty {
+                        Text(runner.usage).font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button(showInspector ? "Hide inspector" : "Inspector") { showInspector.toggle() }
+                        .accessibilityLabel(showInspector ? "Hide inspector" : "Show inspector")
+                }
+                ScrollView { Text(runner.output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    .frame(maxWidth: .infinity, minHeight: 140, maxHeight: .infinity)
+            }.padding()
+            if showInspector {
+                Divider()
+                inspector
+                    .frame(width: 260)
+            }
+        }
+    }
+    var inspector: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Inspector").font(.headline)
+            LabeledContent("Provider", value: provider)
+            LabeledContent("Model", value: model.isEmpty ? "Not set" : model)
+            LabeledContent("Section", value: section)
+            LabeledContent("Project", value: project)
+            LabeledContent("Session", value: session)
+            LabeledContent("Activity", value: runner.active ? "Working" : "Idle")
+            if !runner.usage.isEmpty {
+                Text(runner.usage).font(.caption).foregroundColor(.secondary)
+            }
+            Text(runner.attachment == nil ? "No attachment staged." : "Attachment staged — review before sending.")
+                .font(.caption).foregroundColor(.secondary)
+            Spacer()
+        }
+        .padding(12)
+        .accessibilityLabel("Inspector")
+    }
+    var palette: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Go to").font(.headline)
+            ForEach(sections, id: \.name) { item in
+                Button { section = item.name; showPalette = false } label: {
+                    Label(item.name, systemImage: item.symbol)
+                }
+            }
+            Divider()
+            Button("New conversation") { newSession(); showPalette = false }
+            Button("List models") {
+                showPalette = false
+                runner.run(["models", provider], cloud: remote.contains(provider) ? provider : nil)
+            }
+            Button("Toggle sidebar") { toggleSidebar(); showPalette = false }
+            Button("Toggle inspector") { showInspector.toggle(); showPalette = false }
+        }
+        .padding(16)
+        .frame(width: 320)
+    }
+    var shortcutButtons: some View {
+        Group {
+            Button("") { newSession() }.keyboardShortcut("n", modifiers: .command)
+            Button("") { showPalette = true }.keyboardShortcut("k", modifiers: .command)
+            Button("") { section = "Settings" }.keyboardShortcut(",", modifiers: .command)
+            Button("") { section = "Chat" }.keyboardShortcut("1", modifiers: .command)
+            Button("") { section = "Code" }.keyboardShortcut("2", modifiers: .command)
+            Button("") { section = "Research" }.keyboardShortcut("3", modifiers: .command)
+            Button("") { section = "Tasks" }.keyboardShortcut("4", modifiers: .command)
+            Button("") { toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .option])
+            Button("") { showInspector.toggle() }.keyboardShortcut("i", modifiers: [.command, .option])
+            Button("") { section = "Chat"; searchFocused = true }.keyboardShortcut("f", modifiers: .command)
+            Button("") { section = "Chat"; searchFocused = true }.keyboardShortcut("f", modifiers: [.command, .shift])
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+    func newSession() {
+        session = "chat-" + String(UUID().uuidString.prefix(8)).lowercased()
+        input = ""
+        runner.output = ""
+        section = "Chat"
+    }
+    func runSearch() {
+        let term = searchTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return }
+        runner.run(db + ["find", term])
+    }
+    func toggleSidebar() {
+        columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
     }
     @ViewBuilder var modelControls: some View {
         Button("List models") {

@@ -15,4 +15,6 @@ The default CLI is a plaintext compatibility path for synthetic data. Native fra
 
 For Mac validation test local-only mode with outbound connections blocked, cancel a stalled stream, restart after a partial output, confirm project separation and check Keychain creation and removal. Measure the release app and all descendants including temporary CLI helpers. Keep these results separate from hosted CI.
 
+Native app engineering: [architecture](NATIVE_APP_ARCHITECTURE.md) · [design system](DESIGN_SYSTEM.md) · [UI/UX audit](UI_UX_AUDIT.md) · [memory audit](MEMORY_AUDIT.md) · [macOS validation](MACOS_VALIDATION_REPORT.md) · [accessibility](ACCESSIBILITY_REPORT.md). Physical-Mac profiling: `sh scripts/profile_macos.sh` (requires Xcode; reports blocked tools explicitly).
+
 Historical development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
