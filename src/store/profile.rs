@@ -54,11 +54,10 @@ fn encrypted_search_profile() {
     }
     let cli = std::env::current_exe()
         .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("mars-core");
+        .ancestors()
+        .map(|dir| dir.join("mars-core"))
+        .find(|path| path.is_file())
+        .expect("release CLI must be available beside the profile test target");
     let mut timings = vec![];
     for i in 0..30 {
         let term = format!("group{i}");

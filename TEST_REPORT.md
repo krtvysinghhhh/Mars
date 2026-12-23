@@ -82,3 +82,7 @@ Additional Linux probes passed 10 native and 10 terminal streams with fragmented
 ## Variant and worker checks
 
 After Clippy identified a redundant unit expression, the corrected Linux suite passed 65 tests and 26 release repeats plus the protocol check. The selector tests exercise context and memory limits, shape mismatch, unknown formats, candidate count and preference order. The protocol fixture checks that the selected index and quantization match. Swift checks also exercise clearing a failed selection and refusing a second direct worker until the first exits. Refer to the commit-specific Mac job before crediting those Swift checks. Five Linux CPU generation runs completed on the tiny fixture.
+
+## Encrypted search profile path and M2 evidence
+
+The opt-in 100,000-row SQLCipher profile initially failed on this macOS host because it assumed the test executable lived exactly two directories below the release directory. Cargo placed this package's test executable under `target/release/build/.../out`, so the computed helper path did not exist. The profile now searches its executable's ancestors for the built `mars-core` binary. After the change, the release profile passed on Apple M2/macOS 27.2.1 with 30 queries and an end-to-end helper check for every query. Raw measurements are in `reports/encrypted-search-macos.json`; detailed limits are in `PERFORMANCE_REPORT.md`. This opt-in test is not included in the headless suite count above.

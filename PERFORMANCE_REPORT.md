@@ -89,3 +89,17 @@ The first query has a fresh SQLite page cache. The OS cache can already be warm.
 Both plans use the FTS5 MATCH index, integer message key and session primary key. A temporary B-tree preserves relevance and descending ID order. No missing lookup index was observed. Reuse warrants testing for interactive searches, subject to vault-lock and memory limits. The measurements do not justify reducing SQLCipher settings or changing ordering. No production speedup claimed.
 
 The [post-selection repeat](reports/direct-linux-repeat.json) ran five launches on the same small CPU fixture. Median launch to visible output was 79.649 ms, decode was 2467.63 tokens/s and total wall time was 204.402 ms. These timings were slower than the first run. Single-model execution does not invoke the variant picker. Host conditions were uncontrolled. These figures cannot predict interactive M2 or chat-model performance.
+
+## Encrypted search on Apple M2
+
+At `5f6af94`, the opt-in profile ran on macOS 27.2.1 and an Apple M2 with 8 GB unified memory using Rust 1.100.1. It created a fresh encrypted fixture containing 100,000 synthetic messages, rebuilt FTS once, and ran 30 distinct terms. The release CLI was launched separately for every end-to-end sample. [Raw samples and query plans](reports/encrypted-search-macos.json) are in microseconds.
+
+| Median / nearest-rank p95 | Time |
+|---|---:|
+| Vault unlock | 0.503 / 0.838 ms |
+| First search on a new connection | 3.138 / 4.143 ms |
+| Repeat search on that connection | 1.679 / 2.131 ms |
+| Connection close | 2.931 / 3.459 ms |
+| Fresh helper end to end | 11.401 / 17.696 ms |
+
+One initial helper sample was 302.036 ms during cold startup; the maximum is retained in the raw data and is not treated as representative. This synthetic search profile measures neither UI latency nor aggregate app memory, inference, GPU use, energy, thermal behavior, or the hard client-memory ceiling. It does not establish a production speedup against Linux.
