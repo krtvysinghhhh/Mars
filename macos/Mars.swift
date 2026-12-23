@@ -35,6 +35,7 @@ enum Credentials {
 @MainActor
 final class Runner: ObservableObject {
     @Published var output = ""
+    @Published var models: [String] = []
     @Published var active = false
     private var worker: Process?
 
@@ -44,6 +45,8 @@ final class Runner: ObservableObject {
 
     func run(_ args: [String], input: String = "", cloud: String? = nil) {
         guard !active, input.utf8.count <= 262144 else { return }
+        let discovering = args.first == "models"
+        if discovering { models = [] }
         guard let executable = Bundle.main.executableURL?.deletingLastPathComponent()
             .appendingPathComponent("mars-core") else { output = "Core unavailable"; return }
         let process = Process()
@@ -80,7 +83,7 @@ final class Runner: ObservableObject {
                         data.append(Data("\nOutput limit reached.".utf8))
                         break
                     }
-                    if Date().timeIntervalSince(last) > 0.08 {
+                    if !discovering && Date().timeIntervalSince(last) > 0.08 {
                         output = String(decoding: data, as: UTF8.self)
                         last = Date()
                     }
@@ -89,7 +92,15 @@ final class Runner: ObservableObject {
             try? reader.close()
             await Task.detached { process.waitUntilExit() }.value
             output = String(decoding: data, as: UTF8.self)
-            if process.terminationStatus != 0 { output += "\nStopped or failed." }
+            if process.terminationStatus != 0 {
+                output += "\nStopped or failed."
+            } else if discovering {
+                if let names = try? JSONDecoder().decode([String].self, from: data) {
+                    models = names
+                    output = names.isEmpty ? "No usable model IDs returned. Enter an ID manually." :
+                        "Found \(names.count) IDs on the first page. Type part of an ID to filter. Chat support varies."
+                } else { output = "Unable to read the model list." }
+            }
             worker = nil
             active = false
         }
@@ -128,8 +139,9 @@ struct Workspace: View {
                     HStack {
                         Picker("Provider", selection: $provider) {
                             ForEach(local + remote, id: \.self) { Text($0) }
-                        }.onChange(of: provider) { _ in key = ""; network = false; model = "" }
+                        }.onChange(of: provider) { _ in key = ""; network = false; model = ""; runner.models = [] }
                         TextField("Model ID", text: $model)
+                        modelControls
                     }
                 }
                 if section == "Settings" {
@@ -161,7 +173,26 @@ struct Workspace: View {
         .onChange(of: mode) { _ in network = false }
         .onDisappear { runner.stop() }
     }
+    @ViewBuilder var modelControls: some View {
+        Button("List models") {
+            network = false
+            runner.run(["models", provider], cloud: remote.contains(provider) ? provider : nil)
+        }.help("Contact \(provider) for model IDs. No prompt or conversation is sent.")
+        if !runner.models.isEmpty {
+            Menu("Choose") {
+                let matches = runner.models.filter { model.isEmpty || $0.localizedCaseInsensitiveContains(model) }
+                Button("Clear filter") { model = "" }
+                Divider()
+                ForEach(matches.prefix(30), id: \.self) { id in
+                    Button(id) { model = id }
+                }
+                if matches.count > 30 { Text("Type to narrow the list") }
+                if matches.isEmpty { Text("No matches") }
+            }.fixedSize()
+        }
+    }
     func save(_ value: String) {
+        runner.models = []
         let status = Credentials.put(provider, value)
         runner.output = status == errSecSuccess ? "Keychain updated." : "Keychain error \(status)"
         key = ""

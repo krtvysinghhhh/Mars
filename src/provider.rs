@@ -29,7 +29,43 @@ pub struct Endpoint {
     url: String,
     format: Format,
 }
+static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+mod catalog;
+
 impl Endpoint {
+    fn runtime() -> Result<&'static tokio::runtime::Runtime, Error> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(Error::Invalid);
+        }
+        static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+        let rt = RUNTIME.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("runtime")
+        });
+        Ok(rt)
+    }
+
+    fn authenticate(
+        &self,
+        req: reqwest::RequestBuilder,
+        key: &str,
+    ) -> Result<reqwest::RequestBuilder, Error> {
+        if self.is_local() != key.is_empty() {
+            return Err(Error::Invalid);
+        }
+        Ok(match self.format {
+            Format::Claude => req
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01"),
+            Format::Gemini => req.header("x-goog-api-key", key),
+            Format::Chat if !self.is_local() => req.bearer_auth(key),
+            _ => req,
+        })
+    }
+
     pub fn named(name: &str, model: &str) -> Result<Self, Error> {
         if model.is_empty()
             || model.len() > 256
@@ -110,18 +146,7 @@ impl Endpoint {
         cancel: &AtomicBool,
         emit: impl FnMut(&str),
     ) -> Result<(), Error> {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            return Err(Error::Invalid);
-        }
-        static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-        let rt = RUNTIME.get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("runtime")
-        });
-        rt.block_on(self.send(model, key, prompt, history, cancel, emit))
+        Self::runtime()?.block_on(self.send(model, key, prompt, history, cancel, emit))
     }
     pub async fn stream_async(
         &self,
@@ -148,26 +173,9 @@ impl Endpoint {
         if prompt.len() > 262144 {
             return Err(Error::Oversize);
         }
-        let local = self.url.starts_with("http://127.0.0.1:");
-        if local != key.is_empty() {
-            return Err(Error::Invalid);
-        }
-        static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
-        let mut req = client()?.post(&self.url);
+        let req = self.authenticate(client()?.post(&self.url), key)?;
         let body = payload(self.format, model, prompt, history)?;
-        match self.format {
-            Format::Claude => {
-                req = req
-                    .header("x-api-key", key)
-                    .header("anthropic-version", "2023-06-01");
-            }
-            Format::Gemini => {
-                req = req.header("x-goog-api-key", key);
-            }
-            Format::Chat if !local => req = req.header("Authorization", format!("Bearer {key}")),
-            _ => (),
-        }
         let transfer = async {
             let mut res = req.json(&body).send().await.map_err(network)?;
             if !res.status().is_success() {

@@ -112,6 +112,12 @@ fn run() -> Result<(), String> {
             mars_core::local::complete(binary.as_ref(), model.as_ref(), prompt.as_ref())
                 .map_err(|e| e.to_string())?
         }
+        ["models",provider]=>{
+            let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
+            let key=credential(provider,&endpoint)?;
+            let ids=endpoint.models(&key).map_err(|e|format!("Model discovery failed: {e:?}"))?;
+            println!("{}",json!(ids));
+        }
         ["ask", provider, model] => {
             let endpoint =
                 Endpoint::named(provider, model).map_err(|_| "Invalid provider or model")?;
@@ -202,7 +208,7 @@ fn run() -> Result<(), String> {
         }
         _ => {
             return Err(
-                "Usage: mars-core ask PROVIDER MODEL | preview ROOT FILE | db PATH PROJECT OP ARGS"
+                "Usage: mars-core models PROVIDER | chat PATH PROJECT SESSION PROVIDER MODEL [--history] | ask PROVIDER MODEL | preview ROOT FILE | db PATH PROJECT OP ARGS"
                     .into(),
             )
         }

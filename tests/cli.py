@@ -104,6 +104,49 @@ class CLI(unittest.TestCase):
                 server.shutdown()
                 thread.join()
 
+    def test_model_discovery_is_bounded_and_keyless_on_loopback(self):
+        from http.server import HTTPServer, BaseHTTPRequestHandler
+        from threading import Thread
+
+        requests = []
+        responses = [(200, b'{"data":[{"id":"z"},{"id":"a/b"},{"id":"z"},{"id":"../bad"}]}'),
+                     (401, b'private server text'), (200, b'{}'), (200, b' ' * 2097153)]
+
+        class Catalog(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                requests.append((self.path, self.headers.get("Authorization")))
+                status, data = responses.pop(0)
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                try:
+                    self.wfile.write(data)
+                except (ConnectionResetError, BrokenPipeError):
+                    pass
+
+        with HTTPServer(("127.0.0.1", 0), Catalog) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            provider = f"local:{server.server_port}"
+            try:
+                for error in [None, "401", "Protocol", "Oversize"]:
+                    r = subprocess.run([BIN, "models", provider], text=True, capture_output=True,
+                                       env={**os.environ, f"MARS_{provider.upper()}_KEY": "secret"}, timeout=8)
+                    if error:
+                        self.assertNotEqual(r.returncode, 0)
+                        self.assertIn(error, r.stderr)
+                        self.assertNotIn("private server text", r.stderr)
+                    else:
+                        self.assertEqual(r.returncode, 0, r.stderr)
+                        self.assertEqual(json.loads(r.stdout), ["a/b", "z"])
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(requests, [("/v1/models", None)] * 4)
+
     def test_history_opt_in_and_temporary_prompt(self):
         from http.server import HTTPServer, BaseHTTPRequestHandler
         from threading import Thread
