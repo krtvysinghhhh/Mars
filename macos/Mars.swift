@@ -32,8 +32,45 @@ enum Credentials {
     }
 }
 
+enum VaultKey {
+    static func read(create: Bool) -> Data? {
+        #if MARS_RUNNER_TEST
+        return Data(repeating: 35, count: 32)
+        #else
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "dev.mars.private-storage",
+            kSecAttrAccount as String: "development-v1",
+            kSecAttrSynchronizable as String: false
+        ]
+        var query = item
+        query[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &value)
+        if status == errSecSuccess {
+            guard let bytes = value as? Data, bytes.count == 32 else { return nil }
+            return bytes
+        }
+        guard create && status == errSecItemNotFound else { return nil }
+        var bytes = Data(count: 32)
+        let generated = bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+            SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!)
+        }
+        guard generated == errSecSuccess else { return nil }
+        var record = item
+        record[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        record[kSecValueData as String] = bytes
+        let added = SecItemAdd(record as CFDictionary, nil)
+        guard added == errSecSuccess || added == errSecDuplicateItem else { return nil }
+        // Verify retrieval before using the key. Never replace an existing key.
+        return read(create: false)
+        #endif
+    }
+}
+
 @MainActor
 final class Runner: ObservableObject {
+    @Published var vaultRevision = 0
     @Published var output = ""
     @Published var models: [String] = []
     @Published var active = false
@@ -54,11 +91,45 @@ final class Runner: ObservableObject {
         let receive = Pipe()
         process.executableURL = executable
         process.environment = [:]
-        if let provider = cloud {
-            guard let token = Credentials.get(provider) else { output = "Save a provider key first."; return }
-            process.environment = ["MARS_" + provider.uppercased() + "_KEY": token]
+        let op = args.first ?? ""
+        let stored = ["db", "chat", "init", "migrate", "backup", "verify", "restore"].contains(op)
+        var flags = [String]()
+        var secrets = Data()
+        defer { secrets.resetBytes(in: 0..<secrets.count) }
+        if stored {
+            let creating = op == "init" || op == "migrate"
+            if creating && FileManager.default.fileExists(atPath: args.last ?? "") {
+                output = "A vault already exists. Verify it in Settings."
+                return
+            }
+            guard var bytes = VaultKey.read(create: creating) else {
+                output = "Private key unavailable. Unlock Keychain or set up storage in Settings."
+                return
+            }
+            flags.append("--vault")
+            secrets.append(bytes)
+            bytes.resetBytes(in: 0..<bytes.count)
         }
-        process.arguments = args
+        if let provider = cloud {
+            guard let token = Credentials.get(provider), (1...8192).contains(token.utf8.count) else {
+                output = "Save a valid provider key first."
+                return
+            }
+            flags.append("--token")
+            var length = UInt16(token.utf8.count).bigEndian
+            withUnsafeBytes(of: &length) { secrets.append(contentsOf: $0) }
+            secrets.append(contentsOf: token.utf8)
+        }
+        guard let header = try? JSONEncoder().encode(flags + args), header.count <= 65536 else {
+            output = "Request metadata too large."
+            return
+        }
+        var length = UInt32(header.count).bigEndian
+        var packet = withUnsafeBytes(of: &length) { Data($0) }
+        packet.append(header)
+        packet.append(secrets)
+        packet.append(contentsOf: input.utf8)
+        process.arguments = ["--native"]
         process.standardInput = send
         process.standardOutput = receive
         process.standardError = receive
@@ -68,8 +139,10 @@ final class Runner: ObservableObject {
         active = true
         let writer = send.fileHandleForWriting
         let reader = receive.fileHandleForReading
-        DispatchQueue.global().async {
-            try? writer.write(contentsOf: Data(input.utf8))
+        DispatchQueue.global().async { [packet] in
+            var buffer = packet
+            defer { buffer.resetBytes(in: 0..<buffer.count) }
+            try? writer.write(contentsOf: buffer)
             try? writer.close()
         }
         Task {
@@ -102,6 +175,15 @@ final class Runner: ObservableObject {
                 output += "\nStopped or failed."
             } else if args.first == "db", args.dropFirst(3).first == "export" {
                 output = "Exported " + output.trimmingCharacters(in: .whitespacesAndNewlines) + " messages."
+            } else if ["init", "migrate", "backup", "restore", "verify"].contains(op) {
+                switch op {
+                case "init": output = "Encrypted storage created."
+                case "verify": output = "Vault checks passed."
+                case "migrate": output = "Encrypted copy verified. The original plaintext database remains on disk."
+                case "backup": output = "Encrypted backup verified. Keep this Mac’s Keychain entry."
+                default: output = "Restored to a separate encrypted vault. Select it in Settings."
+                }
+                vaultRevision += 1
             } else if discovering {
                 if let names = try? JSONDecoder().decode([String].self, from: data) {
                     models = names
@@ -135,7 +217,22 @@ struct Workspace: View {
     let local = ["local", "ollama", "lmstudio"]
     let remote = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface"]
     let home: URL
-    var db: [String] { ["db", home.appendingPathComponent("history.sqlite").path, project] }
+    @AppStorage("activeVault") private var activeVault = "history.mars"
+    @State private var vaults = [String]()
+    var legacy: String { home.appendingPathComponent("history.sqlite").path }
+    var vault: String {
+        home.appendingPathComponent(Self.validVault(activeVault) ? activeVault : "history.mars").path
+    }
+    var db: [String] { ["db", vault, project] }
+    static func validVault(_ name: String) -> Bool {
+        if name == "history.mars" { return true }
+        guard name.hasPrefix("restored-"), name.hasSuffix(".mars") else { return false }
+        return UUID(uuidString: String(name.dropFirst(9).dropLast(5))) != nil
+    }
+    func refreshVaults() {
+        vaults = ((try? FileManager.default.contentsOfDirectory(atPath: home.path)) ?? [])
+            .filter(Self.validVault).sorted()
+    }
     var body: some View {
         VStack(alignment: .leading) {
             Group {
@@ -153,7 +250,7 @@ struct Workspace: View {
                     }
                 }
                 if section == "Settings" {
-                    Text("History is stored locally in plaintext. Use test data only.")
+                    vaultControls
                     if remote.contains(provider) {
                         SecureField("API key", text: $key)
                         HStack {
@@ -179,6 +276,14 @@ struct Workspace: View {
         }
         .onChange(of: input) { _ in network = false }
         .onChange(of: mode) { _ in network = false }
+        .onAppear { refreshVaults() }
+        .onChange(of: runner.vaultRevision) { _ in refreshVaults() }
+        .onChange(of: activeVault) { _ in
+            runner.output = ""
+            mode = .prompt
+            network = false
+            input = ""
+        }
         .onDisappear { runner.stop() }
     }
     @ViewBuilder var modelControls: some View {
@@ -199,10 +304,52 @@ struct Workspace: View {
             }.fixedSize()
         }
     }
+    @ViewBuilder var vaultControls: some View {
+        let old = FileManager.default.fileExists(atPath: legacy)
+        Text("Private storage").font(.headline)
+        Text("Vaults and exports require this Mac’s Keychain entry. Losing it prevents recovery.")
+            .font(.callout)
+        if old {
+            Text("Legacy history is plaintext. Close older Mars windows before migration. The original stays on disk.")
+                .foregroundColor(.orange)
+        }
+        if !vaults.isEmpty {
+            Picker("Active vault", selection: $activeVault) {
+                ForEach(vaults, id: \.self) { name in Text(name).tag(name) }
+            }
+        }
+        HStack {
+            if !vaults.contains("history.mars") {
+                Button(old ? "Migrate a copy" : "Create encrypted vault") {
+                    let path = home.appendingPathComponent("history.mars").path
+                    runner.run(old ? ["migrate", legacy, path] : ["init", path])
+                }
+            }
+            if vaults.contains(activeVault) {
+                Button("Verify") { runner.run(["verify", vault]) }
+                Button("Back up…") {
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = "Mars-backup.mars"
+                    panel.message = "Choose a new file. This encrypted backup requires your original Keychain entry."
+                    if panel.runModal() == .OK, let url = panel.url {
+                        runner.run(["backup", vault, url.path])
+                    }
+                }
+            }
+            Button("Restore a copy…") {
+                let panel = NSOpenPanel()
+                panel.message = "Restore an encrypted backup or export into a separate vault."
+                if panel.runModal() == .OK, let url = panel.url {
+                    let name = "restored-" + UUID().uuidString + ".mars"
+                    runner.run(["restore", url.path, home.appendingPathComponent(name).path])
+                }
+            }
+        }
+    }
     func exportChat() {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Mars-chat.jsonl"
-        panel.message = "Save all committed messages as plaintext. Choose a new filename in a private folder."
+        panel.nameFieldStringValue = "Mars-chat.mars"
+        panel.message = "Save committed messages in a new encrypted file. Your original Keychain entry is required to restore."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         runner.run(db + ["export", session, url.path])
     }

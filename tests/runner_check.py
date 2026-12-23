@@ -40,10 +40,17 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 
     thread.start()
     try:
         db = Path(folder) / "temporary.sqlite"
-        subprocess.run([sys.argv[1], db, f"local:{server.server_port}"], check=True, timeout=40)
+        native = sys.argv[1] != "--protocol"
+        driver = [sys.argv[1]] if native else [sys.executable, "tests/native_driver.py"]
+        subprocess.run([*driver, db, f"local:{server.server_port}"], check=True, timeout=40)
         assert requests == [["one"], ["one", "reply 🌙", "two"]]
-        rows = [json.loads(line) for line in Path(str(db) + ".jsonl").read_text().splitlines()]
-        assert [row["body"] for row in rows[1:-1]] == ["one", "reply 🌙", "two"]
+        export = Path(str(db) + ".mars")
+        assert b"partial" not in db.read_bytes()
+        assert b"reply" not in export.read_bytes()
+        cli = Path(sys.argv[1]).parent / "mars-core" if native else Path("target/release/mars-core")
+        result = subprocess.check_output([cli, "--vault", "db", export, "demo", "history", "session"],
+                                         input=bytes([35]) * 32, timeout=10)
+        assert [row[2] for row in json.loads(result)] == ["two", "reply 🌙", "one"]
     finally:
         stop.set()
         server.shutdown()

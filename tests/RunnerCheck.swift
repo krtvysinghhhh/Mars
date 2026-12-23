@@ -12,6 +12,9 @@ struct RunnerCheck {
         let db = ["db", file, "demo"]
         let provider = CommandLine.arguments[2]
         let chat = ["chat", file, "demo", "session", provider, "fixture"]
+        runner.run(["init", file])
+        try await finish(runner)
+        precondition(runner.output == "Encrypted storage created.")
         runner.run(db + ["create", "session"])
         try await finish(runner)
         precondition(runner.output.trimmingCharacters(in: .whitespacesAndNewlines) == "true")
@@ -34,7 +37,7 @@ struct RunnerCheck {
         precondition(runner.output.trimmingCharacters(in: .whitespacesAndNewlines) == "\"partial\"")
         runner.run(db + ["discard", "session"])
         try await finish(runner)
-        runner.run(db + ["export", "session", file + ".jsonl"])
+        runner.run(db + ["export", "session", file + ".mars"])
         try await finish(runner)
         precondition(runner.output == "Exported 3 messages.")
         print("Swift runner integration passed")
