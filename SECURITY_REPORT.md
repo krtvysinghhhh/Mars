@@ -28,3 +28,9 @@ Linux tests passed for SQLCipher vaults, encrypted backup and restore, no-overwr
 Keychain creation and recovery, OS crash logs, extended cache review, app sandboxing, symlink race resistance in hostile parent directories, malicious documents, outbound routing and unrestricted execution remain unverified or unsupported. Tool execution and automatic provider failover remain disabled. The Mac runner fixture substitutes a disposable key. It cannot verify Keychain. See [private storage and recovery](PRIVATE_STORAGE.md) for backup limitations and legacy plaintext.
 
 Creation and verification now both reject aliased parent paths in the vault API. This prevents the tested inconsistent alias behavior. It is a path check and cannot ensure race-free operations against an attacker concurrently modifying parent directories. Use trusted private directories.
+
+## Outbound address controls
+
+Remote provider streams, model discovery and downloads use a shared DNS policy. Mixed private and public answers, empty answers, excessive answer counts, local names, loopback, link-local and selected reserved ranges fail closed. The HTTP connector consumes the validated addresses directly. Literal IPs in custom and download URLs are checked after URL normalization. Proxy discovery and redirects remain disabled. The explicit local provider path accepts credential-free numeric IPv4 loopback. Private LAN HTTPS endpoints require a separate permission design and are currently rejected.
+
+Linux fixtures cover nonstandard IPv4 literals, IPv4-mapped IPv6, local names, test ranges and mixed DNS results. No live private services were contacted. This is application-level filtering. Network-level routing, custom NAT and OS controls still need independent review.

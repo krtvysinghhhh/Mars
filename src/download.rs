@@ -9,12 +9,7 @@ use std::{
 };
 pub fn download(url: &str, root: &Path, digest: &str, size: u64) -> Result<PathBuf, Error> {
     let uri = url.parse::<reqwest::Url>().map_err(|_| Error::Invalid)?;
-    if uri.scheme() != "https"
-        || uri.host().is_none()
-        || uri.password().is_some()
-        || !uri.username().is_empty()
-        || uri.fragment().is_some()
-    {
+    if !crate::routing::public_url(&uri) {
         return Err(Error::Invalid);
     }
     if tokio::runtime::Handle::try_current().is_ok() {
@@ -74,6 +69,7 @@ async fn transfer(
     if pos < size {
         let client = reqwest::Client::builder()
             .no_proxy()
+            .dns_resolver(std::sync::Arc::new(crate::routing::PublicDns))
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
             .redirect(reqwest::redirect::Policy::none())

@@ -116,11 +116,11 @@ impl Endpoint {
     }
     pub fn custom(url: &str) -> Result<Self, Error> {
         let uri = url.parse::<reqwest::Url>().map_err(|_| Error::Invalid)?;
-        if uri.scheme() != "https" || uri.host().is_none() || url.contains(['@', '#', '?']) {
+        if !crate::routing::public_url(&uri) || url.contains(['@', '#', '?']) {
             return Err(Error::Invalid);
         }
         Ok(Self {
-            url: url.into(),
+            url: uri.to_string(),
             format: Format::Chat,
         })
     }
@@ -233,6 +233,7 @@ pub(crate) fn client() -> Result<&'static reqwest::Client, Error> {
         .get_or_init(|| {
             reqwest::Client::builder()
                 .no_proxy()
+                .dns_resolver(std::sync::Arc::new(crate::routing::PublicDns))
                 .redirect(reqwest::redirect::Policy::none())
                 .pool_max_idle_per_host(2)
                 .pool_idle_timeout(Duration::from_secs(20))

@@ -1,5 +1,6 @@
 pub mod policy;
 pub mod provider;
+mod routing;
 pub mod store;
 
 #[no_mangle]
