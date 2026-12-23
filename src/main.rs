@@ -222,6 +222,17 @@ fn run() -> Result<(), String> {
             usage_report(usage);
         }
 
+        #[cfg(unix)]
+        ["gguf-plan", model, memory]=>{
+            let p=mars_core::local::configuration(model.as_ref(), memory.parse().map_err(|_|"Invalid memory")?)
+                .map_err(|e|format!("Model planning failed: {:?}",e.kind()))?;
+            println!("{}",json!({"architecture":p.architecture,"context":p.context,"kv_bytes":p.kv_bytes,"estimate":p.estimate,"file_type":p.file_type}));
+        }
+        #[cfg(unix)]
+        ["gguf-stdin",binary,model,memory,backend @ ("cpu"|"metal")]=>{
+            mars_core::local::run_stdin(binary.as_ref(),model.as_ref(),memory.parse().map_err(|_|"Invalid memory")?,*backend=="metal")
+              .map_err(|e|format!("Local inference unavailable: {:?}",e.kind()))?;
+        }
         ["gguf", binary, model, prompt] => {
             mars_core::local::complete(binary.as_ref(), model.as_ref(), prompt.as_ref())
                 .map_err(|e| e.to_string())?
@@ -338,7 +349,12 @@ fn run() -> Result<(), String> {
 fn main() {
     let native = env::args().nth(1).as_deref() == Some("--native");
     #[cfg(unix)]
-    if native || env::args().nth(1).as_deref() == Some("--vault") {
+    if native
+        || matches!(
+            env::args().nth(1).as_deref(),
+            Some("--vault" | "gguf-stdin")
+        )
+    {
         let limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,

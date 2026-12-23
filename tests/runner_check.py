@@ -1,5 +1,6 @@
 """Exercise the Swift Process bridge without using the real application directory."""
 import json
+import struct
 import subprocess
 import sys
 import tempfile
@@ -36,11 +37,32 @@ class Fixture(BaseHTTPRequestHandler):
             stop.wait(20)
 
 
+def local_fixture(root):
+    """Build metadata and a protocol probe only. No inference claims from this fixture."""
+    def string(value):
+        return struct.pack("<Q", len(value)) + value
+    model = bytearray(struct.pack("<4sIQQ", b"GGUF", 3, 1, 5))
+    model += string(b"general.architecture") + struct.pack("<I", 8) + string(b"llama")
+    for key, value in [(b"context_length", 2048), (b"embedding_length", 64),
+                       (b"block_count", 5), (b"attention.head_count", 8)]:
+        model += string(b"llama." + key) + struct.pack("<II", 4, value)
+    (root / "probe.gguf").write_bytes(model + bytes(128))
+    probe = root / "llama-cli"
+    probe.write_text("""#!/bin/sh
+test "$3" = -f && test "$4" = /dev/stdin || exit 1
+test "$(/bin/cat)" = "pipe only" || exit 2
+printf 'worker-ready'
+exec /bin/sleep 30
+""")
+    probe.chmod(0o700)
+
+
 with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         db = Path(folder).resolve() / "temporary.sqlite"
+        local_fixture(db.parent)
         native = sys.argv[1] != "--protocol"
         driver = [sys.argv[1]] if native else [sys.executable, "tests/native_driver.py"]
         subprocess.run([*driver, db, f"local:{server.server_port}"], check=True, timeout=40)

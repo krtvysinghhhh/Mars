@@ -41,6 +41,23 @@ struct RunnerCheck {
         runner.run(db + ["export", "session", file + ".mars"])
         try await finish(runner)
         precondition(runner.output == "Exported 3 messages.")
+        let dir = URL(fileURLWithPath: file).deletingLastPathComponent()
+        let model = dir.appendingPathComponent("probe.gguf").path
+        let executable = dir.appendingPathComponent("llama-cli").path
+        runner.run(["gguf-plan", model, "8589934592"])
+        try await finish(runner)
+        precondition(runner.output.contains("2048 tokens"))
+        runner.run(["gguf-stdin", executable, model, "8589934592", "cpu"], input: "pipe only")
+        for _ in 0..<500 {
+            if runner.output == "worker-ready" || !runner.active { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        precondition(runner.active && runner.output == "worker-ready")
+        runner.stop()
+        try await finish(runner)
+        runner.run(["verify", file])
+        try await finish(runner)
+        precondition(runner.output == "Vault checks passed.")
         print("Swift runner integration passed")
     }
 

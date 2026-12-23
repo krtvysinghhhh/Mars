@@ -12,3 +12,16 @@ For a trusted direct HTTPS URL, pass the URL via stdin and select a private dire
 Repeat with the same checksum to resume. A server ignoring Range restarts the transfer. A redirect fails. Cancellation by terminating the command leaves a partial file. The local header check accepts little-endian GGUF v2/v3. Specific architectures depend on the supplied executable. Model catalog, automatic tuning, MLX, Metal profiling and resident model scheduling are NOT STARTED.
 
 Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+
+## Direct local completion
+
+In the Mac Local workspace, select a trusted llama-cli executable and an existing GGUF. Estimate memory before approving one temporary completion. The worker runs with the permissions of your account. Only select trusted files in a private folder. The prompt travels over stdin. The app discards worker diagnostics and sends no provider key or saved conversation. The model and executable paths are visible in worker arguments.
+
+The development CLI supports the same path. Supply the host's physical memory in bytes. Example for 8 GiB of installed memory follows.
+
+    target/release/mars-core gguf-plan /absolute/path/model.gguf 8589934592
+    printf 'Once upon a time\n' | target/release/mars-core gguf-stdin /absolute/path/llama-cli /absolute/path/model.gguf 8589934592 cpu
+
+The planner reads at most 32 MiB of v2 or v3 metadata for selected standard-attention architectures. It estimates the file size plus f16 K and V dimensions, layers, KV heads, context and 512 MiB scratch allowance. It selects 2048, 1024 or 512 tokens within the declared training context and half of the supplied physical memory. It rejects missing dimensions, overflow and oversized plans. It rechecks a 64-hex-character filename stem against the file SHA-256. Other filenames have no pinned digest. This check does not authenticate a publisher or validate tensor layouts.
+
+The worker receives a fixed 256-token generation limit, no context shifting, and zero offload layers by default. Apple Silicon can request 999 layers for an engine built with Metal. Offload and actual residency depend on the engine. Planning is an estimate only. It does not account for live pressure, other processes or multiple windows. There is no automatic quantization choice, MLX path or guaranteed memory ceiling. Only the b5401 CPU path with stories260K has real generation evidence. The new Swift controls and Metal path need Mac testing.

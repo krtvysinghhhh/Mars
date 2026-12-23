@@ -38,3 +38,19 @@ run(chat + ["--history"], "two", interrupt=True)
 assert json.loads(run(db + ["draft", "session"])) == "partial"
 run(db + ["discard", "session"])
 assert run(db + ["export", "session", path + ".mars"]) == "3"
+
+root = Path(path).parent
+assert json.loads(subprocess.check_output([binary, "gguf-plan", root / "probe.gguf", "8589934592"],
+                                          timeout=8))["context"] == 2048
+with subprocess.Popen([binary, "gguf-stdin", root / "llama-cli", root / "probe.gguf", "8589934592", "cpu"],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
+    try:
+        worker.stdin.write(b"pipe only")
+        worker.stdin.close()
+        assert worker.stdout.read(12) == b"worker-ready"
+        worker.terminate()
+        assert worker.wait(timeout=5) < 0
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+run(["verify", path])

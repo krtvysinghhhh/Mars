@@ -84,6 +84,11 @@ final class Runner: ObservableObject {
     @Published var output = ""
     @Published var usage = ""
 
+    private struct ModelPlan: Decodable {
+        let architecture: String
+        let context, kv_bytes, estimate: Int64
+    }
+
     private struct Counts: Decodable {
         let input, output, total, cache_read, cache_write: UInt64?
         var label: String {
@@ -117,6 +122,12 @@ final class Runner: ObservableObject {
         process.executableURL = executable
         process.environment = [:]
         let op = args.first ?? ""
+        let localWorker = op == "gguf-stdin"
+        let planning = op == "gguf-plan"
+        if (localWorker || planning) && cloud != nil {
+            output = "Local commands cannot receive provider credentials."
+            return
+        }
         let stored = ["db", "chat", "init", "migrate", "backup", "verify", "restore"].contains(op)
         var flags = [String]()
         var secrets = Data()
@@ -154,11 +165,21 @@ final class Runner: ObservableObject {
         packet.append(header)
         packet.append(secrets)
         packet.append(contentsOf: input.utf8)
-        process.arguments = ["--native"]
+        if localWorker || planning {
+            // Direct llama.cpp consumes a raw pipe and takes over the helper PID.
+            packet = localWorker ? Data(input.utf8) : Data()
+            process.arguments = args
+        } else {
+            process.arguments = ["--native"]
+        }
         process.standardInput = send
         process.standardOutput = receive
         let diagnostics = Pipe()
-        process.standardError = diagnostics
+        if localWorker {
+            process.standardError = FileHandle.nullDevice
+        } else {
+            process.standardError = diagnostics
+        }
         do { try process.run() } catch { output = error.localizedDescription; return }
         worker = process
         output = ""
@@ -167,6 +188,7 @@ final class Runner: ObservableObject {
         let reader = receive.fileHandleForReading
         let diagnosticReader = diagnostics.fileHandleForReading
         let metadata = Task.detached { () -> Data in
+            if localWorker { return Data() }
             defer { try? diagnosticReader.close() }
             var data = Data()
             while true {
@@ -183,6 +205,12 @@ final class Runner: ObservableObject {
             try? writer.close()
         }
         Task {
+            let timeout = Task { @MainActor in
+                guard localWorker else { return }
+                try? await Task.sleep(nanoseconds: 180_000_000_000)
+                if !Task.isCancelled && self.worker === process { self.stop() }
+            }
+            defer { timeout.cancel() }
             let data = await Task.detached(priority: .userInitiated) { [self] in
                 var data = Data()
                 var last = Date.distantPast
@@ -212,6 +240,12 @@ final class Runner: ObservableObject {
             if process.terminationStatus != 0 {
                 let detail = String(decoding: status, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
+            } else if planning {
+                if let info = try? JSONDecoder().decode(ModelPlan.self, from: data) {
+                    let bytes = ByteCountFormatter.string(fromByteCount: info.estimate, countStyle: .memory)
+                    let cache = ByteCountFormatter.string(fromByteCount: info.kv_bytes, countStyle: .memory)
+                    output = "\(info.architecture) · \(info.context) tokens · estimated \(bytes) including \(cache) KV cache"
+                } else { output = "Could not read model metadata." }
             } else if op == "chat" || op == "ask" {
                 usage = (try? JSONDecoder().decode(Counts.self, from: status))?.label ?? "Token usage unavailable"
             } else if args.first == "db", args.dropFirst(3).first == "remove-session" {
@@ -258,6 +292,10 @@ struct Workspace: View {
     @State private var confirmDiscard = false
     @State private var network = false
     @State private var folder = ""
+    @State private var localExecutable = ""
+    @State private var localModel = ""
+    @State private var requestMetal = false
+    @State private var confirmLocal = false
     let local = ["local", "ollama", "lmstudio"]
     let remote = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface"]
     let home: URL
@@ -281,7 +319,7 @@ struct Workspace: View {
         VStack(alignment: .leading) {
             Group {
                 Picker("Workspace", selection: $section) {
-                    ForEach(["Chat","Memory","Research","Tasks","Code","Downloads","Settings"], id: \.self) { Text($0) }
+                    ForEach(["Chat","Local","Memory","Research","Tasks","Code","Downloads","Settings"], id: \.self) { Text($0) }
                 }.pickerStyle(.segmented)
                 HStack { TextField("Project", text: $project); TextField("Session", text: $session) }
                 if section == "Chat" || section == "Settings" {
@@ -410,11 +448,63 @@ struct Workspace: View {
         runner.output = status == errSecSuccess ? "Keychain updated." : "Keychain error \(status)"
         key = ""
     }
+    func chooseLocal(engine: Bool) {
+        let panel = NSOpenPanel()
+        panel.message = engine ? "Choose a trusted llama-cli executable" : "Choose a trusted GGUF model"
+        panel.directoryURL = engine ? nil : home
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let path = url.resolvingSymlinksInPath()
+        if engine {
+            guard path.lastPathComponent == "llama-cli", FileManager.default.isExecutableFile(atPath: path.path) else {
+                runner.output = "Choose an executable named llama-cli."
+                return
+            }
+            localExecutable = path.path
+        } else {
+            guard path.pathExtension.lowercased() == "gguf" else {
+                runner.output = "Choose a GGUF model."
+                return
+            }
+            localModel = path.path
+        }
+        runner.output = ""
+    }
+    @ViewBuilder var localControls: some View {
+        let memory = String(ProcessInfo.processInfo.physicalMemory)
+        Text("Temporary text completion. Only run a trusted llama-cli. It runs with your account permissions. No history or cloud fallback.")
+            .font(.callout)
+        HStack {
+            Button("Choose llama-cli…") { chooseLocal(engine: true) }
+            Text(localExecutable).lineLimit(1).truncationMode(.middle)
+        }
+        HStack {
+            Button("Choose GGUF…") { chooseLocal(engine: false) }
+            Text(localModel).lineLimit(1).truncationMode(.middle)
+        }
+        HStack {
+            Button("Estimate memory") { runner.run(["gguf-plan", localModel, memory]) }
+                .disabled(localModel.isEmpty)
+            #if arch(arm64)
+            Toggle("Request Metal offload", isOn: $requestMetal)
+            #endif
+            Spacer()
+            Button("Run locally…") { confirmLocal = true }
+                .disabled(localExecutable.isEmpty || localModel.isEmpty ||
+                          input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || input.utf8.count > 262144)
+                .confirmationDialog("Run this executable with the current prompt?", isPresented: $confirmLocal, titleVisibility: .visible) {
+                    Button("Run once") {
+                        runner.run(["gguf-stdin", localExecutable, localModel, memory, requestMetal ? "metal" : "cpu"], input: input)
+                    }
+                } message: { Text(localExecutable + "\n" + localModel) }
+        }
+    }
     @ViewBuilder var controls: some View {
         if section != "Code" {
             TextEditor(text: $input).accessibilityLabel(section + " input").frame(height: 100).border(Color.secondary)
         }
         switch section {
+        case "Local":
+            localControls
         case "Chat":
             Picker("Next message", selection: $mode) {
                 Text("Prompt only").tag(ChatMode.prompt)

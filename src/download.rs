@@ -118,7 +118,7 @@ async fn transfer(
     let _ = fs::remove_file(staging);
     Ok(path)
 }
-fn checksum(file: &mut File) -> Result<String, Error> {
+pub(crate) fn checksum(file: &mut File) -> Result<String, Error> {
     use std::io::Seek;
     file.rewind().map_err(|_| Error::Interrupted)?;
     let mut hash = Sha256::new();
