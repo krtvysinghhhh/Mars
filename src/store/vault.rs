@@ -79,39 +79,10 @@ fn connect(path: &Path, key: Option<&Key>, write: bool) -> Result<Connection> {
     Ok(db)
 }
 
-fn validate(db: &Connection) -> Result<i64> {
-    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if !(1..=4).contains(&version) {
-        return Err("unsupported schema".into());
-    }
-    // Reject future or foreign tables rather than silently omit user data.
-    let mut tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'")?;
-    for name in tables.query_map([], |r| r.get::<_, String>(0))? {
-        match name?.as_str() {
-            "project" | "session" | "message" | "search" | "search_data" | "search_idx"
-            | "search_docsize" | "search_config" | "sqlite_sequence" | "sqlite_stat1"
-            | "sqlite_stat4" => (),
-            "memory" | "source" | "task" if version >= 2 => (),
-            "draft" | "task_event" if version >= 3 => (),
-            _ => return Err("unknown table".into()),
-        }
-    }
-    let status: String = db.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
-    if status != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
-        return Err("integrity failure".into());
-    }
-    Ok(version)
-}
-
-// Copy only known Mars records, never import SQL or triggers from the source.
-// Version-specific projections also allow comparing old rows after the schema upgrade.
-fn transfer(
-    src: &Connection,
-    dest: Option<&Connection>,
-    version: i64,
-    scope: Option<(&str, &str)>,
-) -> Result<([u8; 32], u64)> {
-    let tables = [
+// Validation and copy use the same versioned record layout. During the
+// post-copy digest comparison a newer destination uses the older projection.
+fn layout(version: i64) -> [(i64, &'static str, &'static str, &'static str); 9] {
+    [
         (1, "project", "id,name", "id=?1"),
         (
             1,
@@ -149,10 +120,62 @@ fn transfer(
             "",
         ),
         (1, "sqlite_sequence", "name,seq", ""),
-    ];
+    ]
+}
+
+fn validate(db: &Connection) -> Result<i64> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if !(1..=4).contains(&version) {
+        return Err("unsupported schema".into());
+    }
+    // Reject future or foreign tables rather than silently omit user data.
+    let mut tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'")?;
+    for name in tables.query_map([], |r| r.get::<_, String>(0))? {
+        match name?.as_str() {
+            "project" | "session" | "message" | "search" | "search_data" | "search_idx"
+            | "search_docsize" | "search_config" | "sqlite_sequence" | "sqlite_stat1"
+            | "sqlite_stat4" => (),
+            "memory" | "source" | "task" if version >= 2 => (),
+            "draft" | "task_event" if version >= 3 => (),
+            _ => return Err("unknown table".into()),
+        }
+    }
+    let mut record = db.prepare(
+        "SELECT 1 FROM pragma_table_list WHERE schema='main' AND name=?1 AND type='table'",
+    )?;
+    let mut fields = db.prepare("SELECT name FROM pragma_table_xinfo(?1, 'main') ORDER BY cid")?;
+    for (since, table, columns, _) in layout(version) {
+        if version < since {
+            continue;
+        }
+        if !record.exists([table])? {
+            return Err("missing record table".into());
+        }
+        let names = fields
+            .query_map([table], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !names.iter().map(String::as_str).eq(columns.split(',')) {
+            return Err("unexpected record columns".into());
+        }
+    }
+    let status: String = db.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+    if status != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+        return Err("integrity failure".into());
+    }
+    Ok(version)
+}
+
+// Copy only known Mars records, never import SQL or triggers from the source.
+// Version-specific projections also allow comparing old rows after the schema upgrade.
+fn transfer(
+    src: &Connection,
+    dest: Option<&Connection>,
+    version: i64,
+    scope: Option<(&str, &str)>,
+) -> Result<([u8; 32], u64)> {
     let mut digest = Sha256::new();
     let mut count = 0;
-    for (since, table, columns, filter) in tables {
+    for (since, table, columns, filter) in layout(version) {
         if version < since || (scope.is_some() && filter.is_empty()) {
             continue;
         }

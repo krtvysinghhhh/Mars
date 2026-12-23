@@ -212,6 +212,28 @@ class Vault(unittest.TestCase):
         self.invoke("migrate", self.old, self.path, fail=True)
         self.assertFalse(self.path.exists())
 
+    def test_extra_column_blocks_incomplete_migration(self):
+        self.legacy()
+        db = sqlite3.connect(self.old)
+        with db:
+            db.execute("ALTER TABLE message ADD COLUMN annotation TEXT")
+            db.execute("UPDATE message SET annotation=?", (MARK,))
+        db.close()
+        original = self.old.read_bytes()
+        self.invoke("migrate", self.old, self.path, fail=True)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.old.read_bytes(), original)
+
+    def test_view_cannot_replace_record_table(self):
+        self.legacy()
+        db = sqlite3.connect(self.old)
+        with db:
+            db.execute("DROP TABLE memory")
+            db.execute("CREATE VIEW memory(project_id,name,value,source,expires) AS SELECT 'p','fake','fake','x',NULL")
+        db.close()
+        self.invoke("migrate", self.old, self.path, fail=True)
+        self.assertFalse(self.path.exists())
+
     def test_kill_migration_and_retry(self):
         self.legacy()
         db = sqlite3.connect(self.old)
