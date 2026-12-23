@@ -30,6 +30,7 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.flush()
         if first:
+            self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}\n\n')
             self.wfile.write(b"data: [DONE]\n\n")
         else:
             stop.wait(20)

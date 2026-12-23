@@ -24,6 +24,7 @@ struct RunnerCheck {
         runner.run(chat, input: "one")
         try await finish(runner)
         precondition(runner.output == "reply 🌙")
+        precondition(runner.usage == "Reported tokens · input 5 · output 3 · total 8")
         runner.run(chat + ["--history"], input: "two")
         for _ in 0..<500 {
             if runner.output == "partial" || !runner.active { break }

@@ -24,7 +24,10 @@ def run(args, data="", interrupt=False):
             proc.terminate()
             proc.wait(timeout=5)
     else:
-        return subprocess.check_output(command, input=frame, timeout=8).decode().strip()
+        result = subprocess.run(command, input=frame, capture_output=True, check=True, timeout=8)
+        if args[0] == "chat":
+            assert json.loads(result.stderr) == dict(input=5, output=3, total=8, cache_read=None, cache_write=None)
+        return result.stdout.decode().strip()
 
 
 run(["init", path])

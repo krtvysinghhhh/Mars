@@ -146,6 +146,18 @@ impl Endpoint {
         cancel: &AtomicBool,
         emit: impl FnMut(&str),
     ) -> Result<(), Error> {
+        self.stream_metered(model, key, prompt, history, cancel, emit)
+            .map(|_| ())
+    }
+    pub fn stream_metered(
+        &self,
+        model: &str,
+        key: &str,
+        prompt: &str,
+        history: &[(String, String)],
+        cancel: &AtomicBool,
+        emit: impl FnMut(&str),
+    ) -> Result<Usage, Error> {
         Self::runtime()?.block_on(self.send(model, key, prompt, history, cancel, emit))
     }
     pub async fn stream_async(
@@ -156,7 +168,9 @@ impl Endpoint {
         cancel: &AtomicBool,
         emit: impl FnMut(&str),
     ) -> Result<(), Error> {
-        self.send(model, key, prompt, &[], cancel, emit).await
+        self.send(model, key, prompt, &[], cancel, emit)
+            .await
+            .map(|_| ())
     }
     async fn send(
         &self,
@@ -166,7 +180,7 @@ impl Endpoint {
         history: &[(String, String)],
         cancel: &AtomicBool,
         mut emit: impl FnMut(&str),
-    ) -> Result<(), Error> {
+    ) -> Result<Usage, Error> {
         if cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
@@ -175,7 +189,10 @@ impl Endpoint {
         }
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         let req = self.authenticate(client()?.post(&self.url), key)?;
-        let body = payload(self.format, model, prompt, history)?;
+        let mut body = payload(self.format, model, prompt, history)?;
+        if self.url == "https://api.openai.com/v1/chat/completions" {
+            body["stream_options"] = json!({"include_usage":true});
+        }
         let transfer = async {
             let mut res = req.json(&body).send().await.map_err(network)?;
             if !res.status().is_success() {
@@ -184,10 +201,11 @@ impl Endpoint {
             let mut parser = Parser::default();
             while let Some(chunk) = res.chunk().await.map_err(network)? {
                 if parser.push(&chunk, self.format, cancel, &mut emit)? {
-                    return Ok(());
+                    return Ok(parser.usage);
                 }
             }
-            parser.finish(self.format, cancel, &mut emit)
+            parser.finish(self.format, cancel, &mut emit)?;
+            Ok(parser.usage)
         };
         tokio::select! {
           biased;
@@ -225,8 +243,48 @@ pub(crate) fn client() -> Result<&'static reqwest::Client, Error> {
         .as_ref()
         .map_err(|_| Error::Network)
 }
+/// Only provider-reported numbers. Cache semantics and totals vary by provider.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Usage {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub total: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+}
+impl Usage {
+    fn observe(&mut self, format: Format, event: &Value) {
+        let (usage, input, output, total) = match format {
+            Format::Chat => (
+                &event["usage"],
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+            ),
+            Format::Gemini => (
+                &event["usageMetadata"],
+                "promptTokenCount",
+                "candidatesTokenCount",
+                "totalTokenCount",
+            ),
+            Format::Claude => {
+                let u = event.pointer("/message/usage").unwrap_or(&event["usage"]);
+                self.cache_read = u["cache_read_input_tokens"].as_u64().or(self.cache_read);
+                self.cache_write = u["cache_creation_input_tokens"]
+                    .as_u64()
+                    .or(self.cache_write);
+                (u, "input_tokens", "output_tokens", "total_tokens")
+            }
+        };
+        self.input = usage[input].as_u64().or(self.input);
+        self.output = usage[output].as_u64().or(self.output);
+        self.total = usage[total].as_u64().or(self.total);
+    }
+}
+
 #[derive(Default)]
 struct Parser {
+    usage: Usage,
     line: Vec<u8>,
     data: String,
     total: usize,
@@ -276,7 +334,7 @@ impl Parser {
             self.started = true
         }
         if line.is_empty() && !self.data.is_empty() {
-            let done = dispatch(format, self.data.trim(), emit)?;
+            let done = dispatch(format, self.data.trim(), emit, &mut self.usage)?;
             self.data.clear();
             return Ok(done);
         }
@@ -303,7 +361,7 @@ impl Parser {
         if !self.line.is_empty() {
             self.line(format, emit)?;
         }
-        if !self.data.is_empty() && dispatch(format, self.data.trim(), emit)? {
+        if !self.data.is_empty() && dispatch(format, self.data.trim(), emit, &mut self.usage)? {
             Ok(())
         } else {
             Err(Error::Interrupted)
@@ -331,7 +389,12 @@ pub fn decode(
         }
     }
 }
-fn dispatch(format: Format, data: &str, emit: &mut impl FnMut(&str)) -> Result<bool, Error> {
+fn dispatch(
+    format: Format,
+    data: &str,
+    emit: &mut impl FnMut(&str),
+    usage: &mut Usage,
+) -> Result<bool, Error> {
     if data == "[DONE]" && format == Format::Chat {
         return Ok(true);
     }
@@ -339,6 +402,7 @@ fn dispatch(format: Format, data: &str, emit: &mut impl FnMut(&str)) -> Result<b
     if v.get("error").is_some() {
         return Err(Error::Provider);
     }
+    usage.observe(format, &v);
     let text = match format {
         Format::Chat => v.pointer("/choices/0/delta/content"),
         Format::Claude if v["type"] == "message_stop" => return Ok(true),
@@ -430,5 +494,37 @@ fn provider_history_roles() {
     assert_eq!(
         payload(Format::Chat, "id", "next", &vec![history[0].clone(); 13]),
         Err(Error::Oversize)
+    );
+}
+
+#[test]
+fn reported_usage_is_cumulative_and_separate_from_text() {
+    let mut usage = Usage::default();
+    usage.observe(Format::Claude,&json!({"message":{"usage":{"input_tokens":14,"output_tokens":1,"cache_read_input_tokens":6}}}));
+    usage.observe(Format::Claude, &json!({"usage":{"output_tokens":10}}));
+    usage.observe(Format::Claude, &json!({"usage":{"output_tokens":15}}));
+    assert_eq!(
+        (usage.input, usage.output, usage.cache_read),
+        (Some(14), Some(15), Some(6))
+    );
+    let mut gemini = Usage::default();
+    gemini.observe(Format::Gemini,&json!({"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":18}}));
+    assert_eq!(
+        (gemini.input, gemini.output, gemini.total),
+        (Some(10), Some(5), Some(18))
+    );
+    let mut chat = Usage::default();
+    chat.observe(
+        Format::Chat,
+        &json!({"usage":{"prompt_tokens":"999","completion_tokens":-1}}),
+    );
+    assert_eq!(chat, Usage::default());
+    chat.observe(
+        Format::Chat,
+        &json!({"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14},"choices":[]}),
+    );
+    assert_eq!(
+        (chat.input, chat.output, chat.total),
+        (Some(10), Some(4), Some(14))
     );
 }

@@ -85,6 +85,14 @@ fn input() -> Result<String, String> {
     }
     Ok(s)
 }
+fn usage_report(usage: mars_core::provider::Usage) {
+    if env::args().nth(1).as_deref() == Some("--native") && usage != Default::default() {
+        eprintln!(
+            "{}",
+            json!({"input":usage.input,"output":usage.output,"total":usage.total,"cache_read":usage.cache_read,"cache_write":usage.cache_write})
+        );
+    }
+}
 fn run() -> Result<(), String> {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args == ["--native"] {
@@ -174,7 +182,7 @@ fn run() -> Result<(), String> {
             let mut out = io::stdout().lock();
             let mut failed = false;
             let result =
-                endpoint.stream_with_history(model, &key, &request, &history, &cancel, |delta| {
+                endpoint.stream_metered(model, &key, &request, &history, &cancel, |delta| {
                     if answer.len() + delta.len() > 1048576 {
                         failed = true;
                         cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -202,12 +210,13 @@ fn run() -> Result<(), String> {
             {
                 return Err("Turn interrupted. Inspect draft.".into());
             }
-            result.map_err(|e| format!("Request failed: {e:?}. Inspect draft."))?;
+            let usage=result.map_err(|e| format!("Request failed: {e:?}. Inspect draft."))?;
             if answer.is_empty() {
                 return Err("Empty response. Inspect draft.".into());
             }
             db.close_turn(p, s, Some(turn), true)
                 .map_err(|e| e.to_string())?;
+            usage_report(usage);
         }
 
         ["gguf", binary, model, prompt] => {
@@ -226,13 +235,14 @@ fn run() -> Result<(), String> {
             let key = credential(provider, &endpoint,piped)?;
             let cancel = AtomicBool::new(false);
             let mut out = io::stdout().lock();
-            endpoint
-                .stream(model, &key, &input()?, &cancel, |s| {
+            let usage=endpoint
+                .stream_metered(model, &key, &input()?, &[], &cancel, |s| {
                     if !output(&mut out, s) {
                         cancel.store(true, std::sync::atomic::Ordering::Release)
                     }
                 })
                 .map_err(|e| format!("Request failed: {e:?}"))?;
+            usage_report(usage);
             writeln!(out).map_err(|e| e.to_string())?;
         }
         ["preview", root, file] => println!(

@@ -72,6 +72,20 @@ enum VaultKey {
 final class Runner: ObservableObject {
     @Published var vaultRevision = 0
     @Published var output = ""
+    @Published var usage = ""
+
+    private struct Counts: Decodable {
+        let input, output, total, cache_read, cache_write: UInt64?
+        var label: String {
+            var parts = [String]()
+            if let value = input { parts.append("input \(value)") }
+            if let value = output { parts.append("output \(value)") }
+            if let value = total { parts.append("total \(value)") }
+            if let value = cache_read { parts.append("cache read \(value)") }
+            if let value = cache_write { parts.append("cache write \(value)") }
+            return "Reported tokens · " + parts.joined(separator: " · ")
+        }
+    }
     @Published var models: [String] = []
     @Published var active = false
     private var worker: Process?
@@ -82,6 +96,7 @@ final class Runner: ObservableObject {
 
     func run(_ args: [String], input: String = "", cloud: String? = nil) {
         guard !active, input.utf8.count <= 262144 else { return }
+        usage = ""
         let discovering = args.first == "models"
         if discovering { models = [] }
         guard let executable = Bundle.main.executableURL?.deletingLastPathComponent()
@@ -132,13 +147,25 @@ final class Runner: ObservableObject {
         process.arguments = ["--native"]
         process.standardInput = send
         process.standardOutput = receive
-        process.standardError = receive
+        let diagnostics = Pipe()
+        process.standardError = diagnostics
         do { try process.run() } catch { output = error.localizedDescription; return }
         worker = process
         output = ""
         active = true
         let writer = send.fileHandleForWriting
         let reader = receive.fileHandleForReading
+        let diagnosticReader = diagnostics.fileHandleForReading
+        let metadata = Task.detached { () -> Data in
+            defer { try? diagnosticReader.close() }
+            var data = Data()
+            while true {
+                let chunk = diagnosticReader.availableData
+                if chunk.isEmpty { return data }
+                if chunk.count > 4096 - data.count { return Data() }
+                data.append(chunk)
+            }
+        }
         DispatchQueue.global().async { [packet] in
             var buffer = packet
             defer { buffer.resetBytes(in: 0..<buffer.count) }
@@ -170,9 +197,13 @@ final class Runner: ObservableObject {
                 process.waitUntilExit()
                 return data
             }.value
+            let status = await metadata.value
             output = String(decoding: data, as: UTF8.self)
             if process.terminationStatus != 0 {
-                output += "\nStopped or failed."
+                let detail = String(decoding: status, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
+            } else if op == "chat" || op == "ask" {
+                usage = (try? JSONDecoder().decode(Counts.self, from: status))?.label ?? "Token usage unavailable"
             } else if args.first == "db", args.dropFirst(3).first == "export" {
                 output = "Exported " + output.trimmingCharacters(in: .whitespacesAndNewlines) + " messages."
             } else if ["init", "migrate", "backup", "restore", "verify"].contains(op) {
@@ -264,6 +295,9 @@ struct Workspace: View {
             }.disabled(runner.active)
             HStack {
                 if runner.active { ProgressView().controlSize(.small); Button("Stop") { runner.stop() }.keyboardShortcut(.cancelAction) }
+                if !runner.usage.isEmpty {
+                    Text(runner.usage).font(.caption).foregroundColor(.secondary)
+                }
                 Spacer()
             }
             ScrollView { Text(runner.output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
@@ -271,6 +305,7 @@ struct Workspace: View {
         }.padding().frame(minWidth: 720, minHeight: 500)
         .onChange(of: section) { _ in input = ""; field = ""; key = ""; network = false; runner.output = "" }
         .onChange(of: [provider, model, project, session, section]) { _ in
+            runner.usage = ""
             if mode == .history { mode = .prompt }
             network = false
         }

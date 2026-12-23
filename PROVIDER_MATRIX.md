@@ -13,3 +13,7 @@ Run cargo test --test transport and python3 tests/cli.py after cargo build --loc
 Use `mars-core models PROVIDER` or List models to query one page on demand. The client uses the selected adapter's credentials, never forwards keys to loopback and rejects redirects. It accepts at most 2 MiB, 4,096 rows and 1,024 distinct IDs. Gemini results require generateContent. Other adapters return IDs without assuming chat support. Enter a model ID manually if discovery fails. Loopback tests cover redaction, malformed responses, limits and key isolation. Claude and Gemini have offline format fixtures only.
 
 Development evidence on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+
+## Stream usage
+
+The native helper emits optional provider-reported input, output, total and cache counts on a separate pipe after successful completion. OpenAI chat requests ask for usage. Compatible endpoints keep their existing payloads. The parser takes the latest cumulative values, ignores non-integers and leaves missing fields unavailable. Counts from different providers can have different cache and reasoning semantics. These figures have no billing guarantee. Claude and Gemini parsing has synthetic coverage. A loopback test verifies that usage stays out of answer text and the encrypted transcript. Live token reconciliation, prices and automatic fallback remain disabled or unverified.
