@@ -77,6 +77,8 @@ class Vault(unittest.TestCase):
         self.assertEqual(self.old.read_bytes(), original)
         self.assertEqual(self.db("find", "private")[0][2], MARK)
         self.assertEqual(self.db("draft", "s"), MARK)
+        self.db("append", "s", "assistant", data="postmigration")
+        self.assertEqual(self.db("find", "postmigration")[0][2], "postmigration")
         self.assertEqual(len(self.db("events", "1")), 1)
         self.assertTrue(self.db("cite", "private"))
         self.db("create", "other", data="other")
@@ -91,9 +93,9 @@ class Vault(unittest.TestCase):
         self.assertEqual(self.invoke("db", restored, "p", "draft", "s"), MARK)
         self.assertEqual(backup.read_bytes(), before)
         transcript = self.folder / "session.mars"
-        self.assertEqual(self.db("export", "s", transcript), 1)
+        self.assertEqual(self.db("export", "s", transcript), 2)
         self.assertNotIn(MARK.encode(), transcript.read_bytes())
-        self.assertEqual(self.invoke("db", transcript, "p", "history", "s")[0][2], MARK)
+        self.assertEqual(self.invoke("db", transcript, "p", "history", "s")[1][2], MARK)
         self.assertFalse(self.invoke("db", transcript, "p", "memories"))
         self.assertIsNone(self.invoke("db", transcript, "p", "draft", "s"))
         self.invoke("db", transcript, "p", "create", "other", data="new")
@@ -106,6 +108,32 @@ class Vault(unittest.TestCase):
         self.db("remember", "pref", data=MARK)
         self.invoke("verify", self.path)
         self.assertNotIn(MARK.encode(), self.path.read_bytes())
+
+    def test_intermediate_schemas(self):
+        for version in (2, 3):
+            with self.subTest(version=version):
+                self.old = self.folder / f"v{version}.sqlite"
+                self.path = self.folder / f"v{version}.mars"
+                self.legacy(version)
+                self.invoke("migrate", self.old, self.path)
+                self.assertEqual(self.db("recall", "preference"), MARK)
+                self.assertEqual(self.db("draft", "s"), MARK if version == 3 else None)
+                self.assertEqual(self.db("claim")[1], MARK)
+
+    def test_live_legacy_wal_snapshot(self):
+        self.legacy()
+        db = sqlite3.connect(self.old)
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            with db:
+                db.execute("INSERT INTO message(session_id,role,body) VALUES('s','assistant','committed')")
+            db.execute("INSERT INTO message(session_id,role,body) VALUES('s','assistant','pending')")
+            self.invoke("migrate", self.old, self.path)
+            self.assertEqual([row[2] for row in self.db("history", "s")], ["committed", MARK])
+            self.assertFalse(Path(str(self.path) + "-wal").exists())
+        finally:
+            db.rollback()
+            db.close()
 
     def test_corruption_and_existing_targets(self):
         self.legacy()

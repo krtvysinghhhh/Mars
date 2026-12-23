@@ -288,9 +288,15 @@ pub fn snapshot(
         let mut src = connect(path, encrypted.then_some(key), false)?;
         let read = src.transaction()?;
         let version = validate(&read)?;
+        // Only the new, unpublished destination has triggers suspended. Import
+        // recorded task events verbatim and construct the FTS index in one pass.
+        use rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER;
+        db.set_db_config(SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
         let tx = db.transaction()?;
         let (digest, n) = transfer(&read, Some(&tx), version, scope)?;
+        tx.execute_batch("INSERT INTO search(search) VALUES('rebuild');")?;
         tx.commit()?;
+        db.set_db_config(SQLITE_DBCONFIG_ENABLE_TRIGGER, true)?;
         read.commit()?;
         count = n;
         expected = Some((version, digest));
