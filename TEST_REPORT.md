@@ -62,3 +62,7 @@ The subsequent Linux verification added two RSS tests for descendant classificat
 Mac job 158649435588 in PR run 51351907676 received three HTTP 200 chat responses before the assertion at RunnerCheck.swift line 52. The raw Linux protocol replay reproduced the mismatch after removing the driver's whitespace trimming. The Rust ask command appended a terminal newline to native output after usage reporting. Only the CLI now adds that newline. The original Swift assertion stays in place. A fourth request verifies indentation, Unicode, two model-supplied newlines and separate usage metadata. Both temporary calls remain outside the three-message encrypted export.
 
 The repaired Linux release protocol replay and all ten release CLI tests passed. Two CLI fixtures now close SQLite handles explicitly after their transaction scopes. Hosted validation is tracked in PR #1.
+
+## Sidecar and concurrency regression
+
+All 15 vault cases passed in debug and release on Linux. Before the fix four of six linked sidecar cases permitted appending. After the fix all six were refused. A second test runs twelve concurrent appends followed by four competing backups to one new path. It checks unique IDs, complete source and copy contents, one successful publication, integrity and no leftover staging folders. This case also passed four consecutive extra runs. The full Linux run passed 63 distinct tests and 25 release repeats plus the protocol check.

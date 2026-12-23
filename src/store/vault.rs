@@ -25,7 +25,22 @@ fn checked_parent(path: &Path) -> Result<PathBuf> {
 
 fn check_path(path: &Path) -> Result<()> {
     checked_parent(path)?;
-    let meta = fs::symlink_metadata(path)?;
+    check_regular(fs::symlink_metadata(path)?)?;
+    // SQLite may open sidecars even on read-only connections. Reject existing
+    // aliases before handing the path to SQLite. Parents must remain trusted.
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut side = path.as_os_str().to_owned();
+        side.push(suffix);
+        match fs::symlink_metadata(side) {
+            Ok(meta) => check_regular(meta)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+fn check_regular(meta: fs::Metadata) -> Result<()> {
     if !meta.is_file() {
         return Err("regular file required".into());
     }

@@ -40,3 +40,9 @@ Linux fixtures cover nonstandard IPv4 literals, IPv4-mapped IPv6, local names, t
 The attachment reader allows one bounded regular UTF-8 TXT, CSV or MD file. It rejects links, hidden basenames, invalid UTF-8, binary controls, selected bidirectional controls and PEM private key markers. Folder ancestry must be trusted. The JSON label is a warning to the model. It cannot prevent prompt injection, detect arbitrary credentials or redact paths in the text. No attachment grants execution permissions. Saved copies may enter later history, backups and exports.
 
 Direct GGUF completion requires approval of a trusted local executable. Its environment is cleared and its input contains no automatic history or credentials. It inherits user permissions and can access files or networks. Executable and model paths remain visible in process arguments. Parent-directory replacement, hostile executable behavior, persistent children and device diagnostics remain outside the tested boundary.
+
+## SQLite sidecar checks
+
+The b52d372 lineage could still append with a hard-linked journal or WAL, or with a linked shared-memory sidecar in disposable Linux tests. The vault now checks existing -journal, -wal and -shm entries before connecting, including legacy migration sources. Each must be a regular file with one link. All six symbolic and hard link combinations now reject writes and preserve the unrelated fixture. The check is a point-in-time guard. It cannot protect against concurrent replacement by a writer with access to the directory. Use trusted private directories.
+
+Storage review retained authenticated pages, secure deletion, full synchronization, memory temp storage and device-only key creation. No legacy files were removed. Crash diagnostics, backups outside Mars, physical erasure and device key loss remain separate risks.

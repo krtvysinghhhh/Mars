@@ -172,6 +172,46 @@ class Vault(unittest.TestCase):
         self.invoke("migrate", self.old, self.folder / "bad", fail=True)
         self.assertFalse((self.folder / "bad").exists())
 
+    def test_linked_sidecars_are_refused(self):
+        self.invoke("init", self.path)
+        self.db("create", "s")
+        other = self.folder / "separate"
+        other.write_bytes(MARK.encode())
+        for suffix in ("-journal", "-wal", "-shm"):
+            for link in ("symlink_to", "hardlink_to"):
+                side = Path(str(self.path) + suffix)
+                with self.subTest(suffix=suffix, link=link):
+                    getattr(side, link)(other)
+                    try:
+                        self.db("append", "s", "user", data="must fail", fail=True)
+                        self.assertEqual(other.read_bytes(), MARK.encode())
+                        self.assertTrue(side.samefile(other))
+                    finally:
+                        side.unlink(missing_ok=True)
+        self.assertEqual(self.db("history", "s"), [])
+        self.invoke("verify", self.path)
+
+    def test_concurrent_append_and_competing_backup(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.invoke("init", self.path)
+        self.db("create", "s")
+        backup = self.folder / "copy.mars"
+        def append(i):
+            return self.db("append", "s", "user", data=f"body {i}")
+        def copy(_):
+            return subprocess.run([BIN, "--vault", "backup", self.path, backup],
+                                  input=self.key, capture_output=True, timeout=30).returncode
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            ids = list(pool.map(append, range(12)))
+            winners = list(pool.map(copy, range(4)))
+        self.assertEqual(sorted(ids), list(range(1, 13)))
+        self.assertEqual(winners.count(0), 1)
+        self.invoke("verify", backup)
+        expected = sorted(f"body {i}" for i in range(12))
+        for path in (self.path, backup):
+            self.assertEqual(sorted(r[2] for r in self.invoke("db", path, "p", "history", "s")), expected)
+        self.assertFalse(list(self.folder.glob(".mars-stage-*")))
+
     def test_alias_parent_refused_before_publication(self):
         real = self.folder / "real"
         real.mkdir()
