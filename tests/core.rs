@@ -25,6 +25,39 @@ fn branch_is_snapshot() {
     assert!(d.search("p", "first OR second").unwrap().is_empty());
 }
 #[test]
+fn timeline_bounds_and_scope() {
+    let d = db();
+    for i in 0..60 {
+        d.append("p", "a", "user", &format!("message-{i}")).unwrap();
+    }
+    let page = d.timeline("p", "a", i64::MAX).unwrap();
+    assert_eq!(page.len(), 50);
+    assert_eq!(page[0].2, "message-10");
+    assert_eq!(page[49].2, "message-59");
+    assert!(page.iter().all(|m| !m.3));
+    let older = d.timeline("p", "a", page[0].0).unwrap();
+    assert_eq!(older.len(), 10);
+    assert_eq!(older[0].2, "message-0");
+    assert!(d.timeline("q", "a", i64::MAX).unwrap().is_empty());
+    assert!(d.timeline("p", "b", i64::MAX).unwrap().is_empty());
+    // A long body is returned capped and flagged, never silently whole.
+    let long = "x".repeat(300_000);
+    d.append("p", "a", "assistant", &long).unwrap();
+    let last = d.timeline("p", "a", i64::MAX).unwrap();
+    let tail = last.last().unwrap();
+    assert!(tail.3);
+    assert_eq!(tail.2.len(), 262144);
+}
+#[test]
+fn export_refuses_oversize_before_creating_file() {
+    let mut d = db();
+    d.append("p", "a", "user", &"y".repeat(1_048_577)).unwrap();
+    let dest = std::env::temp_dir().join(format!("mars-export-test-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&dest);
+    assert!(d.export("p", "a", &dest).is_err());
+    assert!(!dest.exists());
+}
+#[test]
 fn memory() {
     let d = db();
     d.remember("p", "Mood", "sad", "user", None).unwrap();

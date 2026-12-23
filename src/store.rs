@@ -81,6 +81,34 @@ impl Store {
     pub fn append(&self, p: &str, s: &str, role: &str, body: &str) -> Result<i64> {
         self.0.query_row("INSERT INTO message(session_id,role,body) SELECT id,?3,?4 FROM session WHERE project_id=?1 AND id=?2 RETURNING id",params![p,s,role,body],|r|r.get(0))
     }
+    /// Newest page of full message bodies for timeline rendering: at most 50
+    /// messages and 4 MiB of body text, each body capped at 256 KiB with the
+    /// truncation flag set when the stored body is longer. Returned ascending.
+    pub fn timeline(
+        &self,
+        p: &str,
+        s: &str,
+        before: i64,
+    ) -> Result<Vec<(i64, String, String, bool)>> {
+        let mut q = self.0.prepare(
+            "SELECT m.id,role,substr(body,1,262144),length(CAST(body AS BLOB))>262144
+             FROM message m JOIN session s ON s.id=m.session_id
+             WHERE s.project_id=? AND s.id=? AND m.id<? ORDER BY m.id DESC LIMIT 50",
+        )?;
+        let mut rows = q.query(params![p, s, before])?;
+        let mut page = Vec::new();
+        let mut total = 0usize;
+        while let Some(row) = rows.next()? {
+            let body: String = row.get(2)?;
+            if !page.is_empty() && total + body.len() > 4_194_304 {
+                break;
+            }
+            total += body.len();
+            page.push((row.get(0)?, row.get(1)?, body, row.get(3)?));
+        }
+        page.reverse();
+        Ok(page)
+    }
     pub fn page(&self, p: &str, s: &str, before: i64) -> Result<Vec<(i64, String, String)>> {
         let mut q=self.0.prepare("SELECT m.id,role,substr(body,1,512) FROM message m JOIN session s ON s.id=m.session_id WHERE s.project_id=? AND s.id=? AND m.id<? ORDER BY m.id DESC LIMIT 50")?;
         let rows = q.query_map(params![p, s, before], |r| {
@@ -262,6 +290,16 @@ impl Store {
         use std::io::{BufWriter, Write};
         let tx = self.0.transaction()?;
         let title:String=tx.query_row("SELECT title FROM session WHERE project_id=? AND id=? AND length(CAST(title AS BLOB))<=262144",params![p,s],|r|r.get(0))?;
+        // Refuse before creating the destination when any body exceeds the
+        // export cap, so a failed export never leaves a partial transcript.
+        let oversize: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM message WHERE session_id=? AND length(CAST(body AS BLOB))>1048576",
+            [s],
+            |r| r.get(0),
+        )?;
+        if oversize > 0 {
+            return Err(rusqlite::Error::InvalidQuery.into());
+        }
         let mut stmt=tx.prepare("SELECT id, role, CASE WHEN length(CAST(body AS BLOB))<=1048576 THEN body END FROM message WHERE session_id=? ORDER BY id")?;
         let mut rows = stmt.query([s])?;
         let mut options = std::fs::OpenOptions::new();
