@@ -71,3 +71,19 @@ First visible output includes startup and pipe buffering. It approximates time t
 On the physical Mac select the running Mars PID in Activity Monitor. Use one app instance. Run `python3 scripts/client_rss.py PID --seconds 60` separately during idle, history search, loopback streaming and cancellation, then direct generation. Use synthetic content. Record the build, model and scenario with each JSON result. Capture launch separately with Instruments. Record memory pressure, CPU, energy and GPU activity alongside the samples.
 
 The sampler waits 100 ms between process listings. It counts Mars and all descendants as client except llama-cli and its subtree. Combined peak sums concurrent observations. Exit 1 signals an observed client breach of 100,000,000 bytes. Missing or renamed roots invalidate the run. Servers started outside the app require separate measurements. Shared pages can be counted twice, short peaks can be missed and RSS differs from Apple physical footprint. Compare with Instruments before drawing conclusions. A sampled result below target cannot prove a hard ceiling.
+
+## Encrypted search profiling after the native stream repair
+
+Linux x86_64, Rust 1.88.0 release. Run `cargo build --release --locked` then `cargo test --release --locked --lib encrypted_search_profile -- --ignored --nocapture` twice. [Raw timings and plans](reports/encrypted-search-linux.json) use microseconds. Each run creates a fresh SQLCipher vault with 100,000 synthetic messages and rebuilds FTS once. Each of 30 terms matches 100 messages. The test checks the top 50, the leading tie-break ID and identical results across both searches and the CLI.
+
+| Median / nearest-rank p95 in ms | Run A | Run B |
+|---|---:|---:|
+| Unlock | 1.637 / 3.437 | 1.474 / 3.066 |
+| First search on a new connection | 7.381 / 12.630 | 7.566 / 20.052 |
+| Same search on that connection | 2.375 / 3.774 | 2.636 / 14.926 |
+| Connection close | 2.672 / 5.000 | 2.558 / 3.677 |
+| Separate fresh helper, end to end | 21.849 / 29.682 | 19.420 / 39.868 |
+
+The first query has a fresh SQLite page cache. The OS cache can already be warm. The helper runs last with a separate connection and includes process startup, pipes, serialization and teardown. Do not subtract medians to infer launch time. Earlier independent helper medians were 20.953, 52.140 and 28.389 ms. Variation affected both fresh processes and repeated queries. No isolated cause was established for the 52.140 ms run.
+
+Both plans use the FTS5 MATCH index, integer message key and session primary key. A temporary B-tree preserves relevance and descending ID order. No missing lookup index was observed. Reuse warrants testing for interactive searches, subject to vault-lock and memory limits. The measurements do not justify reducing SQLCipher settings or changing ordering. No production speedup claimed.

@@ -1,6 +1,6 @@
 # Acceptance scorecard
 
-Evidence includes local Linux tests through e1624eb and hosted macOS verification through 8eca018. The scores do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
+Evidence includes local Linux tests through 4166b0f and hosted macOS verification through 8eca018. The scores do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
 
 | Area | /100 | Demonstrated | Open gates |
 |---|---:|---|---|
@@ -34,3 +34,5 @@ The alias fix passed push 51223418860. Hosted pushes 51224535520 and 51224850868
 4. Validate Metal and MLX on actual hardware. Gate simultaneous loads on measured capacity.
 5. Implement reviewed coding actions and agent execution in isolation before enabling workflows. Add research evidence checks and media support.
 6. Complete soak tests, independent security and license reviews, signing and update verification before any stable decision.
+
+The b52d372 Mac PR job failed in the temporary reply assertion. The fix at 66bce42 preserves intentional whitespace. The sidecar and writer regressions at 4166b0f strengthen existing storage coverage. No new gate is awarded for these fixes or for host-only profiling. See [live PR checks](https://github.com/krtvysinghhhh/Mars/pull/1/checks) for the latest platform results.

@@ -1,6 +1,6 @@
 # Mars development status
 
-Baseline f8f9f26. Linux tests cover e1624eb. The original design milestone remains excluded. Run sh scripts/verify.sh on Linux x86_64 to reproduce 61 tests and the release protocol check. See [test evidence](../TEST_REPORT.md) and [acceptance scorecard](../REMEDIATION_STATUS.md).
+Baseline f8f9f26. Linux tests cover 4166b0f. The original design milestone remains excluded. Run sh scripts/verify.sh on Linux x86_64 to reproduce 63 tests and the release protocol check. See [test evidence](../TEST_REPORT.md) and [acceptance scorecard](../REMEDIATION_STATUS.md).
 
 | Scope | Classification | Evidence and limits |
 |---|---|---|

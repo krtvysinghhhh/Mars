@@ -291,3 +291,6 @@ impl Store {
         Ok(count)
     }
 }
+
+#[cfg(all(test, unix))]
+mod profile;
