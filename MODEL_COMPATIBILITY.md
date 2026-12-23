@@ -9,7 +9,7 @@ For a trusted direct HTTPS URL, pass the URL via stdin and select a private dire
 
     printf '%s' "$MODEL_URL" | target/release/mars-core download "$PRIVATE_DIR" "$SHA256" "$BYTES"
 
-Repeat with the same checksum to resume. A server ignoring Range restarts the transfer. A redirect fails. Cancellation by terminating the command leaves a partial file. The local header check accepts little-endian GGUF v2/v3. Specific architectures depend on the supplied executable. Model catalog, automatic tuning, MLX, Metal profiling and resident model scheduling are NOT STARTED.
+Repeat with the same checksum to resume. A server ignoring Range restarts the transfer. A redirect fails. Cancellation by terminating the command leaves a partial file. The local header check accepts little-endian GGUF v2/v3. Specific architectures depend on the supplied executable. Context sizing is experimental. Model catalog, automatic quantization selection, MLX, Metal profiling and resident model scheduling remain open.
 
 Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
 

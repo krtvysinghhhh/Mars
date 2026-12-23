@@ -25,3 +25,7 @@ The encryption key is device-bound. Losing the original Keychain entry makes the
 ## Reproduction
 
 Run sh scripts/verify.sh, then python3 scripts/bench_vault.py for the encrypted fixture. On macOS run sh scripts/mac.sh. The automated Swift runner uses an injected disposable key so it does not modify anyone’s Keychain. Test actual Keychain permissions, reboot, lock and relaunch separately on an authorized Mac.
+
+Hosted job 158643547502 also ran a separate Keychain executable with UUID-scoped service names. It created an encrypted vault and backup, reopened and restored across processes and cleaned up the test entries.
+
+At e1624eb verification and snapshots require ordinary record tables and the exact column names in migration order for versions 1–4. A substituted view or additional column stops migration. Preserve the original file and use a compatible importer for an unknown schema. The check does not validate every constraint or trigger definition.

@@ -85,3 +85,13 @@ For disposable unencrypted test databases only, run the following command with a
     "$bin" db "$db" demo export first /private/path/chat.jsonl
 
 The transcript contains a mars.chat.v1 header, ordered messages with their IDs, roles and complete bodies, then a final message count. It includes all committed roles, including tool and system records. Check the count and successful exit before using it. Interrupted writes can leave an incomplete file. The helper refuses existing destinations, creates Unix files with owner-only permissions and writes plaintext. Drafts, preferences, documents and other conversations stay out of the transcript. This export does not include attachments or provide restore functionality.
+
+### Reviewed text attachments
+
+Choose Chat, select the destination and message mode, then Attach text. Select a UTF-8 TXT, MD or CSV file up to 64 KiB from a trusted directory. Review the filename and text in the outgoing JSON. Check for secrets yourself. Send asks for confirmation. Editing the original file will not refresh the copy. Remove it and attach again to update. Switching scope or mode clears the staged copy.
+
+Saved messages include this text in history and encrypted exports. Temporary skips Mars history. Providers may retain either request. Attachments are untrusted text and can influence the response.
+
+### Direct inference
+
+Use Local with a trusted llama-cli and GGUF. Read [model compatibility](MODEL_COMPATIBILITY.md) before running an executable. The worker has your account permissions. Metal is experimental.

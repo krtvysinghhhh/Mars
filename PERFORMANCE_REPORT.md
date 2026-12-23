@@ -53,3 +53,21 @@ Run python3 scripts/bench_vault.py after a release build. The script creates a d
 The first exploratory migration with per-row indexing took 32,438.048 ms and peaked at 11,849,728 bytes. Rebuilding the index once increased peak RSS and reduced elapsed time in this sample. The host was shared and these single trials do not establish a general speedup. Search is materially slower than earlier plaintext measurements. Startup, wrapping, authentication and database access are combined here.
 
 No SwiftUI, Keychain, inference process or aggregate client measurement is included. The 100 MB client gate, physical M2 timing, GPU usage and energy remain open.
+
+## Direct GGUF completion at 8eca018
+
+[Raw samples](reports/direct-linux.json) cover five fresh llama.cpp b5401 CPU invocations on Linux x86_64. Each used a five-token prompt and 255 decode steps on the 292,800-parameter stories fixture. Run `python3 scripts/bench_direct.py /path/to/llama-cli /path/to/stories.gguf` with the exact SHA-256 in the report.
+
+| Metric | Median | Range |
+|---|---:|---:|
+| Launch to first visible output | 42.928 ms | 30.948–115.023 ms |
+| Engine decode tokens/s | 3594.99 | 3356.32–3890.69 |
+| Total wall time | 128.850 ms | 111.208–206.049 ms |
+
+First visible output includes startup and pipe buffering. It approximates time to first token. The 2,048-token plan estimated 1,310,720 KV bytes. The 539,367,008-byte plan includes a fixed scratch allowance and is not measured RSS. This tiny fixture demonstrates the execution path only. No physical M2, native UI, Metal, MLX, energy or aggregate memory result is available. The 100,000,000-byte client limit remains unverified.
+
+## Native client sampling protocol
+
+On the physical Mac select the running Mars PID in Activity Monitor. Use one app instance. Run `python3 scripts/client_rss.py PID --seconds 60` separately during idle, history search, loopback streaming and cancellation, then direct generation. Use synthetic content. Record the build, model and scenario with each JSON result. Capture launch separately with Instruments. Record memory pressure, CPU, energy and GPU activity alongside the samples.
+
+The sampler waits 100 ms between process listings. It counts Mars and all descendants as client except llama-cli and its subtree. Combined peak sums concurrent observations. Exit 1 signals an observed client breach of 100,000,000 bytes. Missing or renamed roots invalidate the run. Servers started outside the app require separate measurements. Shared pages can be counted twice, short peaks can be missed and RSS differs from Apple physical footprint. Compare with Instruments before drawing conclusions. A sampled result below target cannot prove a hard ceiling.

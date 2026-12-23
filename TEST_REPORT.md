@@ -44,3 +44,15 @@ A Linux fixture reproduced a mismatch where creation followed a directory alias 
 ## Hosted Keychain coverage
 
 The hosted-only KeychainCheck executable uses a fresh UUID in both Keychain service names. The first process creates a synthetic provider credential and an encrypted vault, stores a preference and backs it up. The second process reopens it, restores the backup and updates the credential. A cleanup process targets only the two disposable entries. Ordinary local builds continue using an injected key. Linux verified the helper sequence with an ephemeral key, script syntax and the non-Mac refusal path. Real Keychain results require a successful hosted macOS run with the additional test enabled. Physical device access and lock-state checks are separate gates.
+
+## Verification update through e1624eb
+
+This section supersedes earlier pending results. The Mac vault fixture failure in run 51221596772 was resolved by the canonical directory fix at da56a7a. Push 51223418860 and PR 51223960183 passed both platforms. Pushes 51224535520 and 51224850868 passed Ubuntu and macOS. Their separate PR runs 51224543223 and 51224859090 passed Ubuntu but macOS was cancelled. No cancellation logs were available to establish why.
+
+Both [push 51350164495](https://github.com/krtvysinghhhh/Mars/actions/runs/51350164495) and [PR 51350180868](https://github.com/krtvysinghhhh/Mars/actions/runs/51350180868) passed both platforms at 8eca018. Mac job 158643547502 logged the Swift runner pass and all three Keychain phases. Direct worker cancellation used a protocol probe. Only the Linux benchmark used actual llama.cpp.
+
+Local Linux x86_64 ran sh scripts/verify.sh at e1624eb. Formatting, Clippy with warnings denied, 29 Rust, 5 storage, 10 CLI, 13 vault and 2 attachment tests passed (59 distinct). The 10 CLI and 13 vault tests passed again in release. The separate release protocol check exercised a loopback model list, stream, cancellation, draft discard, a temporary request with the reviewed copy after file mutation, encrypted export isolation and local worker stop. It does not exercise the SwiftUI dialogs.
+
+Two new migration tests failed before the fix when a foreign message column was silently omitted and a view could replace memory. Both now fail closed with no published vault. The extra-column test also checks the original bytes. Physical device validation, live APIs and production model performance remain open.
+
+The subsequent Linux verification added two RSS tests for descendant classification, missing roots, simultaneous peaks and the decimal threshold. The complete suite passed 61 distinct tests, 23 release repeats and the separate loopback protocol check. A one-second smoke test exercised process listing on a disposable Linux sleep executable named Mars. Neither that test nor the synthetic accounting tests measure the application.

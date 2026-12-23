@@ -9,3 +9,7 @@ The legacy SQLite CLI uses WAL. Native operations use SQLCipher with authenticat
 The local inference command invokes a user-selected executable with a cleared environment and a 180-second timeout. A model is released when the process exits. There is no warm persistent inference service. Crashes of the parent may leave children. Refer to SPEC.md for intended future boundaries.
 
 Historical development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+
+The direct GGUF worker is an exception to command framing. The helper receives public runtime arguments, inherits only the raw prompt pipe and replaces its process image with the approved llama-cli. No vault bytes or provider credentials accompany that command. The native watchdog requests termination after 180 seconds. This does not isolate a malicious executable.
+
+The attachment command takes a directory and basename via framing. Rust reads a bounded snapshot and returns a JSON string. Swift stages that copy in memory and checks the approved value again at send. Only the basename and content travel with the user prompt. A file is never reopened for sending.

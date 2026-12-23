@@ -19,3 +19,12 @@
 Run sh scripts/verify.sh. See TEST_REPORT.md for covered cases. No production release has been published.
 
 Development evidence at `07b65fd` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+
+## Native integration and recovery
+
+- da56a7a rejects alias parents before staging encrypted copies.
+- 9281d41 exercises real disposable Keychain entries across hosted Mac processes.
+- f2d1d1f validates remote addresses before provider and model connections.
+- 8eca018 adds GGUF context and cache estimates, direct temporary inference and a reproducible Linux benchmark.
+- f9f928d adds text attachment review and one-time send approval.
+- e1624eb refuses to migrate unrecognized record columns or substituted views.
