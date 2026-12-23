@@ -367,7 +367,7 @@ struct Workspace: View {
     @SceneStorage("mars.section") private var section = "Chat"
     @SceneStorage("mars.project") private var project = "personal"
     @SceneStorage("mars.session") private var session = "first"
-    @State private var columnVisibility = NavigationSplitColumnVisibility.all
+    @State private var columnVisibility = NavigationSplitViewVisibility.all
     @State private var showInspector = false
     @State private var showPalette = false
     @State private var searchTerm = ""

@@ -1,5 +1,9 @@
 # Current architecture
 
+Native macOS shell, layout, and the Rust–Swift helper-vs-FFI decision are documented in
+[NATIVE_APP_ARCHITECTURE.md](NATIVE_APP_ARCHITECTURE.md); this file records the runtime and
+storage contract.
+
 The Development app launches one sibling Rust executable per action. It sends framed commands, transient keys and UTF-8 input over a private pipe, reads output, limits displayed bytes and sends termination on Stop. On macOS the app looks up a single provider credential in Keychain. Each request passes only that selected credential to its worker. The worker never receives the complete app environment.
 
 The Rust static library exports ABI version and memory threshold functions. Swift currently uses the process interface for operations. No persistent XPC or full FFI exists. Each Rust runtime limits provider requests to four concurrent streams and reuses its HTTP client inside that process. The async decoder calls its consumer inline to apply backpressure. Different CLI processes have independent limits. Cancellation checks run every 20 ms during network waits. A blocking consumer can delay them.
