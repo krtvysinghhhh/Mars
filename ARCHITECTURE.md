@@ -17,3 +17,14 @@ Historical development evidence at `c2effff` on Linux x86_64. Reproduce with `sh
 The direct GGUF worker is an exception to command framing. The helper receives public runtime arguments, inherits only the raw prompt pipe and replaces its process image with the approved llama-cli. No vault bytes or provider credentials accompany that command. The native watchdog requests termination after 180 seconds. This does not isolate a malicious executable.
 
 The attachment command takes a directory and basename via framing. Rust reads a bounded snapshot and returns a JSON string. Swift stages that copy in memory and checks the approved value again at send. Only the basename and content travel with the user prompt. A file is never reopened for sending.
+
+## Acceptance checkpoint 2026-12-24
+
+The native architecture is unchanged: SwiftUI/AppKit shell (`macos/Mars.swift`),
+on-demand Rust helper (`mars-core`, framed `--native` protocol), SQLCipher vault,
+Keychain-backed keys, loopback/direct GGUF inference. Additions: project-scoped
+`rename` db operation with the same title normalization as automatic titles,
+queued timeline loads drained on helper completion, persisted sidebar width
+(`sidebarWidth` AppStorage seeds the split-view ideal width), seamless toolbar
+presentation (`toolbarBackground(.hidden)`). Functional parity reference:
+FEATURE_PARITY.md against OpenCode Desktop v2.6.7 `e78283a`.

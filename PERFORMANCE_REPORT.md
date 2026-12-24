@@ -141,3 +141,15 @@ Five Linux x86_64 runs of scripts/bench_direct.py using llama.cpp b5401 and the 
 ## Encrypted search on the project workflow revision
 
 [Thirty Linux x86_64 release samples](reports/linux-project-search.json) on 100,000 synthetic messages passed the separate encrypted_search_profile test. Median unlock was 3.731 ms, first query 15.5885 ms, repeated query 5.926 ms, close 4.3595 ms and fresh process 49.047 ms. Maximum first query reached 310.689 ms and maximum fresh process reached 308.048 ms. The plan uses FTS, a message primary key lookup, session index and temporary ordering. The host showed substantial variability. These are distinct timed paths on a shared machine. No durability or encryption settings were relaxed.
+
+## Apple M2 acceptance measurements 2026-12-24
+
+Bonsai 9B via the pre-existing patched llama-server (`-ngl 99`, Metal MTL0 Apple M2,
+`-c 2048 -np 1`), server-reported timings over two completions: prompt processing
+45.6 and 41.7 tok/s; decode 20.0 and 20.7 tok/s; streamed time-to-first-token 0.31 s
+warm. Inference server footprint was 445-594 MB and RSS 593-703 MB; that memory is
+inference, reported separately from the non-inference budget. Stock Homebrew
+llama.cpp 1.1.1 cannot load this model (tensor type 143 rejected). A 101-sample,
+15-second RSS sampler over 25.2 minutes of mixed test activity (11 app relaunches)
+recorded median 73.2 MB RSS, max 158.6 MB during launches, no resident helpers at
+idle. It is not a clean single-instance soak; see PHYSICAL_ACCEPTANCE_REPORT.md.

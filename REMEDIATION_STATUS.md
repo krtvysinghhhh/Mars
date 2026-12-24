@@ -38,3 +38,13 @@ The alias fix passed push 51223418860. Hosted pushes 51224535520 and 51224850868
 The b52d372 Mac PR job failed in the temporary reply assertion. The fix at 66bce42 preserves intentional whitespace and passed the hosted Mac harness at 5f6af94 in job 158678994603. The sidecar and writer regressions at 4166b0f strengthen existing storage coverage. No new gate is awarded for these fixes or for host-only profiling. See [live PR checks](https://github.com/krtvysinghhhh/Mars/pull/1/checks) for the latest platform results.
 
 The folder scan discovers candidates in an explicitly selected directory. It cannot independently verify compatible runtimes, a signed catalog or accelerated execution. No additional acceptance gate is awarded. The reference Mac, current model files, Instruments, authorized cloud API accounts and distribution signing identity are unavailable here. The renderer, direct scan and credential controls require the latest hosted and physical validation.
+
+## 2026-12-24 acceptance update
+
+Physical M2 verification of HEAD `86a3d58` plus the rename/timeline-queue change set:
+build, formatting, Clippy, Rust/Swift/python suites and hosted CI evidence are
+recorded in TEST_REPORT.md and PHYSICAL_ACCEPTANCE_REPORT.md. Bonsai/Metal inference
+is demonstrated with the existing patched runtime; Qwen shards on disk are incomplete
+(blocked). Feature parity against OpenCode Desktop v2.6.7 (`e78283a`) is tracked in
+FEATURE_PARITY.md. The 60-minute single-instance soak and final hands-on visual pass
+remain open gates; scores above are unchanged by this checkpoint.

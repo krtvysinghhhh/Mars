@@ -123,3 +123,13 @@ The Linux suite passed 72 distinct tests (34 Rust, 5 storage, 11 CLI, 17 vault, 
 ## Canonical local directory regression
 
 At 565acaf the hosted Mac build reached RunnerCheck.swift line 125 and failed the catalog membership check. The Rust walker requires a canonical POSIX root. Foundation can present /private/var via /var. The native picker now sends realpath output and leaves the Rust no-follow policy intact. The harness checks the exact physical model and executable paths for both the temporary directory and a directory alias, rejects traversal through the inner link and clears stale results after a missing folder. Swift checks require the new hosted run.
+
+## Physical acceptance checkpoint 2026-12-24
+
+`sh scripts/verify.sh`, `cargo clippy --locked --all-targets -- -D warnings`,
+`cargo fmt --check` and `sh scripts/mac.sh` all pass on the physical M2 at this
+checkpoint. New regression coverage: conversation `rename` (scoped, normalized,
+blank-refused) in Rust and RunnerCheck; dead-loopback provider failure surfaces
+`errorText`; the dropped timeline-load race is covered by the queued
+`pendingTimeline` drain (code-verified, physical recheck reserved). The
+single-instance 60-minute soak is NOT complete (see PHYSICAL_ACCEPTANCE_REPORT.md).

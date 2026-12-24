@@ -66,3 +66,13 @@ The Unix catalog walks opened directories with no-follow flags and inspects file
 Both provider settings views clear unsaved secrets on provider selection changes and ask for confirmation before removing a saved key. Invalid control characters and overlong values are rejected. Runner and UI test builds disable real provider credential reads and writes. The separate hosted Keychain check uses a disposable namespace. Live provider access, signing stability and Keychain prompts after an upgrade require independent validation.
 
 Creating an empty project adds no conversation and changes no existing project name. Listing project identifiers is a vault-wide user operation. Task previews and event retrieval remain scoped to the selected project. The UI has no unattended executor. The review queue cannot launch commands. Cancellation changes queue state and does not reverse completed work.
+
+## Acceptance checkpoint 2026-12-24
+
+Physical-device checks this run were read-only against disposable test data: vault
+verify/open through the Swift runner, dead-provider failure handling, and rejection
+of mismatched credentials before helper launch (existing RunnerCheck cases). No real
+Keychain items were created locally; test builds inject a synthetic key. The new
+`rename` operation is project-scoped, strips control/bidi characters, caps titles at
+64 characters and refuses empty results. No network listeners are added by the app;
+loopback endpoints are user-selected. Sandbox/signing gates remain open.
