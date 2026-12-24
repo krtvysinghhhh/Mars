@@ -157,6 +157,32 @@ impl Store {
             params![pin, archive, p, s],
         )? == 1)
     }
+    /// Rename a session in its project. The title is normalized exactly like
+    /// automatic first-turn titles; an empty result is refused.
+    pub fn rename(&self, p: &str, s: &str, title: &str) -> Result<bool> {
+        let title: String = title
+            .trim()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .take(64)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|c| {
+                !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+            .take(64)
+            .collect();
+        if title.is_empty() {
+            return Ok(false);
+        }
+        Ok(self.0.execute(
+            "UPDATE session SET title=? WHERE project_id=? AND id=?",
+            params![title, p, s],
+        )? == 1)
+    }
     pub fn branch(&mut self, p: &str, s: &str, new: &str, at: i64) -> Result<()> {
         let tx = self.0.transaction()?;
         if tx.execute("INSERT INTO session(id,project_id,title) SELECT ?1,project_id,title FROM session WHERE project_id=?2 AND id=?3 AND EXISTS(SELECT 1 FROM message WHERE session_id=?3 AND id=?4)",params![new,p,s,at])?!=1{return Err(rusqlite::Error::QueryReturnedNoRows)}

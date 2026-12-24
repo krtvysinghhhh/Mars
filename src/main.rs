@@ -311,6 +311,7 @@ fn run() -> Result<(), String> {
                         archive.parse().map_err(|_| "Expected boolean")?,
                     )
                     .map(|x| json!(x)),
+                ("rename", [s, title]) => db.rename(p, s, title).map(|x| json!(x)),
                 ("page", [s, before]) => db.page(p, s, number(before)?).map(|x| json!(x)),
                 ("timeline", [s, before]) => db.timeline(p, s, number(before)?).map(|x| json!(x)),
                 ("draft", [s]) => db.draft(p, s).map(|x| json!(x)),

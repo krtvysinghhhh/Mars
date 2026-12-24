@@ -43,6 +43,20 @@ fn sessions_list_and_autocreate() {
     assert!(d.sessions("missing").unwrap().is_empty());
 }
 #[test]
+fn rename_scoped_and_normalized() {
+    let d = db();
+    assert!(d.rename("p", "a", "  My   Chat\nignored").unwrap());
+    assert_eq!(d.sessions("p").unwrap()[0].1, "My Chat");
+    assert!(d.rename("p", "a", "a\u{202e}b").unwrap());
+    assert_eq!(d.sessions("p").unwrap()[0].1, "ab");
+    assert!(!d.rename("q", "a", "leak").unwrap());
+    assert!(!d.rename("p", "missing", "nope").unwrap());
+    assert!(!d.rename("p", "a", "   ").unwrap());
+    assert_eq!(d.sessions("p").unwrap()[0].1, "ab");
+    assert!(d.rename("p", "a", &"x".repeat(100)).unwrap());
+    assert_eq!(d.sessions("p").unwrap()[0].1, "x".repeat(64));
+}
+#[test]
 fn timeline_bounds_and_scope() {
     let d = db();
     for i in 0..60 {
