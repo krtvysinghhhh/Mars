@@ -90,3 +90,7 @@ A bounded `timeline` store operation now returns the newest page of full message
 ## Encrypted search profile path and M2 evidence
 
 The opt-in 100,000-row SQLCipher profile initially failed on this macOS host because it assumed the test executable lived exactly two directories below the release directory. Cargo placed this package's test executable under `target/release/build/.../out`, so the computed helper path did not exist. The profile now searches its executable's ancestors for the built `mars-core` binary. After the change, the release profile passed on Apple M2/macOS 27.2.1 with 30 queries and an end-to-end helper check for every query. Raw measurements are in `reports/encrypted-search-macos.json`; detailed limits are in `PERFORMANCE_REPORT.md`. This opt-in test is not included in the headless suite count above.
+
+## CI recovery from 936f6a2
+
+Push 51393609241 failed Ubuntu and Mac formatting on src/store.rs. PR 51393625616 failed Ubuntu at that same step and cancelled the Mac job. Formatting revealed a second failure under the pinned Rust 1.88 Clippy type-complexity lint. A named session tuple preserves the existing IPC shape. Local Linux verification passed formatting, Clippy, 33 Rust tests, 5 storage, 10 CLI, 16 vault, 2 attachment and 2 RSS tests, 26 release repeats and the separate protocol replay. The opt-in profile remains excluded from these counts.

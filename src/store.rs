@@ -3,6 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::path::Path;
 pub struct Store(Connection);
 pub type History = Vec<(String, String)>;
+pub type SessionSummary = (String, String, bool, bool, i64);
 
 fn recent(db: &Connection, p: &str, s: &str, budget: usize) -> Result<History> {
     let mut left = budget.min(65536);
@@ -67,7 +68,7 @@ impl Store {
         Ok(())
     }
     /// Session metadata for sidebar lists: pinned first, then newest.
-    pub fn sessions(&self, p: &str) -> Result<Vec<(String, String, bool, bool, i64)>> {
+    pub fn sessions(&self, p: &str) -> Result<Vec<SessionSummary>> {
         let mut q = self.0.prepare(
             "SELECT s.id,s.title,s.pinned,s.archived,(SELECT COUNT(*) FROM message m WHERE m.session_id=s.id)
  FROM session s WHERE s.project_id=? ORDER BY s.archived,s.pinned DESC,s.id DESC LIMIT 100",
@@ -256,8 +257,14 @@ impl Store {
         )?;
         // First message in a new conversation creates its project/session rows
         // inside the same transaction; existing rows are reused unchanged.
-        tx.execute("INSERT INTO project VALUES(?1,?1) ON CONFLICT DO NOTHING",[p])?;
-        tx.execute("INSERT INTO session(id,project_id,title) VALUES(?1,?2,?1) ON CONFLICT DO NOTHING",params![s,p])?;
+        tx.execute(
+            "INSERT INTO project VALUES(?1,?1) ON CONFLICT DO NOTHING",
+            [p],
+        )?;
+        tx.execute(
+            "INSERT INTO session(id,project_id,title) VALUES(?1,?2,?1) ON CONFLICT DO NOTHING",
+            params![s, p],
+        )?;
         let id:i64=tx.query_row("INSERT INTO message(session_id,role,body) SELECT id,'user',?3 FROM session WHERE project_id=?1 AND id=?2 RETURNING id",params![p,s,text],|r|r.get(0))?;
         tx.execute(
             "INSERT INTO draft(session_id,turn_id) VALUES(?,?)",
