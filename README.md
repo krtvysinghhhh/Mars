@@ -101,3 +101,7 @@ Use Local with a trusted llama-cli and GGUF. Read [model compatibility](MODEL_CO
 ### Reuse a local model
 
 Choose Local → Scan local folder to list existing GGUF and llama-cli candidates. Review the selected paths, estimate memory and explicitly approve a one-shot completion. This workflow does not require a download. Use Chat → model picker → Connect instead for conversation history with a trusted running loopback server. See [model compatibility](MODEL_COMPATIBILITY.md) for limits.
+
+### Work without starting a chat
+
+With an encrypted vault, open the project button in the sidebar or use Memory, Tasks or Research. Enter a project name and choose Open or create. List projects shows the first 100 eligible identifiers. Tasks → Recent tasks shows up to 50 latest entries. Review events and confirm cancellation for pending work. No unattended execution is enabled. Research returns literal excerpts from text you stored.

@@ -79,6 +79,28 @@ impl Store {
         })?;
         rows.collect()
     }
+    /// Register an empty workspace without manufacturing a conversation.
+    pub fn ensure_project(&self, p: &str) -> Result<()> {
+        if p.trim().is_empty() || p.trim() != p || p.len() > 200 || p.chars().any(char::is_control)
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.0.execute(
+            "INSERT INTO project(id,name) VALUES(?1,?1) ON CONFLICT(id) DO NOTHING",
+            [p],
+        )?;
+        Ok(())
+    }
+    pub fn projects(&self) -> Result<Vec<String>> {
+        let mut q = self.0.prepare("SELECT id FROM project WHERE length(CAST(id AS BLOB)) BETWEEN 1 AND 200 ORDER BY id LIMIT 100")?;
+        let rows = q.query_map([], |r| r.get(0))?;
+        rows.collect()
+    }
+    pub fn recent_tasks(&self, p: &str) -> Result<Vec<(i64, String, String)>> {
+        let mut q = self.0.prepare("SELECT id,state,substr(description,1,240) FROM task WHERE project_id=?1 ORDER BY id DESC LIMIT 50")?;
+        let rows = q.query_map([p], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
     pub fn create(&mut self, p: &str, s: &str, title: &str) -> Result<()> {
         let tx = self.0.transaction()?;
         tx.execute(

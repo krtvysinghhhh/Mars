@@ -316,6 +316,9 @@ fn run() -> Result<(), String> {
                 ("draft", [s]) => db.draft(p, s).map(|x| json!(x)),
                 ("recover", [s]) => db.close_turn(p, s, None, true).map(|_| json!(true)),
                 ("discard", [s]) => db.close_turn(p, s, None, false).map(|_| json!(true)),
+                ("open-project", []) => db.ensure_project(p).map(|_|json!(true)),
+                ("projects", []) => db.projects().map(|x|json!(x)),
+                ("tasks", []) => db.recent_tasks(p).map(|x|json!(x)),
                 ("memories", []) => db.memories(p, now()?).map(|x| json!(x)),
                 ("schedule", [due, priority, dep]) => db
                     .enqueue(

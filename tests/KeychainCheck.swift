@@ -39,7 +39,7 @@ struct KeychainCheck {
             let created = try await perform(runner, ["db", file, "demo", "create", "fixture"])
             precondition(created == "true")
             let saved = try await perform(runner, ["db", file, "demo", "remember", "fixture"], input: token)
-            precondition(saved == "true")
+            precondition(saved == "Preference saved.")
             let copied = try await perform(runner, ["backup", file, backup])
             precondition(copied.hasPrefix("Encrypted backup verified."))
         case "reopen":

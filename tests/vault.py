@@ -52,6 +52,28 @@ class Vault(unittest.TestCase):
                 conn.execute("INSERT INTO draft(session_id,body) VALUES('s',?)", (MARK,))
         conn.close()
 
+    def test_empty_projects_and_recent_tasks(self):
+        self.invoke("init", self.path)
+        self.assertTrue(self.db("open-project"))
+        self.assertTrue(self.db("open-project"))
+        self.assertFalse(self.db("sessions"))
+        self.invoke("db", self.path, "q", "open-project")
+        self.assertEqual(self.db("projects"), ["p", "q"])
+        for bad in ["", " ", "p\nq", "x"*201]:
+            self.invoke("db", self.path, bad, "open-project", fail=True)
+        self.db("remember", "theme", data=MARK)
+        self.db("import", "Local", data=MARK)
+        self.assertEqual(self.db("cite", MARK)[0][2], MARK)
+        task = self.db("schedule", "0", "0", "-", data=MARK*20)
+        self.assertEqual(self.db("tasks"), [[task, "waiting", (MARK*20)[:240]]])
+        for args in [("tasks",), ("events", str(task)), ("cite", MARK), ("memories",)]:
+            self.assertFalse(self.invoke("db", self.path, "q", *args))
+        self.assertFalse(self.invoke("db", self.path, "q", "finish", str(task), "cancelled", data="cancel"))
+        self.assertTrue(self.db("finish", str(task), "cancelled", data="cancel"))
+        self.assertEqual(self.db("events", str(task)), ["waiting", "cancelled"])
+        self.assertEqual(self.db("tasks")[0][1], "cancelled")
+        self.assertNotIn(MARK.encode(), self.path.read_bytes())
+
     def test_encrypt_reopen_and_credentials(self):
         self.invoke("init", self.path)
         self.db("create", "s", data=MARK)

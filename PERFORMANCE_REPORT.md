@@ -137,3 +137,7 @@ RSS can double count shared pages. Sample startup latency to first usable window
 ## CPU fixture after catalog integration
 
 Five Linux x86_64 runs of scripts/bench_direct.py using llama.cpp b5401 and the existing 1,185,376-byte stories.gguf produced medians of 145.467 ms to first output, 1,366.247 ms wall time and 269.82 decode steps/s. [Raw samples](reports/linux-catalog-fixture.json) include the digest, planner output and worker timings. These numbers describe only the tiny CPU protocol fixture. They cannot establish M2 performance, app startup, chat-model speed or the client memory budget.
+
+## Encrypted search on the project workflow revision
+
+[Thirty Linux x86_64 release samples](reports/linux-project-search.json) on 100,000 synthetic messages passed the separate encrypted_search_profile test. Median unlock was 3.731 ms, first query 15.5885 ms, repeated query 5.926 ms, close 4.3595 ms and fresh process 49.047 ms. Maximum first query reached 310.689 ms and maximum fresh process reached 308.048 ms. The plan uses FTS, a message primary key lookup, session index and temporary ordering. The host showed substantial variability. These are distinct timed paths on a shared machine. No durability or encryption settings were relaxed.

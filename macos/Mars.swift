@@ -146,20 +146,23 @@ final class Runner: ObservableObject {
         }
     }
     @Published var timeline: [TimelineMessage] = []
-    struct Match: Identifiable, Decodable {
+    struct WorkspaceRow: Identifiable, Decodable {
         let id: Int64
-        let session: String
+        let label: String
         let excerpt: String
         init(from decoder: Decoder) throws {
             var row = try decoder.unkeyedContainer()
             id = try row.decode(Int64.self)
-            session = try row.decode(String.self)
+            label = try row.decode(String.self)
             excerpt = try row.decode(String.self)
         }
     }
-    @Published var matches: [Match]? = nil
+    @Published var matches: [WorkspaceRow]? = nil
     @Published var showResult = false
     @Published var openedBranch: String?
+    @Published var openedProject: String?
+    @Published var projectIDs: [String] = []
+    @Published var tasks: [WorkspaceRow] = []
     private var scopeRevision = 0
 
     func resetScope() {
@@ -168,6 +171,9 @@ final class Runner: ObservableObject {
         sessions = []
         timeline = []
         openedBranch = nil
+        openedProject = nil
+        projectIDs = []
+        tasks = []
         output = ""
         usage = ""
         errorText = ""
@@ -246,6 +252,50 @@ final class Runner: ObservableObject {
         }
         run(args, input: message, cloud: cloud)
         if active { attachment = nil }
+    }
+
+    private func workspaceResult(_ args: [String], _ data: Data) -> String? {
+        let decoder = JSONDecoder()
+        do {
+            switch args[3] {
+            case "open-project":
+                guard try decoder.decode(Bool.self, from: data) else { return "Project unavailable." }
+                openedProject = args[2]
+                return "Project ready."
+            case "projects":
+                projectIDs = try decoder.decode([String].self, from: data)
+                return projectIDs.isEmpty ? "No saved projects." : "Choose a saved project from the menu."
+            case "tasks":
+                tasks = try decoder.decode([WorkspaceRow].self, from: data)
+                return tasks.isEmpty ? "No tasks in this project." : "Latest \(tasks.count) tasks."
+            case "schedule":
+                let id = try decoder.decode(Int64.self, from: data)
+                tasks = []
+                return "Task #\(id) queued for review. Nothing was executed."
+            case "finish":
+                tasks = []
+                return try decoder.decode(Bool.self, from: data) ? "Task cancelled." : "No pending task changed."
+            case "events":
+                let states = try decoder.decode([String].self, from: data)
+                return states.isEmpty ? "No events." : states.joined(separator: " → ")
+            case "memories":
+                let rows = try decoder.decode([[String]].self, from: data)
+                return rows.isEmpty ? "No active preferences." : rows.filter { $0.count == 3 }.map {
+                    "\($0[0]) · \($0[2])\n\($0[1])"
+                }.joined(separator: "\n\n")
+            case "remember": return try decoder.decode(Bool.self, from: data) ? "Preference saved." : "No change."
+            case "forget": return try decoder.decode(Bool.self, from: data) ? "Preference removed." : "No match."
+            case "import": return "Stored source #\(try decoder.decode(Int64.self, from: data))."
+            case "cite":
+                let rows = try decoder.decode([WorkspaceRow].self, from: data)
+                return rows.isEmpty ? "No matching excerpts." : rows.map {
+                    "[\($0.id)] \($0.label)\n\($0.excerpt)"
+                }.joined(separator: "\n\n")
+            default: return nil
+            }
+        } catch {
+            return "Unable to read the workspace result."
+        }
     }
 
     func run(_ args: [String], input: String = "", cloud: String? = nil) {
@@ -456,11 +506,15 @@ final class Runner: ObservableObject {
             } else if op == "chat" || op == "ask" {
                 usage = (try? JSONDecoder().decode(Counts.self, from: status))?.label ?? "Token usage unavailable"
                 if op == "chat" { chatRevision += 1 }
+            } else if op == "db", args.count >= 4, let result = workspaceResult(args, data) {
+                output = result
+            } else if op == "preview" {
+                output = (try? JSONDecoder().decode(String.self, from: data)) ?? "Cannot decode file preview."
             } else if op == "db", args.count == 7, ["fork-before", "branch"].contains(args[3]) {
                 openedBranch = args[5]
                 output = ""
             } else if op == "db", args.dropFirst(3).first == "find" {
-                matches = try? JSONDecoder().decode([Match].self, from: data)
+                matches = try? JSONDecoder().decode([WorkspaceRow].self, from: data)
                 if matches == nil { errorText = "Could not read search results." }
             } else if args.first == "db", args.dropFirst(3).first == "sessions" {
                 if let rows = try? JSONDecoder().decode([SessionItem].self, from: data) {
@@ -1175,7 +1229,9 @@ struct Workspace: View {
     @State private var mode: ChatMode = .prompt
     @State private var confirmAttachment = false
     @State private var confirmRemoval = false
-    @State private var confirmDiscard = false
+    @State private var projectEntry = ""
+    @State private var cancelTask: Int64?
+    @State private var confirmForget = false
     @State private var network = false
     @State private var folder = ""
     @State private var localExecutable = ""
@@ -1223,6 +1279,9 @@ struct Workspace: View {
         .onChange(of: section) { _ in
             input = ""; field = ""; key = ""; network = false
             runner.catalog = nil
+            runner.tasks = []
+            runner.projectIDs = []
+            projectEntry = ""
             runner.output = ""; runner.timeline = []; runner.draftAvailable = false
             if section == "Chat" && !runner.active { loadConversation() }
         }
@@ -1249,12 +1308,18 @@ struct Workspace: View {
             reloadScope = runner.active
             input = ""
             searchTerm = ""
+            field = ""
+            cancelTask = nil
             didAutoSelect = false
             session = "chat-" + UUID().uuidString
         }
         .onChange(of: activeVault) { _ in
             didAutoSelect = false
             searchTerm = ""
+            field = ""
+            cancelTask = nil
+            projectEntry = ""
+            confirmForget = false
             runner.resetScope()
             queuedPrompt = nil
             reloadScope = runner.active
@@ -1277,6 +1342,12 @@ struct Workspace: View {
             if reloadScope {
                 reloadScope = false
                 loadConversation()
+                return
+            }
+            if let selected = runner.openedProject {
+                runner.openedProject = nil
+                project = selected
+                projectEntry = ""
                 return
             }
             if let fork = runner.openedBranch {
@@ -1355,7 +1426,7 @@ struct Workspace: View {
                             Button {
                                 runner.matches = nil
                                 searchTerm = ""
-                                selectSession(hit.session)
+                                selectSession(hit.label)
                             } label: {
                                 Text(hit.excerpt).lineLimit(3).multilineTextAlignment(.leading)
                             }.buttonStyle(.plain)
@@ -1369,6 +1440,9 @@ struct Workspace: View {
                     .padding(.top, 8)
             }
             Spacer()
+            Button { section = "Settings" } label: {
+                Label(project, systemImage: "folder").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(.plain).accessibilityLabel("Manage project " + project)
             settingsAccess
         }
         .padding(12)
@@ -1764,14 +1838,37 @@ struct Workspace: View {
         network = false
         runner.run(["attachment", url.deletingLastPathComponent().path, url.lastPathComponent])
     }
+    var projectControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("Current project", value: project)
+            HStack {
+                TextField("Project name", text: $projectEntry).accessibilityLabel("Project name")
+                Button("Open or create") {
+                    runner.run(["db", vault, projectEntry.trimmingCharacters(in: .whitespacesAndNewlines), "open-project"])
+                }.disabled(projectEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || projectEntry.utf8.count > 200)
+                Button("List projects") { runner.run(db + ["projects"]) }
+                if !runner.projectIDs.isEmpty {
+                    Menu("Switch") {
+                        ForEach(runner.projectIDs, id: \.self) { name in
+                            Button(name) { project = name; projectEntry = "" }
+                        }
+                    }
+                }
+            }
+            if !vaultExists { Text("Create an encrypted vault in Settings first.").font(.caption) }
+        }
+        .disabled(runner.active || !vaultExists)
+    }
+
     var workspacePage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(section).font(.title3.weight(.semibold))
+                if ["Tasks", "Research", "Memory"].contains(section) { projectControls }
                 Group {
                     controls
                 }
-                .disabled(runner.active)
+                .disabled(runner.active || (!vaultExists && ["Memory", "Research", "Tasks"].contains(section)))
                 if runner.active {
                     HStack { ProgressView().controlSize(.small); Button("Stop") { runner.stop() }.keyboardShortcut(.cancelAction) }
                 }
@@ -1791,7 +1888,7 @@ struct Workspace: View {
                 VaultControlsView(runner: runner, home: home)
                 Divider()
                 Text("Project").font(.headline)
-                TextField("Project name", text: $project).accessibilityLabel("Project")
+                projectControls
                 Text("Conversations are stored per project. Your current project is used for new chats.")
                     .font(.caption).foregroundColor(.secondary)
                 Divider()
@@ -2101,25 +2198,43 @@ struct Workspace: View {
             HStack {
                 Button("List") { runner.run(db + ["memories"]) }
                 Button("Save") { runner.run(db + ["remember",field], input: input) }
-                Button("Forget") { runner.run(db + ["forget",field]) }.disabled(field.isEmpty)
+                    .disabled(field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Forget…") { confirmForget = true }.disabled(field.isEmpty)
+                    .confirmationDialog("Forget this preference in \(project)?", isPresented: $confirmForget) {
+                        Button("Forget preference", role: .destructive) { runner.run(db + ["forget",field]) }
+                    }
             }
         case "Research":
             TextField("Document title or search term", text: $field)
             HStack {
                 Button("Store text") { runner.run(db + ["import",field], input: input) }
+                    .disabled(field.isEmpty || input.isEmpty)
                 Button("Find excerpts") { runner.run(db + ["cite",field]) }
             }
         case "Tasks":
-            TextField("Task ID", text: $field)
+            Text("Manual review queue. Tasks never run automatically.").font(.caption)
             HStack {
                 Button("Queue for review") { runner.run(db + ["schedule","0","0","-"],input: input) }
-                Button("Events") { runner.run(db + ["events",field]) }
-                Button("Cancel task") { runner.run(db + ["finish",field,"cancelled"],input: "User cancelled") }
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Recent tasks") { runner.run(db + ["tasks"]) }
             }
-            Button("Discard draft") { confirmDiscard = true }
-                .confirmationDialog("Discard the partial reply in \(session)?", isPresented: $confirmDiscard) {
-                    Button("Discard reply", role: .destructive) { runner.run(db + ["discard", session]) }
+            ForEach(runner.tasks) { task in
+                HStack {
+                    Text("#\(task.id) · \(task.label)").font(.caption)
+                    Text(verbatim: task.excerpt).lineLimit(3)
+                    Spacer()
+                    Button("Events") { runner.run(db + ["events", String(task.id)]) }
+                    if task.label == "waiting" || task.label == "running" {
+                        Button("Cancel…") { cancelTask = task.id }
+                    }
                 }
+                .confirmationDialog("Cancel task #\(task.id)?", isPresented: Binding(
+                    get: { cancelTask == task.id }, set: { if !$0 { cancelTask = nil } })) {
+                    Button("Cancel task", role: .destructive) {
+                        runner.run(db + ["finish", String(task.id), "cancelled"], input: "User cancelled")
+                    }
+                }
+            }
         case "Code":
             Button("Choose project directory") {
                 let panel = NSOpenPanel()

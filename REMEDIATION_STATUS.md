@@ -1,6 +1,6 @@
 # Acceptance scorecard
 
-Linux verification covers 71 automated checks and 27 release repeats. Hosted macOS and Ubuntu passed the routing and conversation update at 07b3e8f. Later native changes require their own CI evidence. See MACOS_VALIDATION_REPORT.md for historical physical checks. The scores do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
+Linux verification covers 72 automated checks, 28 release repeats and a separate encrypted profile. Hosted macOS and Ubuntu passed the routing and conversation update at 07b3e8f. Later native changes require their own CI evidence. See MACOS_VALIDATION_REPORT.md for historical physical checks. The scores do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
 
 | Area | /100 | Demonstrated | Open gates |
 |---|---:|---|---|
