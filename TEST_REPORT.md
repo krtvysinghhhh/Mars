@@ -119,3 +119,7 @@ The local catalog revision passed Linux formatting, Clippy with warnings denied,
 ## Project and task review
 
 The Linux suite passed 72 distinct tests (34 Rust, 5 storage, 11 CLI, 17 vault, 2 attachment and 3 process accounting) plus 28 optimized repeats and protocol replay. The separately opted-in 100,000-message encrypted profile also passed. The new vault test creates two projects without sessions, checks invalid identifiers, saves a preference and research source, bounds task previews, verifies cross-project denial and confirms cancellation events. Swift harness cases exercise presentation and task operations. See current hosted checks for their result.
+
+## Canonical local directory regression
+
+At 565acaf the hosted Mac build reached RunnerCheck.swift line 125 and failed the catalog membership check. The Rust walker requires a canonical POSIX root. Foundation can present /private/var via /var. The native picker now sends realpath output and leaves the Rust no-follow policy intact. The harness checks the exact physical model and executable paths for both the temporary directory and a directory alias, rejects traversal through the inner link and clears stale results after a missing folder. Swift checks require the new hosted run.

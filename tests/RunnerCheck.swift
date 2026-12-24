@@ -120,10 +120,21 @@ struct RunnerCheck {
         let executable = dir.appendingPathComponent("llama-cli").path
         let q4 = dir.appendingPathComponent("q4.gguf").path
         let q6 = dir.appendingPathComponent("q6.gguf").path
-        runner.run(["local-catalog", dir.resolvingSymlinksInPath().path])
-        try await finish(runner)
-        precondition(runner.catalog?.models.contains(URL(fileURLWithPath: model).resolvingSymlinksInPath().path) == true)
-        precondition(runner.catalog?.tools.contains(URL(fileURLWithPath: executable).resolvingSymlinksInPath().path) == true)
+        // Python passes a POSIX-canonical temporary directory. Compare against
+        // that exact spelling, including /private on hosts that alias /var.
+        let physical = (file as NSString).deletingLastPathComponent
+        let alias = dir.appendingPathComponent("parent-alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: dir)
+        for root in [dir.resolvingSymlinksInPath(), alias] {
+            runner.scanFolder(root)
+            try await finish(runner)
+            guard let catalog = runner.catalog else { fatalError("Catalog unavailable: " + runner.output) }
+            precondition(catalog.models.contains(physical + "/probe.gguf"), "Missing canonical model")
+            precondition(catalog.tools.contains(physical + "/llama-cli"), "Missing canonical executable")
+            precondition(!catalog.models.contains(where: { $0.contains("/parent-alias/") }))
+        }
+        runner.scanFolder(dir.appendingPathComponent("absent"))
+        precondition(!runner.active && runner.catalog == nil)
         runner.run(["gguf-select", "8589934592", q4, q6])
         try await finish(runner)
         precondition(runner.localModel == q6 && runner.output.contains("Q6_K"))

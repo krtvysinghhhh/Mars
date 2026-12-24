@@ -120,6 +120,22 @@ final class Runner: ObservableObject {
         let tools: [String]
         let partial: Bool
     }
+    // Foundation may present /private/var/... as /var/... even after
+    // resolvingSymlinksInPath. The no-follow walker requires POSIX paths.
+    func scanFolder(_ url: URL) {
+        guard !active else { return }
+        catalog = nil
+        guard url.isFileURL, let resolved = Darwin.realpath(url.path, nil) else {
+            output = "Cannot resolve this local directory."
+            return
+        }
+        defer { free(resolved) }
+        guard let path = String(validatingUTF8: resolved), path != "/" else {
+            output = "Choose a local model directory."
+            return
+        }
+        run(["local-catalog", path])
+    }
     @Published var catalog: LocalCatalog?
     @Published var localModel = ""
     // Runner is MainActor-isolated. Reserve before returning to the event loop.
@@ -2097,7 +2113,7 @@ struct Workspace: View {
         panel.resolvesAliases = false
         panel.message = "Choose a trusted local model folder. Mars lists GGUF files and llama-cli executables up to four folders deep. No downloads or execution."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        runner.run(["local-catalog", url.resolvingSymlinksInPath().path])
+        runner.scanFolder(url)
     }
 
     @ViewBuilder var catalogControls: some View {
