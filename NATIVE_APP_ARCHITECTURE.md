@@ -61,3 +61,5 @@ unlocked vault open and add lifecycle/supervision surface for little measured be
 - No Instruments/Xcode validation has run on this host: only Command Line Tools are installed,
   and the local Swift frontend lacks the SwiftUI macro plugin. Hosted macOS CI is the compile
   gate for Swift changes; physical-Hardware gates remain open (see MACOS_VALIDATION_REPORT.md).
+
+Folder discovery and GGUF planning use the existing framed helper protocol. Results are held in the window's runner and the catalog is cleared on section changes. Direct completion remains a one-shot raw prompt pipe. Each workspace owns a separate runner. A process-wide notification invalidates removed sessions for matching vault and project windows after the recovery operation succeeds.

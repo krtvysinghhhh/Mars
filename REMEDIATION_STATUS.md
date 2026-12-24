@@ -1,6 +1,6 @@
 # Acceptance scorecard
 
-Linux verification covers the current renderer branch’s backend and 70 automated checks. The previous hosted macOS baseline includes 5f6af94. Later native changes require their own CI evidence. See MACOS_VALIDATION_REPORT.md for historical physical checks. The scores do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
+Linux verification covers 71 automated checks and 27 release repeats. Hosted macOS and Ubuntu passed the routing and conversation update at 07b3e8f. Later native changes require their own CI evidence. See MACOS_VALIDATION_REPORT.md for historical physical checks. The scores do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
 
 | Area | /100 | Demonstrated | Open gates |
 |---|---:|---|---|
@@ -36,3 +36,5 @@ The alias fix passed push 51223418860. Hosted pushes 51224535520 and 51224850868
 6. Complete soak tests, independent security and license reviews, signing and update verification before any stable decision.
 
 The b52d372 Mac PR job failed in the temporary reply assertion. The fix at 66bce42 preserves intentional whitespace and passed the hosted Mac harness at 5f6af94 in job 158678994603. The sidecar and writer regressions at 4166b0f strengthen existing storage coverage. No new gate is awarded for these fixes or for host-only profiling. See [live PR checks](https://github.com/krtvysinghhhh/Mars/pull/1/checks) for the latest platform results.
+
+The folder scan discovers candidates in an explicitly selected directory. It cannot independently verify compatible runtimes, a signed catalog or accelerated execution. No additional acceptance gate is awarded. The reference Mac, current model files, Instruments, authorized cloud API accounts and distribution signing identity are unavailable here. The renderer, direct scan and credential controls require the latest hosted and physical validation.

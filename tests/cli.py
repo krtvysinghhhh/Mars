@@ -26,6 +26,33 @@ class CLI(unittest.TestCase):
             conn.execute("INSERT INTO message(session_id,role,body) VALUES ('s','user','v1')")
         conn.close()
 
+    def test_catalog(self):
+        root = (self.root / "AI").resolve()
+        folder = root / "models"
+        folder.mkdir(parents=True)
+        model = folder / "Qwen.GGUF"
+        model.write_bytes(bytes(24))
+        tool = root / "llama-cli"
+        tool.write_text("#!/bin/sh\ntouch SHOULD_NOT_RUN")
+        tool.chmod(0o700)
+        (root / ".hidden.gguf").write_bytes(bytes(24))
+        (root / "ggml-vocab-only.gguf").write_bytes(bytes(24))
+        (root / "short.gguf").write_bytes(b"GGUF")
+        (root / "alias.gguf").symlink_to(model)
+        (root / "loop").symlink_to(root)
+        os.mkfifo(root / "pipe.gguf")
+        def scan():
+            return json.loads(subprocess.check_output([BIN, "local-catalog", root], cwd=root, timeout=5))
+        self.assertEqual(scan(), {"models": [str(model)], "tools": [str(tool)], "partial": False})
+        self.assertFalse((root / "SHOULD_NOT_RUN").exists())
+        for i in range(70):
+            (root / f"{i}.gguf").write_bytes(bytes(24))
+        listing = scan()
+        self.assertTrue(listing["partial"])
+        self.assertEqual(len(listing["models"]) + len(listing["tools"]), 64)
+        self.assertNotEqual(subprocess.run([BIN, "local-catalog", root / "loop"],
+                                           capture_output=True, timeout=5).returncode, 0)
+
     def call(self, *args, text=""):
         return json.loads(subprocess.check_output(
             [BIN, "db", self.db, "p", *args], input=text, text=True, timeout=10))

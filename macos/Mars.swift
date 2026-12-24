@@ -20,7 +20,15 @@ enum Credentials {
          kSecAttrAccount as String: name]
     }
 
+    static func valid(_ key: String) -> Bool {
+        (1...8192).contains(key.utf8.count) && key.utf8.allSatisfy { (33...126).contains($0) }
+    }
+
     static func put(_ name: String, _ key: String) -> OSStatus {
+        #if MARS_RUNNER_TEST || MARS_UI_TEST
+        return errSecInteractionNotAllowed
+        #else
+        guard key.isEmpty || valid(key) else { return errSecParam }
         let search = query(name)
         if key.isEmpty { return SecItemDelete(search as CFDictionary) }
         let value = [kSecValueData as String: Data(key.utf8)]
@@ -29,15 +37,20 @@ enum Credentials {
         var attributes = search.merging(value) { _, new in new }
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(attributes as CFDictionary, nil)
+        #endif
     }
 
     static func get(_ name: String) -> String? {
+        #if MARS_RUNNER_TEST || MARS_UI_TEST
+        return nil
+        #else
         var q = query(name)
         q[kSecReturnData as String] = true
         var result: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
               let data = result as? Data else { return nil }
         return String(data: data, encoding: .utf8)
+        #endif
     }
 }
 
@@ -102,6 +115,12 @@ final class Runner: ObservableObject {
     @Published var output = ""
     @Published var usage = ""
 
+    struct LocalCatalog: Decodable {
+        let models: [String]
+        let tools: [String]
+        let partial: Bool
+    }
+    @Published var catalog: LocalCatalog?
     @Published var localModel = ""
     // Runner is MainActor-isolated. Reserve before returning to the event loop.
     private static var directWorker: Process?
@@ -250,6 +269,7 @@ final class Runner: ObservableObject {
         let localWorker = op == "gguf-stdin"
         let planning = op == "gguf-plan"
         let selecting = op == "gguf-select"
+        if op == "local-catalog" { catalog = nil }
         if selecting { localModel = "" }
         if localWorker && Self.directWorker != nil {
             output = "A local model is running in another window. Stop it or wait for completion."
@@ -287,7 +307,7 @@ final class Runner: ObservableObject {
             bytes.resetBytes(in: 0..<bytes.count)
         }
         if let provider = cloud {
-            guard let token = Credentials.get(provider), (1...8192).contains(token.utf8.count) else {
+            guard let token = Credentials.get(provider), Credentials.valid(token) else {
                 errorText = "Save a valid provider key first."
                 output = errorText
                 return
@@ -306,9 +326,9 @@ final class Runner: ObservableObject {
         packet.append(header)
         packet.append(secrets)
         packet.append(contentsOf: input.utf8)
-        if localWorker || planning {
+        if localWorker {
             // Direct llama.cpp consumes a raw pipe and takes over the helper PID.
-            packet = localWorker ? Data(input.utf8) : Data()
+            packet = Data(input.utf8)
             process.arguments = args
         } else {
             process.arguments = ["--native"]
@@ -395,7 +415,7 @@ final class Runner: ObservableObject {
                 runSerial += 1
             }
             guard scopeRevision == scope else { return }
-            let structured = auxiliary || discovering || selecting || planning || op == "attachment"
+            let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachment"
                 || (op == "db" && args.dropFirst(3).first == "find")
             output = structured ? "" : String(decoding: data, as: UTF8.self)
             if selecting && process.terminationStatus != 0 {
@@ -415,6 +435,12 @@ final class Runner: ObservableObject {
             } else if op == "attachment" {
                 attachment = try? JSONDecoder().decode(String.self, from: data)
                 output = attachment ?? "Unable to read this attachment."
+            } else if op == "local-catalog" {
+                catalog = try? JSONDecoder().decode(LocalCatalog.self, from: data)
+                if let catalog {
+                    output = "Found \(catalog.models.count) model candidates and \(catalog.tools.count) llama-cli candidates."
+                    if catalog.partial { output += " Partial scan. Choose a smaller folder to inspect more files." }
+                } else { output = "Cannot read the folder results." }
             } else if planning || selecting {
                 if let info = try? JSONDecoder().decode(ModelPlan.self, from: data) {
                     let bytes = ByteCountFormatter.string(fromByteCount: info.estimate, countStyle: .memory)
@@ -756,6 +782,7 @@ struct SettingsView: View {
     let home: URL
     @State private var settingsProvider = "local"
     @State private var settingsKey = ""
+    @State private var confirmKeyRemoval = false
     let localProviders = ["local", "ollama", "lmstudio"]
     let remoteProviders = ["anthropic", "openai", "gemini", "xai", "groq", "deepseek", "mistral", "openrouter", "together", "fireworks", "huggingface"]
     var body: some View {
@@ -768,20 +795,34 @@ struct SettingsView: View {
                 Picker("Provider", selection: $settingsProvider) {
                     ForEach(localProviders + remoteProviders, id: \.self) { Text($0).tag($0) }
                 }
+                .onChange(of: settingsProvider) { _ in
+                    settingsKey = ""
+                    runner.models = []
+                    runner.output = ""
+                }
                 if remoteProviders.contains(settingsProvider) {
                     SecureField("API key", text: $settingsKey)
                     HStack {
                         Button("Save in Keychain") { saveSettingsKey() }.disabled(settingsKey.isEmpty)
-                        Button("Remove key") { settingsKey = ""; saveSettingsKey() }
+                        Button("Remove key") { confirmKeyRemoval = true }
+                            .confirmationDialog("Remove the saved key for \(settingsProvider)?", isPresented: $confirmKeyRemoval) {
+                                Button("Remove key", role: .destructive) { settingsKey = ""; saveSettingsKey() }
+                            }
+                        Button("Check saved key") {
+                            runner.run(["models", settingsProvider], cloud: settingsProvider)
+                        }.disabled(!settingsKey.isEmpty)
                     }
-                    Text("Cloud requests use this Mac’s Keychain entry and are sent only after your explicit consent in the conversation.")
+                    Text("Checking requests the model list using the saved key. No conversation is sent. A successful list does not confirm chat access.")
                         .font(.caption).foregroundColor(.secondary)
                 } else {
                     Text("Local providers run on this Mac or your chosen loopback server and need no key.")
                         .font(.caption).foregroundColor(.secondary)
                 }
+                if !runner.output.isEmpty { Text(runner.output).font(.callout).lineLimit(3) }
                 Spacer()
             }
+            .disabled(runner.active)
+            .onDisappear { settingsKey = "" }
             .padding(20)
             .tabItem { Label("Providers", systemImage: "key") }
             VStack(alignment: .leading, spacing: 6) {
@@ -818,6 +859,7 @@ struct SettingsView: View {
             .font(.callout)
     }
     func saveSettingsKey() {
+        runner.models = []
         let status = Credentials.put(settingsProvider, settingsKey)
         runner.output = status == errSecSuccess ? "Keychain updated." : "Keychain error \(status)"
         settingsKey = ""
@@ -1098,6 +1140,7 @@ struct Workspace: View {
     @SceneStorage("mars.provider") private var provider = UserDefaults.standard.string(forKey: "lastProvider") ?? "local"
     @SceneStorage("mars.model") private var model = UserDefaults.standard.string(forKey: "lastModel") ?? ""
     @State private var key = ""
+    @State private var confirmKeyRemoval = false
     @SceneStorage("mars.section") private var section = "Chat"
     @SceneStorage("mars.project") private var project = "personal"
     @SceneStorage("mars.session") private var session = "first"
@@ -1179,6 +1222,7 @@ struct Workspace: View {
         .sheet(isPresented: $showPalette) { palette }
         .onChange(of: section) { _ in
             input = ""; field = ""; key = ""; network = false
+            runner.catalog = nil
             runner.output = ""; runner.timeline = []; runner.draftAvailable = false
             if section == "Chat" && !runner.active { loadConversation() }
         }
@@ -1760,8 +1804,19 @@ struct Workspace: View {
                     SecureField("API key", text: $key)
                     HStack {
                         Button("Save in Keychain") { save(key) }.disabled(key.isEmpty)
-                        Button("Remove key") { save("") }
-                    }
+                        Button("Remove key") { confirmKeyRemoval = true }
+                            .confirmationDialog("Remove the saved key for \(provider)?", isPresented: $confirmKeyRemoval) {
+                                Button("Remove key", role: .destructive) { save("") }
+                            }
+                        Button("Check saved key and list models") {
+                            network = false
+                            runner.run(["models", provider], cloud: provider)
+                        }.disabled(!key.isEmpty || runner.active)
+                    }.disabled(runner.active)
+                }
+                if remote.contains(provider) {
+                    Text("Checking contacts the selected provider using its saved key. No chat or history is sent. A model list does not confirm chat access.")
+                        .font(.caption).foregroundColor(.secondary)
                 }
                 Divider()
                 Text("Advanced").font(.headline)
@@ -1938,6 +1993,42 @@ struct Workspace: View {
         runner.output = status == errSecSuccess ? "Keychain updated." : "Keychain error \(status)"
         key = ""
     }
+    func scanLocalFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.resolvesAliases = false
+        panel.message = "Choose a trusted local model folder. Mars lists GGUF files and llama-cli executables up to four folders deep. No downloads or execution."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        runner.run(["local-catalog", url.resolvingSymlinksInPath().path])
+    }
+
+    @ViewBuilder var catalogControls: some View {
+        HStack {
+            Button("Scan local folder…") { scanLocalFolder() }
+            if let catalog = runner.catalog {
+                if !catalog.models.isEmpty {
+                    Menu("Found models") {
+                        ForEach(catalog.models, id: \.self) { path in
+                            Button(path) {
+                                runner.localModel = path
+                                runner.run(["gguf-plan", path, String(ProcessInfo.processInfo.physicalMemory)])
+                            }
+                        }
+                    }
+                }
+                if !catalog.tools.isEmpty {
+                    Menu("Found tools") {
+                        ForEach(catalog.tools, id: \.self) { path in
+                            Button(path) { localExecutable = path }
+                        }
+                    }
+                }
+                Button("Clear list") { runner.catalog = nil }
+            }
+        }
+    }
+
     func chooseLocal(engine: Bool) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = !engine
@@ -1970,6 +2061,7 @@ struct Workspace: View {
         let memory = String(ProcessInfo.processInfo.physicalMemory)
         Text("Temporary text completion. Only run a trusted llama-cli. It runs with your account permissions. No history or cloud fallback.")
             .font(.callout)
+        catalogControls
         HStack {
             Button("Choose llama-cli…") { chooseLocal(engine: true) }
             Text(localExecutable).lineLimit(1).truncationMode(.middle)

@@ -109,3 +109,9 @@ This is a real CPU protocol check with a tiny fixture. It provides no Qwen, Bons
 ## Renderer and resource accounting
 
 Linux verification passed 70 distinct automated tests including three RSS checks, 26 release repeats and the native protocol replay. The two-port llama.cpp CPU smoke test passed again. Shell syntax passed for profile_macos.sh. Swift harness additions exercise unfinished code fences, pipe tables, mathematical substitutions, bounded fallback and clearing deleted conversation matches. These require a successful hosted Mac run. Physical rendering, accessibility and launch measurements remain open.
+
+## Local discovery and provider settings
+
+Hosted push runs [51593232653](https://github.com/krtvysinghhhh/Mars/actions/runs/51593232653) and [51594111149](https://github.com/krtvysinghhhh/Mars/actions/runs/51594111149) passed Ubuntu and macOS at 8a97b4a and 07b3e8f respectively. These runs precede renderer and catalog changes.
+
+The local catalog revision passed Linux formatting, Clippy with warnings denied, 34 Rust tests (one optional benchmark ignored), 5 storage, 11 CLI, 16 vault, 2 attachment and 3 RSS tests. Total 71 plus 27 release repeats, a framed replay including catalog and planning, and two loopback llama.cpp CPU server runs. Tests cover over-limit results, links, hidden entries, a FIFO, executable non-invocation and known vocabulary-only fixtures. Scanning the existing development tools found stories.gguf and llama-cli and reported partial traversal. The scan initially included 16 vocabulary files before the filter. Native UI and Keychain checks require the matching Mac job.

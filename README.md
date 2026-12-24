@@ -97,3 +97,7 @@ Saved messages include this text in history and encrypted exports. Temporary ski
 ### Direct inference
 
 Use Local with a trusted llama-cli and GGUF. Read [model compatibility](MODEL_COMPATIBILITY.md) before running an executable. The worker has your account permissions. Metal is experimental.
+
+### Reuse a local model
+
+Choose Local → Scan local folder to list existing GGUF and llama-cli candidates. Review the selected paths, estimate memory and explicitly approve a one-shot completion. This workflow does not require a download. Use Chat → model picker → Connect instead for conversation history with a trusted running loopback server. See [model compatibility](MODEL_COMPATIBILITY.md) for limits.

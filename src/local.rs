@@ -169,3 +169,8 @@ pub fn select_variant(files: &[&str], memory: u64) -> io::Result<(usize, Plan, &
     }
     best.ok_or_else(|| io::ErrorKind::Unsupported.into())
 }
+
+#[cfg(unix)]
+mod catalog;
+#[cfg(unix)]
+pub use catalog::catalog;

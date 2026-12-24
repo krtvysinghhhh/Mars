@@ -133,3 +133,7 @@ instance, no helper running, window open on the chat screen.
 Run sh scripts/profile_macos.sh on the M2. Sampling now follows the launched PID immediately for five seconds and then for 60 seconds at idle. A failed sample or an RSS budget breach returns a nonzero status. Capture active scenarios separately with python3 scripts/client_rss.py PID --seconds 300. The RSS report separates Mars, non-inference descendants and descendant llama-cli or llama-server trees. Combined peaks use simultaneous samples. External servers and detached processes require separate Instruments tracking.
 
 RSS can double count shared pages. Sample startup latency to first usable window, navigation, compressed memory, app and helper physical footprints and orphan processes in Instruments. Short peaks can fall between samples. The historical transient was 127,280 KB RSS with about 57 MB physical footprint. Its cause remains open. The current Linux host supplies no new Mac measurements.
+
+## CPU fixture after catalog integration
+
+Five Linux x86_64 runs of scripts/bench_direct.py using llama.cpp b5401 and the existing 1,185,376-byte stories.gguf produced medians of 145.467 ms to first output, 1,366.247 ms wall time and 269.82 decode steps/s. [Raw samples](reports/linux-catalog-fixture.json) include the digest, planner output and worker timings. These numbers describe only the tiny CPU protocol fixture. They cannot establish M2 performance, app startup, chat-model speed or the client memory budget.

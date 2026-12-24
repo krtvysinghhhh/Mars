@@ -117,8 +117,10 @@ fn run() -> Result<(), String> {
         match operation {
             Some("db" | "chat" | "init" | "backup" | "restore" | "verify" | "migrate")
                 if private => {}
-            Some("models" | "ask" | "download" | "preview" | "attachment" | "gguf-select")
-                if !private => {}
+            Some(
+                "models" | "ask" | "download" | "preview" | "attachment" | "gguf-select"
+                | "local-catalog" | "gguf-plan",
+            ) if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
     }
@@ -231,6 +233,11 @@ fn run() -> Result<(), String> {
             usage_report(usage);
         }
 
+        #[cfg(unix)]
+        ["local-catalog", folder]=>{
+            let listing=mars_core::local::catalog(folder.as_ref()).map_err(|_|"Cannot scan this local folder")?;
+            println!("{listing}");
+        }
         #[cfg(unix)]
         ["gguf-select", memory, files @ ..]=>{
             let (index, plan, label) = mars_core::local::select_variant(files, memory.parse().map_err(|_|"Invalid memory")?)

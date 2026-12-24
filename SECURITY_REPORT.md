@@ -58,3 +58,9 @@ Each chat window owns a separate Swift runner. Provider and model selections are
 ## Native display boundary
 
 Inline Markdown strips link actions. Fenced code and table cells are display data. External loopback servers may relay content and must be trusted separately. A successful removal invalidates in-process matches for that vault and project. Secure physical erasure and revocation of independent copies remain outside this operation. Review export and backup handling on a real Mac before using private data.
+
+## Folder scans and provider credentials
+
+The Unix catalog walks opened directories with no-follow flags and inspects file metadata without loading models. It does not establish executable provenance or protect a later path-based launch against changes in user-writable directories. Use a trusted private directory. The planner now takes the selected path via a framed request. Direct execution still exposes model and engine paths to the operating system.
+
+Both provider settings views clear unsaved secrets on provider selection changes and ask for confirmation before removing a saved key. Invalid control characters and overlong values are rejected. Runner and UI test builds disable real provider credential reads and writes. The separate hosted Keychain check uses a disposable namespace. Live provider access, signing stability and Keychain prompts after an upgrade require independent validation.

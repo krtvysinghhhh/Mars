@@ -33,3 +33,9 @@ Select two to eight trusted single-file GGUF quantizations of the same model in 
 The heuristic prioritizes larger planned context, then Q8_0, Q6_K, Q5_K_M, Q5_K_S, Q4_K_M, Q4_K_S, Q4_0 and Q3_K_M in order using llama.cpp b5401 file-type identifiers. Ties prefer the smaller estimate. This does not convert weights, download a model or measure quality. Choose one file to override the heuristic.
 
 Within one Mars app process all windows share one direct worker slot until the process exits and its output drains. Stop the current generation before switching models. Separate app instances, CLI invocations and external servers do not share this guard.
+
+## Finding existing files
+
+In Local, choose Scan local folder and select a trusted directory such as your AI folder. This only reads directory metadata. Mars lists candidate GGUF files and executable llama-cli files. The scan skips hidden entries, links, known ggml-vocab files and other devices. It stops at four levels below the chosen directory, 4,096 entries or 64 results. Narrow the selection for partial results. File names are hints. Choosing a model runs the metadata planner, which can reject unsupported architectures. Choosing a tool never executes it. Confirm the exact paths before approving a run. The one-shot engine exits after completion.
+
+For an already running server, use the Chat model picker and enter a port explicitly. Mars cannot unload a server owned by another application. No OpenCode settings or model downloads are required. MLX model directories and specialized quantizations need a compatible server or engine.

@@ -8,6 +8,9 @@ struct RunnerCheck {
     static func main() async throws {
         signal(SIGPIPE, SIG_IGN)
         let runner = Runner()
+        precondition(Credentials.valid("fixture-key"))
+        precondition(!Credentials.valid("fixture\nsecret") && !Credentials.valid(String(repeating: "A", count: 8193)))
+        precondition(Credentials.get("fixture") == nil && Credentials.put("fixture", "fake") != 0)
         precondition(MessageBlock.parse("```swift\nlet x = 1") == [.code("swift", "let x = 1")])
         precondition(MessageBlock.parse("|A|B|\n|---|---|\n|1|2|") == [.table([["A","B"],["1","2"]])])
         precondition(MessageBlock.math("x^2 \\leq \\pi") == "x² ≤ π")
@@ -93,6 +96,10 @@ struct RunnerCheck {
         let executable = dir.appendingPathComponent("llama-cli").path
         let q4 = dir.appendingPathComponent("q4.gguf").path
         let q6 = dir.appendingPathComponent("q6.gguf").path
+        runner.run(["local-catalog", dir.resolvingSymlinksInPath().path])
+        try await finish(runner)
+        precondition(runner.catalog?.models.contains(URL(fileURLWithPath: model).resolvingSymlinksInPath().path) == true)
+        precondition(runner.catalog?.tools.contains(URL(fileURLWithPath: executable).resolvingSymlinksInPath().path) == true)
         runner.run(["gguf-select", "8589934592", q4, q6])
         try await finish(runner)
         precondition(runner.localModel == q6 && runner.output.contains("Q6_K"))
