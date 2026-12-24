@@ -8,9 +8,20 @@ struct RunnerCheck {
     static func main() async throws {
         signal(SIGPIPE, SIG_IGN)
         let runner = Runner()
+        let unicode = Data("a🌙".utf8)
+        for n in 1...4 { precondition(Runner.prefixEnd(Data(unicode.prefix(n)), from: 0) == 1) }
+        precondition(Runner.prefixEnd(unicode, from: 1) == 5)
+        precondition(Runner.prefixEnd(Data([255, 65]), from: 0) == 2)
         let file = CommandLine.arguments[1]
         let db = ["db", file, "demo"]
-        let provider = CommandLine.arguments[2]
+        let address = CommandLine.arguments[2]
+        guard let provider = ModelRoute.loopback(String(address.dropFirst(6))) else { fatalError("Invalid port") }
+        precondition(provider == address)
+        precondition(ModelRoute.recent(provider + "|model:tag") == [provider, "model:tag"])
+        precondition(ModelRoute.recent("ollama:model:tag") == ["ollama", "model:tag"])
+        for invalid in ["0", "65536", "-1", "127.0.0.1:80", "80/path", "+8080", ""] {
+            precondition(ModelRoute.loopback(invalid) == nil)
+        }
         let chat = ["chat", file, "demo", "session", provider, "fixture"]
         runner.run(chat, input: "refuse", cloud: "openai")
         precondition(!runner.active && runner.output == "Provider does not match the selected credential.")
@@ -29,6 +40,17 @@ struct RunnerCheck {
         try await finish(runner)
         precondition(runner.output == "reply 🌙")
         precondition(runner.usage == "Reported tokens · input 5 · output 3 · total 8")
+        runner.run(db + ["timeline", "session", String(Int64.max)])
+        try await finish(runner)
+        precondition(runner.timeline.count == 2 && runner.timeline.last?.body == "reply 🌙")
+        precondition(!runner.usage.isEmpty)
+        runner.run(db + ["find", "one"])
+        try await finish(runner)
+        precondition(runner.matches?.first?.session == "session")
+        runner.run(db + ["fork-before", "session", "chat-fork", String(runner.timeline[0].id)])
+        try await finish(runner)
+        precondition(runner.openedBranch == "chat-fork")
+        runner.openedBranch = nil
         runner.run(chat + ["--history"], input: "two")
         for _ in 0..<500 {
             if runner.output == "partial" || !runner.active { break }
@@ -93,6 +115,11 @@ struct RunnerCheck {
         runner.run(["verify", file])
         try await finish(runner)
         precondition(runner.output == "Vault checks passed.")
+        runner.run(db + ["timeline", "session", String(Int64.max)])
+        runner.resetScope()
+        try await finish(runner)
+        precondition(runner.timeline.isEmpty && runner.output.isEmpty && runner.matches == nil)
+        precondition(other.output == "restarted")
         print("Swift runner integration passed")
     }
 

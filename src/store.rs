@@ -71,7 +71,8 @@ impl Store {
     pub fn sessions(&self, p: &str) -> Result<Vec<SessionSummary>> {
         let mut q = self.0.prepare(
             "SELECT s.id,s.title,s.pinned,s.archived,(SELECT COUNT(*) FROM message m WHERE m.session_id=s.id)
- FROM session s WHERE s.project_id=? ORDER BY s.archived,s.pinned DESC,s.id DESC LIMIT 100",
+ FROM session s WHERE s.project_id=? ORDER BY s.archived,s.pinned DESC,
+ (SELECT MAX(id) FROM message WHERE session_id=s.id) DESC,s.id DESC LIMIT 100",
         )?;
         let rows = q.query_map([p], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -138,6 +139,23 @@ impl Store {
         let tx = self.0.transaction()?;
         if tx.execute("INSERT INTO session(id,project_id,title) SELECT ?1,project_id,title FROM session WHERE project_id=?2 AND id=?3 AND EXISTS(SELECT 1 FROM message WHERE session_id=?3 AND id=?4)",params![new,p,s,at])?!=1{return Err(rusqlite::Error::QueryReturnedNoRows)}
         tx.execute("INSERT INTO message(session_id,role,body) SELECT ?,role,body FROM message WHERE session_id=? AND id<=? ORDER BY id",params![new,s,at])?;
+        tx.commit()
+    }
+    /// Prepare an independent continuation before a user turn. No external request.
+    pub fn fork_before(&mut self, p: &str, s: &str, new: &str, at: i64) -> Result<()> {
+        let tx = self.0.transaction()?;
+        let created = tx.execute(
+            "INSERT INTO session(id,project_id,title)
+             SELECT ?1,project_id,'Branch · '||substr(title,1,60) FROM session
+             WHERE project_id=?2 AND id=?3 AND EXISTS
+             (SELECT 1 FROM message WHERE session_id=?3 AND id=?4 AND role='user')",
+            params![new, p, s, at],
+        )?;
+        if created != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        tx.execute("INSERT INTO message(session_id,role,body) SELECT ?1,role,body FROM message WHERE session_id=?2 AND id<?3 ORDER BY id",
+            params![new,s,at])?;
         tx.commit()
     }
     pub fn search(&self, p: &str, text: &str) -> Result<Vec<(i64, String, String)>> {
@@ -261,9 +279,29 @@ impl Store {
             "INSERT INTO project VALUES(?1,?1) ON CONFLICT DO NOTHING",
             [p],
         )?;
+        let title: String = text
+            .trim_start()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .take(64)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|c| {
+                !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+            .take(64)
+            .collect();
+        let title = if s.starts_with("chat-") && !title.is_empty() {
+            title.as_str()
+        } else {
+            s
+        };
         tx.execute(
-            "INSERT INTO session(id,project_id,title) VALUES(?1,?2,?1) ON CONFLICT DO NOTHING",
-            params![s, p],
+            "INSERT INTO session(id,project_id,title) VALUES(?1,?2,?3) ON CONFLICT DO NOTHING",
+            params![s, p, title],
         )?;
         let id:i64=tx.query_row("INSERT INTO message(session_id,role,body) SELECT id,'user',?3 FROM session WHERE project_id=?1 AND id=?2 RETURNING id",params![p,s,text],|r|r.get(0))?;
         tx.execute(

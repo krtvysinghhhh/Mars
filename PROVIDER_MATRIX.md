@@ -17,3 +17,9 @@ Development evidence on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Te
 ## Stream usage
 
 The native helper emits optional provider-reported input, output, total and cache counts on a separate pipe after successful completion. OpenAI chat requests ask for usage. Compatible endpoints keep their existing payloads. The parser takes the latest cumulative values, ignores non-integers and leaves missing fields unavailable. Counts from different providers can have different cache and reasoning semantics. These figures have no billing guarantee. Claude and Gemini parsing has synthetic coverage. A loopback test verifies that usage stays out of answer text and the encrypted transcript. Live token reconciliation, prices and automatic fallback remain disabled or unverified.
+
+## Explicit loopback ports
+
+The model popover can query a running OpenAI-compatible server on a decimal port from 1 through 65535. Connect invokes model discovery at 127.0.0.1 and sends no credential or conversation. The recent selection preserves port and model tags. Selecting a server does not start or stop its process. A local server could forward requests elsewhere. Only use servers you control. A listed model can still be loading. On HTTP 503 check the server and inspect the saved draft before resending.
+
+Verified the Rust path with a local llama.cpp CPU server on Linux. The user's Mac endpoints and paid providers remain unverified in this run.

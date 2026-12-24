@@ -231,3 +231,32 @@ fn loopback_stream() {
     worker.join().unwrap();
     assert_eq!(result, "hi");
 }
+
+#[test]
+fn title_and_reviewed_fork_preserve_original_history() {
+    let mut d = db();
+    let id = d
+        .begin_turn("p", "chat-test", "  Outline   Mars 🌙\nprivate details")
+        .unwrap();
+    d.checkpoint("p", "chat-test", id, "answer").unwrap();
+    d.close_turn("p", "chat-test", Some(id), true).unwrap();
+    assert_eq!(d.sessions("p").unwrap()[0].1, "Outline Mars 🌙");
+    let next = d.begin_turn("p", "chat-test", "again").unwrap();
+    d.close_turn("p", "chat-test", Some(next), false).unwrap();
+    assert!(d.fork_before("q", "chat-test", "leak", id).is_err());
+    assert!(d.fork_before("p", "chat-test", "bad", id + 1).is_err());
+    d.fork_before("p", "chat-test", "copy", next).unwrap();
+    assert_eq!(d.page("p", "copy", i64::MAX).unwrap().len(), 2);
+    assert_eq!(d.page("p", "chat-test", i64::MAX).unwrap().len(), 3);
+    assert!(d.fork_before("p", "chat-test", "copy", id).is_err());
+    assert_eq!(d.message("p", next).unwrap(), "again");
+    assert_eq!(
+        d.sessions("p")
+            .unwrap()
+            .iter()
+            .find(|r| r.0 == "chat-test")
+            .unwrap()
+            .1,
+        "Outline Mars 🌙"
+    );
+}

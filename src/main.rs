@@ -294,6 +294,7 @@ fn run() -> Result<(), String> {
                 }
                 ("read", [id]) => db.message(p, number(id)?).map(|x| json!(x)),
                 ("edit", [id]) => db.edit(p, number(id)?, &input()?).map(|x| json!(x)),
+                ("fork-before", [s,new,id]) => db.fork_before(p,s,new,number(id)?).map(|_|json!(true)),
                 ("branch", [s, new, id]) => db.branch(p, s, new, number(id)?).map(|_| json!(true)),
                 ("flags", [s, pin, archive]) => db
                     .flags(

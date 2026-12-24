@@ -94,3 +94,14 @@ The opt-in 100,000-row SQLCipher profile initially failed on this macOS host bec
 ## CI recovery from 936f6a2
 
 Push 51393609241 failed Ubuntu and Mac formatting on src/store.rs. PR 51393625616 failed Ubuntu at that same step and cancelled the Mac job. Formatting revealed a second failure under the pinned Rust 1.88 Clippy type-complexity lint. A named session tuple preserves the existing IPC shape. Local Linux verification passed formatting, Clippy, 33 Rust tests, 5 storage, 10 CLI, 16 vault, 2 attachment and 2 RSS tests, 26 release repeats and the separate protocol replay. The opt-in profile remains excluded from these counts.
+
+## Local endpoints and conversation regression suite
+
+At the native routing update the complete Linux verification passed 34 Rust tests, 5 storage, 10 CLI, 16 vault, 2 attachment and 2 RSS tests. The profile test is opt-in. All 26 CLI and vault repeats in release passed, plus the framed loopback replay. New coverage checks title generation, original message preservation and project-scoped branching. Swift checks cover endpoint parsing, whitespace and split Unicode, timeline and search decoding, review branches, usage retention and stale completion rejection. Check the matching GitHub macOS job separately.
+
+The optional test below uses two fresh local llama.cpp b5401 CPU processes sequentially with the same existing stories260K GGUF on Linux. It passed model discovery, streamed completion, encrypted timeline checks after switching servers (two then four messages), history opt-in, vault verification and process cleanup. The first experiment received HTTP 503 immediately after successful catalog discovery. The test now waits for server health before sending any prompt. It never retries a chat automatically.
+
+    cargo build --release --locked
+    python3 tests/llama_smoke.py /absolute/path/to/llama-server /absolute/path/to/trusted.gguf
+
+This is a real CPU protocol check with a tiny fixture. It provides no Qwen, Bonsai, M2, Metal or physical UI result.

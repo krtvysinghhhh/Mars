@@ -79,6 +79,22 @@ enum VaultKey {
     }
 }
 
+extension Notification.Name {
+    static let marsVaultReady = Notification.Name("MarsVaultReady")
+}
+
+enum ModelRoute {
+    static func loopback(_ value: String) -> String? {
+        guard let port = UInt16(value), port != 0, String(port) == value else { return nil }
+        return "local:" + value
+    }
+
+    // Legacy entries used a colon, which also occurs in ports and model tags.
+    static func recent(_ entry: String) -> [String] {
+        entry.split(separator: entry.contains("|") ? "|" : ":", maxSplits: 1).map(String.init)
+    }
+}
+
 @MainActor
 final class Runner: ObservableObject {
     @Published var vaultRevision = 0
@@ -110,6 +126,46 @@ final class Runner: ObservableObject {
         }
     }
     @Published var timeline: [TimelineMessage] = []
+    struct Match: Identifiable, Decodable {
+        let id: Int64
+        let session: String
+        let excerpt: String
+        init(from decoder: Decoder) throws {
+            var row = try decoder.unkeyedContainer()
+            id = try row.decode(Int64.self)
+            session = try row.decode(String.self)
+            excerpt = try row.decode(String.self)
+        }
+    }
+    @Published var matches: [Match]? = nil
+    @Published var showResult = false
+    @Published var openedBranch: String?
+    private var scopeRevision = 0
+
+    func resetScope() {
+        scopeRevision += 1
+        matches = nil
+        sessions = []
+        timeline = []
+        openedBranch = nil
+        output = ""
+        usage = ""
+        errorText = ""
+        draftAvailable = false
+        clearAttachment()
+    }
+
+    // Never re-decode a complete stream to find a split UTF-8 scalar.
+    nonisolated static func prefixEnd(_ bytes: Data, from start: Int) -> Int {
+        var index = bytes.count
+        while index > start && bytes.count - index < 3 && bytes[index - 1] & 0xc0 == 0x80 {
+            index -= 1
+        }
+        guard index > start else { return bytes.count }
+        let lead = bytes[index - 1]
+        let width = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1
+        return bytes.count - index + 1 < width ? index - 1 : bytes.count
+    }
 
     struct SessionItem: Decodable, Identifiable, Equatable {
         let id: String
@@ -164,7 +220,8 @@ final class Runner: ObservableObject {
         guard !active, approved == attachment else { return }
         let message = prompt + (approved.map { "\n\n" + $0 } ?? "")
         guard message.utf8.count <= 262144 else {
-            output = "Shorten the prompt or remove the attachment."
+            errorText = "Shorten the prompt or remove the attachment."
+            output = errorText
             return
         }
         run(args, input: message, cloud: cloud)
@@ -173,19 +230,22 @@ final class Runner: ObservableObject {
 
     func run(_ args: [String], input: String = "", cloud: String? = nil) {
         guard !active, input.utf8.count <= 262144 else { return }
-        usage = ""
-        errorText = ""
+        let auxiliary = args.first == "db" && ["timeline", "sessions", "draft"].contains(args.dropFirst(3).first ?? "")
+        if !auxiliary { errorText = ""; usage = "" }
         let discovering = args.first == "models"
         if args.first == "attachment" { clearAttachment() }
         if discovering { models = [] }
         guard let executable = Bundle.main.executableURL?.deletingLastPathComponent()
             .appendingPathComponent("mars-core") else { output = "Core unavailable"; return }
+        let scope = scopeRevision
         let process = Process()
         let send = Pipe()
         let receive = Pipe()
         process.executableURL = executable
         process.environment = [:]
         let op = args.first ?? ""
+        let streamText = ["chat", "ask", "gguf-stdin"].contains(op)
+        showResult = streamText || op == "attachment" || (op == "db" && args.dropFirst(3).first == "export")
         let localWorker = op == "gguf-stdin"
         let planning = op == "gguf-plan"
         let selecting = op == "gguf-select"
@@ -217,7 +277,8 @@ final class Runner: ObservableObject {
                 return
             }
             guard var bytes = VaultKey.read(create: creating) else {
-                output = "Private key unavailable. Unlock Keychain or set up storage in Settings."
+                errorText = "Private key unavailable. Unlock Keychain or set up storage in Settings."
+                output = errorText
                 return
             }
             flags.append("--vault")
@@ -226,7 +287,8 @@ final class Runner: ObservableObject {
         }
         if let provider = cloud {
             guard let token = Credentials.get(provider), (1...8192).contains(token.utf8.count) else {
-                output = "Save a valid provider key first."
+                errorText = "Save a valid provider key first."
+                output = errorText
                 return
             }
             flags.append("--token")
@@ -306,18 +368,16 @@ final class Runner: ObservableObject {
                         break
                     }
                     data.append(chunk)
-                    if !discovering && !selecting && op != "attachment" && Date().timeIntervalSince(last) > 0.12 {
+                    if streamText && Date().timeIntervalSince(last) > 0.12 {
                         // Decode only newly arrived bytes. Hold back a trailing UTF-8
                         // scalar split across pipe chunks; the final value assigned
                         // after the loop is decoded from the complete buffer.
-                        var end = data.count
-                        while end > decoded,
-                              String(bytes: Array(data[decoded..<end]), encoding: .utf8) == nil { end -= 1 }
-                        if end > decoded, let text = String(bytes: Array(data[decoded..<end]), encoding: .utf8) {
-                            shown += text
+                        let end = Runner.prefixEnd(data, from: decoded)
+                        if end > decoded {
+                            shown += String(decoding: data[decoded..<end], as: UTF8.self)
                             decoded = end
                             let snapshot = shown
-                            await MainActor.run { self.output = snapshot }
+                            await MainActor.run { if self.scopeRevision == scope { self.output = snapshot } }
                         }
                         last = Date()
                     }
@@ -327,7 +387,16 @@ final class Runner: ObservableObject {
                 return data
             }.value
             let status = await metadata.value
-            output = String(decoding: data, as: UTF8.self)
+            defer {
+                if Self.directWorker === process { Self.directWorker = nil }
+                worker = nil
+                active = false
+                runSerial += 1
+            }
+            guard scopeRevision == scope else { return }
+            let structured = auxiliary || discovering || selecting || planning || op == "attachment"
+                || (op == "db" && args.dropFirst(3).first == "find")
+            output = structured ? "" : String(decoding: data, as: UTF8.self)
             if selecting && process.terminationStatus != 0 {
                 output = "Selection stopped or no compatible variants fit. Check the files or choose one GGUF."
             } else if process.terminationStatus != 0 {
@@ -335,8 +404,12 @@ final class Runner: ObservableObject {
                 output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
                 // Keep failures visible even when the conversation already has
                 // messages, which otherwise hide the raw output.
-                if op == "chat" || op == "ask" {
+                if op == "chat" || op == "ask" || discovering || op == "attachment" || op == "db" {
                     errorText = detail.isEmpty ? "The request did not complete." : detail
+                    if detail.contains("Http(503)") {
+                        errorText = "The server is unavailable or still loading. Check the server before retrying."
+                    }
+                    if op == "chat" { chatRevision += 1 }
                 }
             } else if op == "attachment" {
                 attachment = try? JSONDecoder().decode(String.self, from: data)
@@ -356,6 +429,12 @@ final class Runner: ObservableObject {
             } else if op == "chat" || op == "ask" {
                 usage = (try? JSONDecoder().decode(Counts.self, from: status))?.label ?? "Token usage unavailable"
                 if op == "chat" { chatRevision += 1 }
+            } else if op == "db", args.count == 7, ["fork-before", "branch"].contains(args[3]) {
+                openedBranch = args[5]
+                output = ""
+            } else if op == "db", args.dropFirst(3).first == "find" {
+                matches = try? JSONDecoder().decode([Match].self, from: data)
+                if matches == nil { errorText = "Could not read search results." }
             } else if args.first == "db", args.dropFirst(3).first == "sessions" {
                 if let rows = try? JSONDecoder().decode([SessionItem].self, from: data) {
                     sessions = rows
@@ -389,6 +468,9 @@ final class Runner: ObservableObject {
                 default: output = "Restored to a separate encrypted vault. Select it in Settings."
                 }
                 vaultRevision += 1
+                if op == "init" || op == "migrate" {
+                    NotificationCenter.default.post(name: .marsVaultReady, object: nil)
+                }
             } else if discovering {
                 if let names = try? JSONDecoder().decode([String].self, from: data) {
                     models = names
@@ -396,10 +478,7 @@ final class Runner: ObservableObject {
                         "Found \(names.count) IDs on the first page. Type part of an ID to filter. Chat support varies."
                 } else { output = "Unable to read the model list." }
             }
-            if Self.directWorker === process { Self.directWorker = nil }
-            worker = nil
-            active = false
-            runSerial += 1
+
         }
     }
 }
@@ -871,10 +950,10 @@ struct WorkspaceToolbar<SelectorContent: View, TrailingContent: View>: View {
 
 
 struct Workspace: View {
-    @ObservedObject var runner: Runner
+    @StateObject private var runner = Runner()
     let home: URL
-    @AppStorage("lastProvider") private var provider = "local"
-    @AppStorage("lastModel") private var model = ""
+    @SceneStorage("mars.provider") private var provider = UserDefaults.standard.string(forKey: "lastProvider") ?? "local"
+    @SceneStorage("mars.model") private var model = UserDefaults.standard.string(forKey: "lastModel") ?? ""
     @State private var key = ""
     @SceneStorage("mars.section") private var section = "Chat"
     @SceneStorage("mars.project") private var project = "personal"
@@ -915,7 +994,22 @@ struct Workspace: View {
     @State private var localExecutable = ""
     @State private var requestMetal = false
     @State private var confirmLocal = false
-    let local = ["local", "ollama", "lmstudio"]
+    @State private var serverPort = ""
+    var local: [String] {
+        ["local", "ollama", "lmstudio"] + (provider.hasPrefix("local:") ? [provider] : [])
+    }
+    func selectProvider(_ name: String, modelID: String = "") {
+        guard !runner.active else { return }
+        key = ""
+        network = false
+        modelFilter = ""
+        runner.models = []
+        provider = name
+        model = modelID
+    }
+    var providerSelection: Binding<String> {
+        Binding(get: { provider }, set: { selectProvider($0) })
+    }
     let remote = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface"]
     @AppStorage("activeVault") private var activeVault = "history.mars"
     var legacy: String { home.appendingPathComponent("history.sqlite").path }
@@ -931,14 +1025,18 @@ struct Workspace: View {
     }
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebar
+            sidebar.disabled(runner.active)
         } detail: {
             detail
         }
         .frame(minWidth: 760, minHeight: 520)
         .modifier(HiddenWindowTitle())
         .sheet(isPresented: $showPalette) { palette }
-        .onChange(of: section) { _ in input = ""; field = ""; key = ""; network = false; runner.output = ""; runner.timeline = []; runner.draftAvailable = false }
+        .onChange(of: section) { _ in
+            input = ""; field = ""; key = ""; network = false
+            runner.output = ""; runner.timeline = []; runner.draftAvailable = false
+            if section == "Chat" && !runner.active { loadConversation() }
+        }
         .onChange(of: [provider, model, project, session, section]) { _ in
             runner.clearAttachment()
             runner.usage = ""
@@ -946,28 +1044,68 @@ struct Workspace: View {
             network = false
         }
         .onChange(of: input) { _ in network = false }
-        .onChange(of: mode) { _ in runner.clearAttachment(); network = false }
-        .onChange(of: session) { _ in loadConversation() }
-        .onChange(of: project) { _ in loadConversation() }
-        .onChange(of: activeVault) { _ in
+        .onChange(of: mode) { _ in
             runner.clearAttachment()
-            runner.output = ""
-            runner.timeline = []
+            network = false
+            if !runner.active { runner.output = ""; runner.showResult = false }
+        }
+        .onChange(of: session) { _ in
+            runner.errorText = ""
+            if section == "Chat" { loadConversation() }
+        }
+        .onChange(of: project) { _ in
+            runner.resetScope()
+            queuedPrompt = nil
+            reloadScope = runner.active
+            input = ""
+            searchTerm = ""
+            didAutoSelect = false
+            session = "chat-" + UUID().uuidString
+        }
+        .onChange(of: activeVault) { _ in
+            didAutoSelect = false
+            searchTerm = ""
+            runner.resetScope()
+            queuedPrompt = nil
+            reloadScope = runner.active
             mode = .prompt
             network = false
             input = ""
             loadConversation()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .marsVaultReady)) { _ in
+            if section == "Chat" && !runner.active { loadConversation() }
+        }
         .onChange(of: runner.chatRevision) { _ in
             if section == "Chat" { loadConversation() }
         }
         .onChange(of: runner.runSerial) { _ in
+            guard !runner.active else { return }
+            if reloadScope {
+                reloadScope = false
+                loadConversation()
+                return
+            }
+            if let fork = runner.openedBranch {
+                runner.openedBranch = nil
+                didAutoSelect = true
+                mode = .prompt
+                network = false
+                runner.clearAttachment()
+                runner.timeline = []
+                session = fork
+                input = queuedPrompt ?? ""
+                queuedPrompt = nil
+                composerFocused = true
+                return
+            }
+            queuedPrompt = nil
             // Resume the most recent non-empty conversation once per window
             // when the restored session is unknown. Never interrupt a chat in
             // progress or an unsent draft. The timeline is started directly
             // because a session change alone could be dropped while a helper
             // is active; the remaining loads drain on later completions.
-            if !didAutoSelect, !runner.active, input.isEmpty,
+            if !didAutoSelect, pendingDraft, !runner.active, input.isEmpty,
                !runner.sessions.contains(where: { $0.id == session }),
                let latest = runner.sessions.first(where: { !$0.archived && $0.messages > 0 }) {
                 didAutoSelect = true
@@ -1012,7 +1150,26 @@ struct Workspace: View {
                 .focused($searchFocused)
                 .accessibilityLabel("Search conversations in the current project")
                 .onSubmit { runSearch() }
-            if vaultExists {
+            if let matches = runner.matches {
+                HStack {
+                    Text("\(matches.count) matches").font(.caption)
+                    Spacer()
+                    Button("Clear") { runner.matches = nil; searchTerm = "" }
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(matches) { hit in
+                            Button {
+                                runner.matches = nil
+                                searchTerm = ""
+                                selectSession(hit.session)
+                            } label: {
+                                Text(hit.excerpt).lineLimit(3).multilineTextAlignment(.leading)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            } else if vaultExists {
                 conversationList
             } else {
                 onboardingRow
@@ -1096,7 +1253,7 @@ struct Workspace: View {
     var detail: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                shortcutButtons
+                shortcutButtons.disabled(runner.active)
                 if section == "Chat" {
                     conversationToolbar
                     if runner.timeline.isEmpty && !runner.active && runner.output.isEmpty {
@@ -1161,18 +1318,31 @@ struct Workspace: View {
                     }
                     if !model.isEmpty { showModelPopover = false }
                 }
-            Picker("Provider", selection: $provider) {
+            Picker("Provider", selection: providerSelection) {
                 ForEach(local + remote, id: \.self) { Text($0).tag($0) }
             }
-            .onChange(of: provider) { _ in key = ""; network = false; model = ""; runner.models = [] }
+            .disabled(runner.active)
+            HStack {
+                Text("127.0.0.1:")
+                TextField("Port", text: $serverPort)
+                    .accessibilityLabel("Local OpenAI-compatible server port")
+                Button("Connect") {
+                    guard let route = ModelRoute.loopback(serverPort), !runner.active else { return }
+                    selectProvider(route)
+                    runner.run(["models", route])
+                }
+                .disabled(runner.active || ModelRoute.loopback(serverPort) == nil)
+            }
+            Text("Connect requests the model list only. Use a server you trust.")
+                .font(.caption).foregroundColor(.secondary)
             let recents = recentModels.split(separator: ",").map(String.init)
             if !recents.isEmpty {
                 Text("Recent").font(.caption.weight(.semibold)).foregroundColor(.secondary)
                 ForEach(recents.prefix(5), id: \.self) { entry in
-                    let parts = entry.split(separator: ":", maxSplits: 1).map(String.init)
+                    let parts = ModelRoute.recent(entry)
                     if parts.count == 2 {
                         Button {
-                            provider = parts[0]; model = parts[1]; showModelPopover = false
+                            selectProvider(parts[0], modelID: parts[1]); showModelPopover = false
                         } label: {
                             HStack { Text(parts[1]); Spacer(); Text(parts[0]).foregroundColor(.secondary).font(.caption) }
                         }
@@ -1202,11 +1372,12 @@ struct Workspace: View {
                 TextField("Custom model ID", text: $model).frame(width: 140)
             }
             Text(local.contains(provider) ? "Local models run on this Mac or your loopback server. Nothing is sent to the cloud." :
-                 "Cloud models contact \(provider) only when you send a message.")
+                 "Fetching models or sending contacts \(provider).")
                 .font(.caption).foregroundColor(.secondary)
         }
         .padding(14)
         .frame(width: 340)
+        .disabled(runner.active)
         .onAppear { DispatchQueue.main.async { modelFilterFocused = true } }
     }
     var draftBanner: some View {
@@ -1216,24 +1387,46 @@ struct Workspace: View {
             Spacer()
             Button("Keep") {
                 runner.run(db + ["recover", session])
-                runner.draftAvailable = false
             }
             Button("Discard", role: .destructive) {
                 runner.run(db + ["discard", session])
-                runner.draftAvailable = false
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(Color.primary.opacity(0.05))
     }
+    private func prepareBranch(_ message: Runner.TimelineMessage, edit: Bool) {
+        guard !runner.active, input.isEmpty, runner.attachment == nil else { return }
+        let target = "chat-" + UUID().uuidString.lowercased()
+        queuedPrompt = edit ? message.body : nil
+        runner.run(db + [edit ? "fork-before" : "branch", session, target, String(message.id)])
+        if !runner.active { queuedPrompt = nil }
+    }
+
+    @ViewBuilder private func messageView(_ message: Runner.TimelineMessage) -> some View {
+        MessageRow(message: message)
+            .contextMenu {
+                Button("Branch through this message") { prepareBranch(message, edit: false) }
+                    .disabled(runner.active || !input.isEmpty || runner.attachment != nil)
+                if message.role == "user" && !message.truncated {
+                    Button("Edit in new branch…") { prepareBranch(message, edit: true) }
+                        .disabled(runner.active || !input.isEmpty || runner.attachment != nil)
+                } else if message.role == "assistant",
+                          let previous = runner.timeline.last(where: { $0.id < message.id }),
+                          previous.role == "user", !previous.truncated {
+                    Button("Review prompt for regeneration…") { prepareBranch(previous, edit: true) }
+                        .disabled(runner.active || !input.isEmpty || runner.attachment != nil)
+                }
+            }
+    }
     var conversationScroll: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(runner.timeline) { message in
-                        MessageRow(message: message).id(message.id)
+                        messageView(message).id(message.id)
                     }
-                    if runner.active || (runner.timeline.isEmpty && !runner.output.isEmpty) {
+                    if runner.active || runner.showResult || (runner.timeline.isEmpty && !runner.output.isEmpty) {
                         if !runner.output.isEmpty {
                             Text(runner.output)
                                 .textSelection(.enabled)
@@ -1250,12 +1443,13 @@ struct Workspace: View {
                 .frame(maxWidth: DesignTokens.readingColumn)
                 .frame(maxWidth: .infinity)
             }
-            .onChange(of: runner.timeline.count) { _ in
+            .onChange(of: runner.timeline.last?.id) { _ in
                 if let last = runner.timeline.last {
                     withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
             }
             .onChange(of: runner.output) { _ in
+                guard runner.showResult else { return }
                 proxy.scrollTo("streaming", anchor: .bottom)
             }
         }
@@ -1267,7 +1461,7 @@ struct Workspace: View {
                     Image(systemName: "doc.text").foregroundColor(DesignTokens.secondaryText)
                     Text("Attachment ready to review").font(.system(size: 12))
                     Spacer()
-                    Button("Review") { runner.output = runner.attachment ?? "" }
+                    Button("Review") { runner.showResult = true; runner.output = runner.attachment ?? "" }
                     Button("Remove") { runner.clearAttachment(); network = false }
                 }
                 .font(.system(size: 12))
@@ -1392,10 +1586,10 @@ struct Workspace: View {
                     .font(.caption).foregroundColor(.secondary)
                 Divider()
                 Text("Provider").font(.headline)
-                Picker("Provider", selection: $provider) {
+                Picker("Provider", selection: providerSelection) {
                     ForEach(local + remote, id: \.self) { Text($0).tag($0) }
                 }
-                .onChange(of: provider) { _ in key = ""; network = false; model = ""; runner.models = [] }
+                .disabled(runner.active)
                 if remote.contains(provider) {
                     SecureField("API key", text: $key)
                     HStack {
@@ -1476,17 +1670,25 @@ struct Workspace: View {
         .accessibilityHidden(true)
     }
     func newSession() {
-        session = "chat-" + String(UUID().uuidString.prefix(8)).lowercased()
+        guard !runner.active else { return }
+        didAutoSelect = true
+        runner.matches = nil
+        session = "chat-" + UUID().uuidString.lowercased()
         input = ""
         runner.output = ""
         runner.timeline = []
         section = "Chat"
     }
     func selectSession(_ id: String) {
+        guard !runner.active else { return }
+        didAutoSelect = true
+        if session == id && section == "Chat" { loadConversation(); return }
         session = id
         section = "Chat"
         runner.timeline = []
     }
+    @State private var queuedPrompt: String?
+    @State private var reloadScope = false
     @State private var pendingSessions = false
     @State private var pendingDraft = false
     @State private var didAutoSelect = false
@@ -1509,7 +1711,7 @@ struct Workspace: View {
     }
     func runSearch() {
         let term = searchTerm.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return }
+        guard !runner.active, !term.isEmpty, vaultExists else { return }
         runner.run(db + ["find", term])
         if section != "Chat" { section = "Chat" }
     }
@@ -1517,19 +1719,24 @@ struct Workspace: View {
         columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
     }
     func sendMessage(_ approved: String?) {
-        guard !remote.contains(provider) || network else { return }
-        let entry = provider + ":" + model
+        guard !runner.active, canSend, local.contains(provider) || remote.contains(provider) else { return }
+        let entry = provider + "|" + model
         var entries = recentModels.split(separator: ",").map(String.init)
-        entries.removeAll { $0 == entry }
+        entries.removeAll { ModelRoute.recent($0) == [provider, model] }
         entries.insert(entry, at: 0)
-        recentModels = entries.prefix(8).joined(separator: ",")
+
         let args = mode == .temporary ? ["ask", provider, model] :
             ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : [])
         runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved)
         network = false
         // The message is on its way; clear the composer so the next prompt
         // starts empty (a rejected send leaves the text intact).
-        if runner.active { input = "" }
+        if runner.active {
+            UserDefaults.standard.set(provider, forKey: "lastProvider")
+            UserDefaults.standard.set(model, forKey: "lastModel")
+            recentModels = entries.prefix(8).joined(separator: ",")
+            input = ""
+        }
         if mode == .history && runner.active { mode = .prompt }
     }
     func exportSession(_ target: String, removing: Bool) {
@@ -1666,7 +1873,7 @@ struct MarsApp: App {
     var body: some Scene {
         WindowGroup {
             if let folder = try? Self.directory() {
-                Workspace(runner: runner, home: folder)
+                Workspace(home: folder)
             } else { Text("Cannot open Mars data directory.") }
         }
         .defaultSize(width: 1120, height: 760)

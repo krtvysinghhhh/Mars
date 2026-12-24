@@ -50,3 +50,7 @@ Storage review retained authenticated pages, secure deletion, full synchronizati
 ## Native credential routing
 
 A malformed frame with --vault and --token on a database append created a record from the credential frame in a disposable regression test. No production credential was used. Rust now permits the token prefix only for chat, temporary ask and model discovery and refuses environment credentials for native remote calls. Swift rejects non-provider operations and mismatched provider IDs before reading Keychain. The ordinary developer CLI still supports provider-specific environment variables. This does not provide process isolation from another program running as the user.
+
+## Workspace boundaries
+
+Each chat window owns a separate Swift runner. Provider and model selections are window-scoped. Changing the project or active vault invalidates old asynchronous output. Server selection accepts only an explicit numeric loopback port. The Rust transport denies credentials on that path. Editing or requesting another answer prepares an independent encrypted branch for review. The user must send explicitly. The original session remains unchanged. Local session titles and excerpts can contain sensitive text. Recent provider names and model IDs remain in application preferences.
