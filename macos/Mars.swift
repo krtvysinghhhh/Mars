@@ -540,7 +540,8 @@ final class Runner: ObservableObject {
             } else if args.first == "db", args.dropFirst(3).first == "draft" {
                 draftAvailable = (try? JSONDecoder().decode(String.self, from: data)) != nil
                 output = ""
-            } else if args.first == "db", args.dropFirst(3).first == "flags" {
+            } else if args.first == "db", args.dropFirst(3).first == "flags"
+                || args.dropFirst(3).first == "rename" {
                 sessionRevision += 1
                 output = ""
             } else if args.first == "db", args.dropFirst(3).first == "timeline" {
@@ -584,7 +585,10 @@ final class Runner: ObservableObject {
 struct HiddenWindowTitle: ViewModifier {
     func body(content: Content) -> some View {
         if #available(macOS 15.0, *) {
+            // Seamless title bar: no title text and no contrasting toolbar
+            // material strip; the surface colors come from the columns.
             content.toolbar(removing: .title)
+                .toolbarBackground(.hidden, for: .windowToolbar)
         } else {
             content
         }
@@ -1018,6 +1022,7 @@ struct SidebarRow: View {
 struct ConversationRow<MenuContent: View>: View {
     let item: Runner.SessionItem
     let selected: Bool
+    var running = false
     var onSelect: () -> Void
     @ViewBuilder var menu: () -> MenuContent
     @State private var hovering = false
@@ -1034,6 +1039,9 @@ struct ConversationRow<MenuContent: View>: View {
                     .foregroundColor(DesignTokens.primaryText)
                     .lineLimit(1)
                 Spacer()
+                if running {
+                    ProgressView().controlSize(.mini)
+                }
             }
             .padding(.horizontal, 12)
             .frame(height: 34)
@@ -1043,6 +1051,7 @@ struct ConversationRow<MenuContent: View>: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .contextMenu { menu() }
+        .help(item.title.isEmpty ? item.id : item.title)
         .accessibilityLabel("Open conversation \(item.title)")
     }
 }
@@ -1215,6 +1224,7 @@ struct Workspace: View {
     @SceneStorage("mars.project") private var project = "personal"
     @SceneStorage("mars.session") private var session = "first"
     @State private var columnVisibility = NavigationSplitViewVisibility.all
+    @AppStorage("sidebarWidth") private var storedSidebarWidth = 240.0
     @State private var showInspector = false
     @State private var showPalette = false
     @State private var searchTerm = ""
@@ -1292,6 +1302,20 @@ struct Workspace: View {
         .frame(minWidth: 760, minHeight: 520)
         .modifier(HiddenWindowTitle())
         .sheet(isPresented: $showPalette) { palette }
+        .alert("Rename conversation", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } }
+        )) {
+            TextField("Title", text: $renameText)
+            Button("Cancel", role: .cancel) { renameTarget = nil }
+            Button("Rename") {
+                let title = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let target = renameTarget, !title.isEmpty {
+                    runner.run(db + ["rename", target, title])
+                }
+                renameTarget = nil
+            }
+        }
         .onChange(of: section) { _ in
             input = ""; field = ""; key = ""; network = false
             runner.catalog = nil
@@ -1396,6 +1420,11 @@ struct Workspace: View {
                 pendingSessions = true
                 return
             }
+            if pendingTimeline {
+                pendingTimeline = false
+                loadConversation()
+                return
+            }
             if pendingSessions {
                 pendingSessions = false
                 pendingDraft = true
@@ -1463,7 +1492,21 @@ struct Workspace: View {
         }
         .padding(12)
         .background(DesignTokens.sidebar)
-        .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 300)
+        .background {
+            // Persist the user-resized sidebar width across launches. The
+            // measured width only counts while the column is shown; the
+            // stored value seeds the ideal width on the next launch.
+            GeometryReader { geo in
+                Color.clear.onChange(of: geo.size.width) { width in
+                    guard width >= 200 else { return }
+                    let clamped = min(300.0, max(220.0, width))
+                    if abs(clamped - storedSidebarWidth) > 1 {
+                        storedSidebarWidth = clamped
+                    }
+                }
+            }
+        }
+        .navigationSplitViewColumnWidth(min: 220, ideal: min(300.0, max(220.0, storedSidebarWidth)), max: 300)
     }
     @ViewBuilder var onboardingRow: some View {
         if #available(macOS 14.0, *) {
@@ -1517,12 +1560,18 @@ struct Workspace: View {
         }
     }
     func sessionRow(_ item: Runner.SessionItem) -> some View {
-        ConversationRow(item: item, selected: session == item.id, onSelect: { selectSession(item.id) }) {
+        ConversationRow(item: item, selected: session == item.id,
+                        running: item.id == session && runner.active,
+                        onSelect: { selectSession(item.id) }) {
             Button(item.pinned ? "Unpin" : "Pin") {
                 runner.run(db + ["flags", item.id, item.pinned ? "false" : "true", item.archived ? "true" : "false"])
             }
             Button(item.archived ? "Unarchive" : "Archive") {
                 runner.run(db + ["flags", item.id, item.pinned ? "true" : "false", item.archived ? "false" : "true"])
+            }
+            Button("Rename…") {
+                renameTarget = item.id
+                renameText = item.title
             }
             Divider()
             Button("Export…") { exportSession(item.id, removing: false) }
@@ -1533,6 +1582,8 @@ struct Workspace: View {
         }
     }
     @State private var pendingRemovalSession = ""
+    @State private var renameTarget: String?
+    @State private var renameText = ""
     var detail: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
@@ -1725,7 +1776,8 @@ struct Workspace: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.vertical, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 32)
                 .frame(maxWidth: DesignTokens.readingColumn)
                 .frame(maxWidth: .infinity)
             }
@@ -2042,9 +2094,13 @@ struct Workspace: View {
     @State private var reloadScope = false
     @State private var pendingSessions = false
     @State private var pendingDraft = false
+    @State private var pendingTimeline = false
     @State private var didAutoSelect = false
     func loadConversation() {
-        guard vaultExists, !runner.active else { return }
+        guard vaultExists else { return }
+        // A load requested while a helper is running must not be dropped:
+        // drain it on the next run completion instead.
+        guard !runner.active else { pendingTimeline = true; return }
         pendingSessions = true
         loadTimeline()
     }

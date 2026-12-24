@@ -170,6 +170,25 @@ struct RunnerCheck {
         runner.run(db + ["find", "one"])
         try await finish(runner)
         precondition(runner.matches?.first?.label == "session")
+        // Renaming persists the normalized title; blank titles are refused.
+        runner.run(db + ["rename", "session", "  Renamed   probe "])
+        try await finish(runner)
+        runner.run(db + ["sessions"])
+        try await finish(runner)
+        precondition(runner.sessions.first(where: { $0.id == "session" })?.title == "Renamed probe")
+        runner.run(db + ["rename", "session", "   "])
+        try await finish(runner)
+        runner.run(db + ["sessions"])
+        try await finish(runner)
+        precondition(runner.sessions.first(where: { $0.id == "session" })?.title == "Renamed probe")
+        // A dead loopback provider fails the turn and surfaces the error
+        // instead of leaving the conversation silently unchanged.
+        guard let dead = ModelRoute.loopback("1") else { fatalError("Dead route") }
+        runner.run(["chat", file, "demo", "probe-fail", dead, "fixture"], input: "nobody home")
+        try await finish(runner)
+        precondition(!runner.errorText.isEmpty)
+        runner.run(db + ["discard", "probe-fail"])
+        try await finish(runner)
         runner.run(db + ["remove-session", "session", file + ".recovery"])
         try await finish(runner)
         precondition(runner.matches == nil && runner.output.hasPrefix("Session removed"))
