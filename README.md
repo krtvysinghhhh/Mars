@@ -1,5 +1,7 @@
 # Mars
 
+<img src="macos/logo.png" alt="Mars planetary icon" width="96">
+
 Development build of an offline-first AI workspace for Apple Silicon. This branch includes a Rust CLI, library and experimental SwiftUI workspace. See the [specification](SPEC.md) for the intended product and [implementation status](reports/STATUS.md) for current limits.
 
 ## Reproduce the storage checks
@@ -51,7 +53,7 @@ The ask command sends only its stdin prompt and does not load or save history. T
 
 ## Mac development app
 
-On a Mac with Xcode and Rust 1.88, run `sh scripts/mac.sh` then `open target/Mars.app`. This creates an ad hoc signed local app. Open Settings and choose Create encrypted vault or Migrate a copy. Then choose a project and a unique session ID, click Create once, then select the provider and type its model ID. Start a compatible local server separately. The development app uses port 8080 for local, 11434 for Ollama and 1234 for LM Studio. Use Settings to store a test key if needed. Sending a cloud prompt requires explicit consent. Prompt only saves the exchange locally. Include history shares up to 12 recent user and assistant pairs once, including exchanges with other providers. Temporary skips local persistence and history. Provider retention policies still apply. Use Command-Return to send and Escape to stop. App data is stored in ~/Library/Application Support/MarsDevelopment. The app uses a separate encrypted history.mars vault. Old history.sqlite files, their sidecars and existing JSONL exports remain plaintext. Use synthetic data until Mac Keychain and recovery tests pass.
+On a Mac with Xcode and Rust 1.88, run `sh scripts/mac.sh` then `open target/Mars.app`. This creates an ad hoc signed local app. Open Settings and choose Create encrypted vault or Migrate a copy. Choose New conversation, then open the model picker. Start a compatible local server separately. The development app uses port 8080 for local, 11434 for Ollama and 1234 for LM Studio. For another trusted OpenAI-compatible loopback server enter its numeric port and choose Connect. Select a returned model ID. A local proxy can forward prompts externally. Verify its configuration before using private data. Mars does not own or unload independently managed servers. Use Settings to store a test key if needed. Sending a cloud prompt requires explicit consent. Prompt only saves the exchange locally. Include history shares up to 12 recent user and assistant pairs once, including exchanges with other providers. Temporary skips local persistence and history. Provider retention policies still apply. Use Command-Return to send and Escape to stop. App data is stored in ~/Library/Application Support/MarsDevelopment. The app uses a separate encrypted history.mars vault. Old history.sqlite files, their sidecars and existing JSONL exports remain plaintext. Use synthetic data until Mac Keychain and recovery tests pass.
 
 ### Backup and recovery
 

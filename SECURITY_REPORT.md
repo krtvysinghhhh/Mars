@@ -54,3 +54,7 @@ A malformed frame with --vault and --token on a database append created a record
 ## Workspace boundaries
 
 Each chat window owns a separate Swift runner. Provider and model selections are window-scoped. Changing the project or active vault invalidates old asynchronous output. Server selection accepts only an explicit numeric loopback port. The Rust transport denies credentials on that path. Editing or requesting another answer prepares an independent encrypted branch for review. The user must send explicitly. The original session remains unchanged. Local session titles and excerpts can contain sensitive text. Recent provider names and model IDs remain in application preferences.
+
+## Native display boundary
+
+Inline Markdown strips link actions. Fenced code and table cells are display data. External loopback servers may relay content and must be trusted separately. A successful removal invalidates in-process matches for that vault and project. Secure physical erasure and revocation of independent copies remain outside this operation. Review export and backup handling on a real Mac before using private data.

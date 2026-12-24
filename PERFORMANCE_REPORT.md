@@ -127,3 +127,9 @@ instance, no helper running, window open on the chat screen.
   section above).
 - Aggregate client memory during inference, GPU use, energy and thermal behavior remain
   unmeasured; the 100,000,000-byte client gate is not established by these samples.
+
+## Launch and idle collection revision
+
+Run sh scripts/profile_macos.sh on the M2. Sampling now follows the launched PID immediately for five seconds and then for 60 seconds at idle. A failed sample or an RSS budget breach returns a nonzero status. Capture active scenarios separately with python3 scripts/client_rss.py PID --seconds 300. The RSS report separates Mars, non-inference descendants and descendant llama-cli or llama-server trees. Combined peaks use simultaneous samples. External servers and detached processes require separate Instruments tracking.
+
+RSS can double count shared pages. Sample startup latency to first usable window, navigation, compressed memory, app and helper physical footprints and orphan processes in Instruments. Short peaks can fall between samples. The historical transient was 127,280 KB RSS with about 57 MB physical footprint. Its cause remains open. The current Linux host supplies no new Mac measurements.

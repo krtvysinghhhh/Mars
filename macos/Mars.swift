@@ -80,6 +80,7 @@ enum VaultKey {
 }
 
 extension Notification.Name {
+    static let marsSessionRemoved = Notification.Name("MarsSessionRemoved")
     static let marsVaultReady = Notification.Name("MarsVaultReady")
 }
 
@@ -454,8 +455,9 @@ final class Runner: ObservableObject {
             } else if args.first == "db", args.dropFirst(3).first == "recover" || args.dropFirst(3).first == "discard" {
                 draftAvailable = false
                 chatRevision += 1
-            } else if args.first == "db", args.dropFirst(3).first == "remove-session" {
-                sessionRevision += 1
+            } else if args.first == "db", args.dropFirst(3).first == "remove-session", args.count == 6 {
+                matches = nil
+                NotificationCenter.default.post(name: .marsSessionRemoved, object: Array(args[1...2]) + [args[4]])
                 output = "Session removed from this vault. An encrypted recovery copy was saved."
             } else if args.first == "db", args.dropFirst(3).first == "export" {
                 output = "Exported " + output.trimmingCharacters(in: .whitespacesAndNewlines) + " messages."
@@ -493,6 +495,150 @@ struct HiddenWindowTitle: ViewModifier {
     }
 }
 
+// Bounded, local-only rendering. Preserve the original source for copying.
+enum MessageBlock: Equatable {
+    case prose(String)
+    case code(String, String)
+    case table([[String]])
+    case formula(String)
+    case literal(String)
+
+    static func parse(_ source: String) -> [MessageBlock] {
+        guard source.utf8.count <= 32768 else { return [.literal(source)] }
+        let lines = source.components(separatedBy: "\n")
+        guard lines.count <= 512 else { return [.literal(source)] }
+        var result: [MessageBlock] = []
+        var prose: [String] = []
+        func flush() {
+            if !prose.isEmpty {
+                result.append(.prose(prose.joined(separator: "\n")))
+                prose.removeAll(keepingCapacity: true)
+            }
+        }
+        func cells(_ line: String) -> [String]? {
+            guard line.hasPrefix("|"), line.hasSuffix("|"), line.count >= 3,
+                  !line.contains("\\|") else { return nil }
+            let row = String(line.dropFirst().dropLast()).components(separatedBy: "|")
+            guard (2...8).contains(row.count) else { return nil }
+            return row.map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        var i = 0
+        while i < lines.count {
+            if result.count >= 64 { return [.literal(source)] }
+            let line = lines[i]
+            if line.hasPrefix("```") {
+                flush()
+                let language = String(line.dropFirst(3).prefix(40))
+                let start = i + 1
+                i = start
+                while i < lines.count && lines[i] != "```" { i += 1 }
+                result.append(.code(language, lines[start..<i].joined(separator: "\n")))
+            } else if line.count > 4 && line.hasPrefix("$$") && line.hasSuffix("$$") {
+                flush()
+                result.append(.formula(String(line.dropFirst(2).dropLast(2))))
+            } else if i + 1 < lines.count, let header = cells(line), let rule = cells(lines[i+1]),
+                      header.count == rule.count, rule.allSatisfy({ $0.count >= 3 && $0.allSatisfy { $0 == "-" } }) {
+                flush()
+                var rows = [header]
+                i += 1
+                while i + 1 < lines.count, let row = cells(lines[i+1]), row.count == header.count {
+                    if rows.count == 32 { return [.literal(source)] }
+                    rows.append(row)
+                    i += 1
+                }
+                result.append(.table(rows))
+            } else {
+                prose.append(line)
+            }
+            i += 1
+        }
+        flush()
+        return result
+    }
+
+    static func math(_ source: String) -> String {
+        let symbols = ["\\pi":"π", "\\theta":"θ", "\\alpha":"α", "\\beta":"β", "\\times":"×",
+                       "\\leq":"≤", "\\geq":"≥", "\\infty":"∞", "\\sum":"∑", "\\pm":"±"]
+        return source.components(separatedBy: " ").map { token in
+            if let symbol = symbols[token] { return symbol }
+            if token.count == 3 && (token.hasSuffix("^2") || token.hasSuffix("^3")) {
+                return String(token.prefix(1)) + (token.hasSuffix("2") ? "²" : "³")
+            }
+            return token
+        }.joined(separator: " ")
+    }
+}
+
+struct MessageContent: View, Equatable {
+    let source: String
+    private static let keywords: Set<String> = [
+        "let","var","func","class","return","if","else","for","in","while","def","import",
+        "fn","pub","mut","use","struct","enum","case","const","function","async","await","try","throw"
+    ]
+
+    private func code(_ text: String) -> AttributedString {
+        guard text.utf8.count <= 8192 else { return AttributedString(text) }
+        var output = AttributedString()
+        var word = ""
+        func flush() {
+            guard !word.isEmpty else { return }
+            var part = AttributedString(word)
+            if Self.keywords.contains(word) { part.foregroundColor = Color.accentColor }
+            else if word.allSatisfy({ $0.isNumber }) { part.foregroundColor = Color.purple }
+            output.append(part)
+            word = ""
+        }
+        for ch in text {
+            if ch.isLetter || ch.isNumber || ch == "_" { word.append(ch) }
+            else { flush(); output.append(AttributedString(String(ch))) }
+        }
+        flush()
+        return output
+    }
+
+    private func inline(_ value: String) -> AttributedString {
+        var result = (try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(value)
+        result.link = nil
+        return result
+    }
+
+    @ViewBuilder private func block(_ item: MessageBlock) -> some View {
+        switch item {
+        case .literal(let value):
+            Text(verbatim: value)
+        case .prose(let value):
+            Text(inline(value))
+        case .formula(let text):
+            Text(verbatim: MessageBlock.math(text)).font(.system(.body, design: .serif)).italic()
+        case .code(let language, let value):
+            VStack(alignment: .leading, spacing: 6) {
+                if !language.isEmpty { Text(verbatim: language).font(.caption).foregroundColor(.secondary) }
+                ScrollView(.horizontal) { Text(code(value)).font(.system(.body, design: .monospaced)) }
+            }.padding(10).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        case .table(let rows):
+            ScrollView(.horizontal) {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                    ForEach(rows.indices, id: \.self) { r in
+                        GridRow {
+                            ForEach(rows[r].indices, id: \.self) { c in
+                                Text(verbatim: rows[r][c]).fontWeight(r == 0 ? .semibold : .regular)
+                            }
+                        }
+                        if r == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
+                    }
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        let blocks = MessageBlock.parse(source)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(blocks.indices, id: \.self) { index in block(blocks[index]) }
+        }
+    }
+}
+
 struct MessageRow: View {
     let message: Runner.TimelineMessage
     @State private var hovering = false
@@ -502,7 +648,7 @@ struct MessageRow: View {
                 HStack {
                     Spacer(minLength: 60)
                     VStack(alignment: .trailing, spacing: 2) {
-                        markdown(message.body)
+                        MessageContent(source: message.body).equatable()
                             .font(.system(size: 16))
                             .textSelection(.enabled)
                             .padding(.horizontal, 14)
@@ -513,7 +659,7 @@ struct MessageRow: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    markdown(message.body)
+                    MessageContent(source: message.body).equatable()
                         .font(.system(size: 16))
                         .textSelection(.enabled)
                     actions
@@ -535,10 +681,6 @@ struct MessageRow: View {
                 .opacity(hovering ? 1 : 0.45)
                 .accessibilityLabel("Copy message")
         }
-    }
-    func markdown(_ value: String) -> Text {
-        if let attributed = try? AttributedString(markdown: value) { return Text(attributed) }
-        return Text(value)
     }
     func copy(_ value: String) {
         NSPasteboard.general.clearContents()
@@ -709,12 +851,13 @@ enum DesignTokens {
 }
 
 struct BrandMark: View {
+    private static let artwork: NSImage? = Bundle.main.url(forResource: "BrandMark", withExtension: "png")
+        .flatMap { NSImage(contentsOf: $0) }
     var width: CGFloat = 100
     var tint: Color = DesignTokens.primaryText
     var body: some View {
         Group {
-            if let url = Bundle.main.url(forResource: "BrandMark", withExtension: "png"),
-               let image = NSImage(contentsOf: url) {
+            if let image = Self.artwork {
                 Image(nsImage: image)
                     .resizable()
                     .renderingMode(.template)
@@ -964,6 +1107,7 @@ struct Workspace: View {
     @State private var searchTerm = ""
     @FocusState private var searchFocused: Bool
     @FocusState private var composerFocused: Bool
+    @State private var followLatest = true
     @State private var showArchived = false
     @State private var showModelPopover = false
     @State private var modelFilter = ""
@@ -1004,6 +1148,7 @@ struct Workspace: View {
         network = false
         modelFilter = ""
         runner.models = []
+        runner.errorText = ""
         provider = name
         model = modelID
     }
@@ -1050,6 +1195,7 @@ struct Workspace: View {
             if !runner.active { runner.output = ""; runner.showResult = false }
         }
         .onChange(of: session) { _ in
+            followLatest = true
             runner.errorText = ""
             if section == "Chat" { loadConversation() }
         }
@@ -1072,6 +1218,9 @@ struct Workspace: View {
             network = false
             input = ""
             loadConversation()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .marsSessionRemoved)) { notice in
+            sessionRemoved(notice)
         }
         .onReceive(NotificationCenter.default.publisher(for: .marsVaultReady)) { _ in
             if section == "Chat" && !runner.active { loadConversation() }
@@ -1256,11 +1405,11 @@ struct Workspace: View {
                 shortcutButtons.disabled(runner.active)
                 if section == "Chat" {
                     conversationToolbar
-                    if runner.timeline.isEmpty && !runner.active && runner.output.isEmpty {
+                    if runner.timeline.isEmpty && !runner.active && runner.output.isEmpty && !runner.draftAvailable {
                         EmptyConversationView { composerBlock }
                     } else {
                         if runner.draftAvailable {
-                            draftBanner
+                            draftBanner.disabled(runner.active)
                         }
                         conversationScroll
                         composerBlock
@@ -1371,7 +1520,10 @@ struct Workspace: View {
                 Spacer()
                 TextField("Custom model ID", text: $model).frame(width: 140)
             }
-            Text(local.contains(provider) ? "Local models run on this Mac or your loopback server. Nothing is sent to the cloud." :
+            if !runner.errorText.isEmpty {
+                Text(runner.errorText).foregroundColor(.red).font(.caption).lineLimit(3)
+            }
+            Text(local.contains(provider) ? "Mars connects to loopback. A local server may forward requests. Use only a trusted server." :
                  "Fetching models or sending contacts \(provider).")
                 .font(.caption).foregroundColor(.secondary)
         }
@@ -1428,7 +1580,7 @@ struct Workspace: View {
                     }
                     if runner.active || runner.showResult || (runner.timeline.isEmpty && !runner.output.isEmpty) {
                         if !runner.output.isEmpty {
-                            Text(runner.output)
+                            MessageContent(source: runner.output)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .id("streaming")
@@ -1443,13 +1595,27 @@ struct Workspace: View {
                 .frame(maxWidth: DesignTokens.readingColumn)
                 .frame(maxWidth: .infinity)
             }
+            .overlay(alignment: .bottomTrailing) {
+                if runner.active || !followLatest {
+                    Button(followLatest ? "Pause scrolling" : "Jump to latest") {
+                        followLatest.toggle()
+                        if followLatest {
+                            if runner.showResult && !runner.output.isEmpty {
+                                proxy.scrollTo("streaming", anchor: .bottom)
+                            } else if let last = runner.timeline.last {
+                                proxy.scrollTo(last.id, anchor: .bottom)
+                            }
+                        }
+                    }.controlSize(.small).padding(8)
+                }
+            }
             .onChange(of: runner.timeline.last?.id) { _ in
-                if let last = runner.timeline.last {
+                if followLatest, let last = runner.timeline.last {
                     withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
             }
             .onChange(of: runner.output) { _ in
-                guard runner.showResult else { return }
+                guard followLatest && runner.showResult else { return }
                 proxy.scrollTo("streaming", anchor: .bottom)
             }
         }
@@ -1669,6 +1835,23 @@ struct Workspace: View {
         .opacity(0)
         .accessibilityHidden(true)
     }
+    private func sessionRemoved(_ notice: Notification) {
+        guard let removed = notice.object as? [String], removed.count == 3,
+              removed[0] == vault, removed[1] == project else { return }
+        runner.matches = nil
+        runner.sessions.removeAll { $0.id == removed[2] }
+        if session == removed[2] {
+            didAutoSelect = true
+            runner.resetScope()
+            queuedPrompt = nil
+            reloadScope = runner.active
+            session = "chat-" + UUID().uuidString.lowercased()
+        } else if runner.active {
+            pendingSessions = true
+        } else {
+            loadSessions()
+        }
+    }
     func newSession() {
         guard !runner.active else { return }
         didAutoSelect = true
@@ -1723,7 +1906,7 @@ struct Workspace: View {
         let entry = provider + "|" + model
         var entries = recentModels.split(separator: ",").map(String.init)
         entries.removeAll { ModelRoute.recent($0) == [provider, model] }
-        entries.insert(entry, at: 0)
+        if !model.contains(",") { entries.insert(entry, at: 0) }
 
         let args = mode == .temporary ? ["ask", provider, model] :
             ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : [])

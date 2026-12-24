@@ -40,3 +40,7 @@
     sh scripts/mac.sh            # requires Xcode; see DEVELOPMENT.md
     python3 scripts/client_rss.py <Mars PID> --seconds 60
     sh scripts/profile_macos.sh  # physical-Mac harness; marks unavailable tools explicitly
+
+## Follow-up validation scope
+
+This checkout runs on Linux. The recorded M2 trial predates the custom port picker, branch actions and bounded renderer. Recheck loopback trust and actual model IDs before trying Qwen on 18081 or Bonsai on 18082. Both ports are historical configuration hints. Verify stream, stop, recovered draft, explicit history, switching and encrypted reload against each server. Test two windows across vault switches and removal with a recovery copy. Inspect pause and resume while streaming a table and partial code fence. Repeat with VoiceOver and keyboard only. Hosted runs cannot close these checks.

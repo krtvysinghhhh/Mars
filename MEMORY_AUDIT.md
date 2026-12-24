@@ -46,3 +46,5 @@ navigation, Instruments Allocations/Leaks, and energy/thermal behavior on the M2
 been measured for the GUI. `scripts/client_rss.py` (descendant sampler) and
 `scripts/profile_macos.sh` are the reproducible harnesses; results must be recorded in
 PERFORMANCE_REPORT.md before any budget claim is made.
+
+The native renderer falls back to literal text above 32 KiB or 512 lines. Code highlighting stops beyond 8 KiB per block. Table grids are limited to eight columns and 32 rows per table. Completed rows compare source strings for reuse. These are input limits, not measured allocation bounds. Profile layout and repeated streaming updates on the target Mac.

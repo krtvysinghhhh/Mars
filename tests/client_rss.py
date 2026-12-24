@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from client_rss import LIMIT, snapshot, summarize
+from client_rss import LIMIT, snapshot, summarize, tree_sample, tree_report
 
 
 class Accounting(unittest.TestCase):
@@ -17,6 +17,20 @@ class Accounting(unittest.TestCase):
             snapshot(samples, 4)
         with self.assertRaises(RuntimeError):
             snapshot(samples, 9)
+
+    def test_startup_and_idle(self):
+        startup = tree_sample(["1 0 30 Mars", "2 1 25 mars-core", "3 2 48 llama-server",
+                               "4 3 2 child", "5 0 90 llama-server"], 1)
+        idle = tree_sample(["1 0 40 Mars"], 1)
+        report = tree_report([startup, idle])
+        self.assertEqual(report["app_peak_rss_bytes"], 40 * 1024)
+        self.assertEqual(report["helpers_peak_rss_bytes"], 25 * 1024)
+        self.assertEqual(report["worker_peak_bytes"], 50 * 1024)
+        self.assertEqual(report["client_peak_bytes"], 55 * 1024)
+        self.assertEqual(report["combined_peak_bytes"], 105 * 1024)
+        self.assertEqual(report["peak_helper_count"], 1)
+        self.assertEqual(report["final_helper_count"], 0)
+        self.assertEqual(report["final_worker_rss_bytes"], 0)
 
     def test_coincident_peaks_and_limit(self):
         result = summarize([(LIMIT, 0), (1, 2*LIMIT)])

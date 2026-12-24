@@ -1,6 +1,6 @@
 # Acceptance scorecard
 
-Evidence includes local Linux tests through 4166b0f and hosted macOS verification through 5f6af94. The scores do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
+Linux verification covers the current renderer branch’s backend and 70 automated checks. The previous hosted macOS baseline includes 5f6af94. Later native changes require their own CI evidence. See MACOS_VALIDATION_REPORT.md for historical physical checks. The scores do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
 
 | Area | /100 | Demonstrated | Open gates |
 |---|---:|---|---|

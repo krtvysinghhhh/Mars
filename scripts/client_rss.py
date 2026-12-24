@@ -10,7 +10,7 @@ import time
 LIMIT = 100_000_000
 
 
-def snapshot(lines, root):
+def tree_sample(lines, root):
     children = defaultdict(list)
     entries = {}
     for line in lines:
@@ -24,20 +24,36 @@ def snapshot(lines, root):
         raise RuntimeError("Mars PID unavailable. Discard this run.")
     pending = [(root, False)]
     seen = set()
-    client = worker = 0
+    helpers = worker = count = 0
     while pending:
         pid, inference = pending.pop()
         if pid in seen:
             raise RuntimeError("Inconsistent process tree")
         seen.add(pid)
         size, name = entries[pid]
-        inference = inference or name == "llama-cli"
+        inference = inference or name in ("llama-cli", "llama-server")
         if inference:
             worker += size
-        else:
-            client += size
+        elif pid != root:
+            helpers += size
+            count += 1
         pending.extend((child, inference) for child in children[pid])
-    return client, worker
+    return entries[root][0], helpers, worker, count
+
+
+def snapshot(lines, root):
+    app, helpers, worker, _ = tree_sample(lines, root)
+    return app + helpers, worker
+
+
+def tree_report(samples):
+    result = summarize([(app + helpers, worker) for app, helpers, worker, _ in samples])
+    result.update(app_peak_rss_bytes=max(s[0] for s in samples),
+                  helpers_peak_rss_bytes=max(s[1] for s in samples),
+                  peak_helper_count=max(s[3] for s in samples),
+                  final_helper_count=samples[-1][3],
+                  final_worker_rss_bytes=samples[-1][2])
+    return result
 
 
 def summarize(samples):
@@ -63,9 +79,9 @@ def main():
     while time.monotonic() - start < args.seconds:
         lines = subprocess.check_output(["/bin/ps", "-axww", "-o", "pid=,ppid=,rss=,comm="],
                                         timeout=5, errors="replace").splitlines()
-        samples.append(snapshot(lines, args.pid))
+        samples.append(tree_sample(lines, args.pid))
         time.sleep(0.1)
-    result = summarize(samples)
+    result = tree_report(samples)
     result.update(os=platform.system(), arch=platform.machine(),
                   elapsed_seconds=round(time.monotonic()-start, 3))
     print(json.dumps(result, indent=2))

@@ -8,6 +8,11 @@ struct RunnerCheck {
     static func main() async throws {
         signal(SIGPIPE, SIG_IGN)
         let runner = Runner()
+        precondition(MessageBlock.parse("```swift\nlet x = 1") == [.code("swift", "let x = 1")])
+        precondition(MessageBlock.parse("|A|B|\n|---|---|\n|1|2|") == [.table([["A","B"],["1","2"]])])
+        precondition(MessageBlock.math("x^2 \\leq \\pi") == "x² ≤ π")
+        let large = String(repeating: "a", count: 32769)
+        precondition(MessageBlock.parse(large) == [.literal(large)])
         let unicode = Data("a🌙".utf8)
         for n in 1...4 { precondition(Runner.prefixEnd(Data(unicode.prefix(n)), from: 0) == 1) }
         precondition(Runner.prefixEnd(unicode, from: 1) == 5)
@@ -120,6 +125,12 @@ struct RunnerCheck {
         try await finish(runner)
         precondition(runner.timeline.isEmpty && runner.output.isEmpty && runner.matches == nil)
         precondition(other.output == "restarted")
+        runner.run(db + ["find", "one"])
+        try await finish(runner)
+        precondition(runner.matches?.first?.session == "session")
+        runner.run(db + ["remove-session", "session", file + ".recovery"])
+        try await finish(runner)
+        precondition(runner.matches == nil && runner.output.hasPrefix("Session removed"))
         print("Swift runner integration passed")
     }
 

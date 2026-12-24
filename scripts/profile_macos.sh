@@ -21,20 +21,28 @@ sh scripts/mac.sh
 app=target/Mars.app
 test -d "$app" || { echo "Mars.app missing after build"; exit 1; }
 
-pid_of() { pgrep -x Mars | head -1; }
+# Launch directly so an existing Mars window cannot be mistaken for the test.
 "$app/Contents/MacOS/Mars" >/dev/null 2>&1 &
-sleep 5
-pid=$(pid_of || true)
-if [ -z "$pid" ]; then echo "Mars did not stay running; inspect launch errors"; exit 1; fi
+pid=$!
 echo "Mars PID: $pid"
-
-echo "== Idle footprint (footprint(1)); RSS differs from physical footprint =="
-if command -v footprint >/dev/null 2>&1; then
-  footprint "$pid" 2>/dev/null | head -20 || echo "footprint unavailable for PID"
+status=0
+sample_rss() {
+  python3 scripts/client_rss.py "$pid" --seconds "$1" || status=$?
+  kill -0 "$pid" || { echo "Mars exited. Discard this run."; exit 1; }
+}
+echo "== Launch RSS (first five seconds of sampling, transient peaks can be missed) =="
+sample_rss 5
+echo "== Idle RSS (60 seconds, leave the app untouched) =="
+sample_rss 60
+echo "== Idle app CPU and compressed memory =="
+/usr/bin/top -l 2 -pid "$pid" -stats pid,cpu,mem,cmprs || { echo "top unavailable"; status=1; }
+echo "== Idle app footprint (RSS differs from physical footprint) =="
+if command -v footprint >/dev/null 2>&1 && result=$(footprint "$pid" 2>/dev/null); then
+  printf '%s\n' "$result" | head -20
+else
+  echo "footprint unavailable for PID"
+  status=1
 fi
-echo "== Descendant RSS sampling (synthetic client_rss tests also cover classification) =="
-python3 scripts/client_rss.py "$pid" --seconds 60 || true
-
 if [ "$HAVE_XCODE" = 1 ]; then
   echo "== Instruments (manual; GUI required) =="
   echo "Open Instruments: Allocations + Leaks on Mars, run idle/chat scenarios,"
@@ -45,3 +53,4 @@ else
 fi
 echo "Record results in PERFORMANCE_REPORT.md with exact commit, scenario and tool versions."
 echo "Do not claim the 100 MB ceiling without aggregate client + helper measurements."
+exit "$status"

@@ -105,3 +105,7 @@ The optional test below uses two fresh local llama.cpp b5401 CPU processes seque
     python3 tests/llama_smoke.py /absolute/path/to/llama-server /absolute/path/to/trusted.gguf
 
 This is a real CPU protocol check with a tiny fixture. It provides no Qwen, Bonsai, M2, Metal or physical UI result.
+
+## Renderer and resource accounting
+
+Linux verification passed 70 distinct automated tests including three RSS checks, 26 release repeats and the native protocol replay. The two-port llama.cpp CPU smoke test passed again. Shell syntax passed for profile_macos.sh. Swift harness additions exercise unfinished code fences, pipe tables, mathematical substitutions, bounded fallback and clearing deleted conversation matches. These require a successful hosted Mac run. Physical rendering, accessibility and launch measurements remain open.

@@ -16,3 +16,5 @@ Baseline f8f9f26. Linux tests cover the GGUF selector. The original design miles
 | SwiftUI and Keychain | PARTIAL | Build, signature, process test and disposable real Keychain round trip passed at 5f6af94. No physical interaction results. |
 | Learning, multimodal generation, MLX, XPC | NOT STARTED | See [remaining gates](../REMEDIATION_STATUS.md). |
 | Production release | BLOCKED | Missing hardware, credentials, licensing, security and implementation gates. |
+
+The SwiftUI renderer supports incremental inline formatting, fenced code with basic keyword and number coloring, simple pipe tables and a small set of single-line math substitutions. Full TeX and language-aware parsing remain unsupported. The follow control permits pausing and returning to the latest reply. Check the current Mac job and physical validation report before relying on this development build.
