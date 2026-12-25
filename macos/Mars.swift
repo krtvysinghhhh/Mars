@@ -962,7 +962,7 @@ struct ProviderEditor: View {
         secret = ""
         runner.clearCatalog()
         revealModels = false
-        status = result == errSecSuccess ? (value.isEmpty ? "Removed from this Mac." : "Saved in Keychain. Check the connection to load models.") : "Keychain error \\(result)"
+        status = result == errSecSuccess ? (value.isEmpty ? "Removed from this Mac." : "Saved in Keychain. Check the connection to load models.") : "Keychain error \(result)"
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -971,13 +971,13 @@ struct ProviderEditor: View {
                 .accessibilityLabel("Provider API key")
                 .onChange(of: secret) { value in if !value.isEmpty { status = ""; revealModels = false } }
             if let hint = ModelRoute.hint(secret), hint != provider {
-                Button("Use suggested provider · \\(hint)") { change(hint) }
+                Button("Use suggested provider · \(hint)") { change(hint) }
             } else if !secret.isEmpty && ModelRoute.hint(secret) == nil {
                 Text("Select the provider manually. The key format is ambiguous.").font(.caption)
             }
             Picker("Provider", selection: target) {
                 if !ModelRoute.cloud.contains(provider) { Text("Choose a cloud provider").tag(provider) }
-                ForEach(ModelRoute.cloud, id: \\.self) { Text($0).tag($0) }
+                ForEach(ModelRoute.cloud, id: \.self) { Text($0).tag($0) }
             }
             if ModelRoute.cloud.contains(provider) {
                 HStack {
@@ -990,7 +990,7 @@ struct ProviderEditor: View {
                     }.disabled(!secret.isEmpty)
                     Button("Remove…") { removing = true }
                 }
-                Text("Checking sends the saved key only to \\(provider). A public model list may work without authentication. Chat access remains unverified.")
+                Text("Checking sends the saved key only to \(provider). A public model list may work without authentication. Chat access remains unverified.")
                     .font(.caption).foregroundColor(.secondary)
             }
             if !status.isEmpty { Text(status).font(.callout) }
@@ -999,10 +999,10 @@ struct ProviderEditor: View {
                 else if !runner.errorText.isEmpty { Text(runner.errorText).foregroundColor(.red) }
                 else if runner.models.isEmpty { Text("No models listed. Enter an ID manually in Chat.") }
                 else {
-                    Text("\\(runner.models.count) models on the first page").font(.caption)
+                    Text("\(runner.models.count) models on the first page").font(.caption)
                     ScrollView {
                         LazyVStack(alignment: .leading) {
-                            ForEach(runner.models, id: \\.self) { id in
+                            ForEach(runner.models, id: \.self) { id in
                                 Text(verbatim: id).textSelection(.enabled)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -1011,10 +1011,10 @@ struct ProviderEditor: View {
             }
         }
         .disabled(runner.active)
-        .confirmationDialog("Save or replace the \\(provider) key on this Mac?", isPresented: $saving) {
+        .confirmationDialog("Save or replace the \(provider) key on this Mac?", isPresented: $saving) {
             Button("Save in Keychain") { write(secret) }
         }
-        .confirmationDialog("Remove the saved key for \\(provider) from this Mac?", isPresented: $removing) {
+        .confirmationDialog("Remove the saved key for \(provider) from this Mac?", isPresented: $removing) {
             Button("Remove local key", role: .destructive) { write("") }
         }
         .onDisappear { secret = "" }
@@ -1058,7 +1058,10 @@ struct SettingsView: View {
             .tabItem { Label("Providers", systemImage: "key") }
             VStack(alignment: .leading, spacing: 6) {
                 Text("Keyboard shortcuts").font(.headline)
-                shortcutRow("New conversation", "⌘N")
+                shortcutRow("New conversation", "⇧⌘N")
+                shortcutRow("Previous / next conversation", "⌥↑ / ⌥↓")
+                shortcutRow("Choose model", "⇧⌘M")
+                shortcutRow("Attach text or source", "⇧⌘O")
                 shortcutRow("Command palette", "⌘K")
                 shortcutRow("Search conversations", "⌘F")
                 shortcutRow("Settings", "⌘,")
@@ -1376,7 +1379,7 @@ struct Workspace: View {
     @StateObject private var runner = Runner()
     let home: URL
     @SceneStorage("mars.provider") private var provider = UserDefaults.standard.string(forKey: "lastProvider") ?? "local"
-    @SceneStorage("mars.model") private var model = UserDefaults.standard.string(forKey: "lastModel") ?? ""
+    @State private var model = UserDefaults.standard.string(forKey: "lastModel") ?? ""
     @AppStorage("mars.appearance") private var appearance = "system"
     @AppStorage("mars.follow") private var followDefault = true
     @AppStorage("mars.rememberModels") private var rememberModels = true
@@ -1396,6 +1399,8 @@ struct Workspace: View {
     @AppStorage("sidebarWidth") private var storedSidebarWidth = 240.0
     @State private var showInspector = false
     @State private var showPalette = false
+    @State private var commandSearch = ""
+    @FocusState private var commandFocused: Bool
     @State private var searchTerm = ""
     @FocusState private var searchFocused: Bool
     @FocusState private var composerFocused: Bool
@@ -1886,6 +1891,10 @@ struct Workspace: View {
                         model = match
                     } else if !typed.isEmpty {
                         // Explicit fallback for custom OpenAI-compatible endpoints.
+                        guard ModelRoute.validModel(typed) else {
+                            runner.errorText = "Enter a valid model ID or use API key & connection."
+                            return
+                        }
                         model = typed
                     }
                     if !model.isEmpty { showModelPopover = false }
@@ -2281,24 +2290,68 @@ struct Workspace: View {
         .padding(12)
         .accessibilityLabel("Inspector")
     }
+    private var commandNames: [String] {
+        let all = sections.map { $0.name } + ["New conversation", "Toggle sidebar", "Toggle inspector", "Find conversations", "Choose model", "Focus message"]
+        return all.filter { commandSearch.isEmpty || $0.localizedCaseInsensitiveContains(commandSearch) }
+    }
+    private func revealSearch() {
+        collapsed = false
+        DispatchQueue.main.async { searchFocused = true }
+    }
+    private func performCommand(_ command: String) {
+        showPalette = false
+        switch command {
+        case "New conversation": newSession()
+        case "Toggle sidebar": toggleSidebar()
+        case "Toggle inspector": showInspector.toggle()
+        case "Find conversations": revealSearch()
+        case "Choose model", "Focus message":
+            section = "Chat"
+            DispatchQueue.main.async {
+                if command == "Choose model" { showModelPopover = true }
+                else { composerFocused = true }
+            }
+        default:
+            if sections.contains(where: { $0.name == command }) { section = command }
+        }
+    }
+    private func adjacentConversation(_ offset: Int) {
+        guard !runner.active, input.isEmpty, runner.attachment == nil else { return }
+        let list = runner.sessions.filter { !$0.archived }
+        guard !list.isEmpty else { return }
+        let index = list.firstIndex(where: { $0.id == session }) ?? (offset > 0 ? -1 : list.count)
+        let next = index + offset
+        if list.indices.contains(next) { selectSession(list[next].id) }
+    }
     var palette: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Go to").font(.headline)
-            ForEach(sections, id: \.name) { item in
-                Button { section = item.name; showPalette = false } label: {
-                    Label(item.name, systemImage: item.symbol)
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Find a command", text: $commandSearch)
+                .textFieldStyle(.roundedBorder).focused($commandFocused)
+                .onSubmit { if let first = commandNames.first { performCommand(first) } }
+            if commandNames.isEmpty { Text("No matching commands").foregroundColor(.secondary) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(commandNames, id: \.self) { name in
+                        Button { performCommand(name) } label: {
+                            Label(name, systemImage: sections.first(where: { $0.name == name })?.symbol ?? "command")
+                                .padding(5).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
                 }
             }
-            Divider()
-            Button("New conversation") { newSession(); showPalette = false }
-            Button("Toggle sidebar") { toggleSidebar(); showPalette = false }
-            Button("Toggle inspector") { showInspector.toggle(); showPalette = false }
+            Button("Close") { showPalette = false }.keyboardShortcut(.cancelAction)
         }
-        .padding(16)
-        .frame(width: 320)
+        .padding(16).frame(width: 360, height: 390)
+        .onAppear { commandSearch = ""; commandFocused = true }
     }
     var shortcutButtons: some View {
         Group {
+            Group {
+                Button("") { adjacentConversation(-1) }.keyboardShortcut(.upArrow, modifiers: .option)
+                Button("") { adjacentConversation(1) }.keyboardShortcut(.downArrow, modifiers: .option)
+                Button("") { performCommand("Choose model") }.keyboardShortcut("m", modifiers: [.command, .shift])
+                Button("") { newSession() }.keyboardShortcut("n", modifiers: [.command, .shift])
+            }
             Button("") { showPalette = true }.keyboardShortcut("k", modifiers: .command)
             Button("") { section = "Settings" }.keyboardShortcut(",", modifiers: .command)
             Button("") { section = "Chat" }.keyboardShortcut("1", modifiers: .command)
@@ -2307,8 +2360,8 @@ struct Workspace: View {
             Button("") { section = "Tasks" }.keyboardShortcut("4", modifiers: .command)
             Button("") { toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .option])
             Button("") { showInspector.toggle() }.keyboardShortcut("i", modifiers: [.command, .option])
-            Button("") { searchFocused = true }.keyboardShortcut("f", modifiers: .command)
-            Button("") { searchFocused = true }.keyboardShortcut("f", modifiers: [.command, .shift])
+            Button("") { revealSearch() }.keyboardShortcut("f", modifiers: .command)
+            Button("") { revealSearch() }.keyboardShortcut("f", modifiers: [.command, .shift])
         }
         .frame(width: 0, height: 0)
         .opacity(0)
@@ -2561,15 +2614,37 @@ struct Workspace: View {
                 }
             }
         case "Code":
+            Text("Read-only preview · UTF-8 files up to 64 KiB. Links and hidden files are refused.").font(.caption)
             Button("Choose project directory") {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true
                 panel.canChooseFiles = false
-                if panel.runModal() == .OK { folder = panel.url?.path ?? "" }
+                panel.resolvesAliases = false
+                if panel.runModal() == .OK {
+                    folder = panel.url?.path ?? ""
+                    field = ""
+                    runner.output = ""
+                }
             }
             Text(folder)
             TextField("Relative file path", text: $field)
-            Button("Read file") { runner.run(["preview",folder,field]) }.disabled(folder.isEmpty)
+            HStack {
+                Button("Choose file…") {
+                    let panel = NSOpenPanel()
+                    panel.resolvesAliases = false
+                    panel.directoryURL = URL(fileURLWithPath: folder)
+                    guard panel.runModal() == .OK, let selected = panel.url else { return }
+                    let prefix = folder.hasSuffix("/") ? folder : folder + "/"
+                    guard selected.path.hasPrefix(prefix) else {
+                        runner.output = "Choose a file inside the selected workspace."
+                        return
+                    }
+                    let relative = String(selected.path.dropFirst(prefix.count))
+                    field = relative
+                    runner.run(["preview",folder,relative])
+                }
+                Button("Read file") { runner.run(["preview",folder,field]) }.disabled(field.isEmpty)
+            }.disabled(folder.isEmpty)
         case "Downloads":
             Text("Paste a direct HTTPS GGUF link above. Redirects are refused.")
             TextField("Expected SHA-256", text: $digest)
