@@ -27,6 +27,7 @@ fn private_destinations_are_rejected_before_any_file_or_request() {
     ] {
         let url = format!("https://{host}/v1/chat/completions");
         assert!(Endpoint::custom(&url).is_err(), "{host}");
+        assert!(Endpoint::named(&format!("https://{host}/v1"), "example").is_err());
         assert_eq!(
             download(&url, &dir, &"a".repeat(64), 24),
             Err(mars_core::provider::Error::Invalid)
@@ -36,4 +37,22 @@ fn private_destinations_are_rejected_before_any_file_or_request() {
     assert!(Endpoint::custom("https://models.example.org/v1/chat/completions").is_ok());
     assert!(Endpoint::local(8080).unwrap().is_local());
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn gateway_routes_require_exact_canonical_bases() {
+    for route in [
+        "https://key@host.example.com/v1",
+        "https://host.example.com/v1?key=secret",
+        "https://host.example.com/v1#access",
+        "https://host.example.com/path/../v1",
+        "https://host.example.com/v1/",
+        "http://host.example.org/v1",
+        "https://host.example.com:0/v1",
+    ] {
+        assert!(Endpoint::named(route, "example").is_err());
+    }
+    let ep = Endpoint::named("https://models.example.com:8443/v1", "example").unwrap();
+    assert!(!ep.is_local());
+    assert!(ep.models("").is_err());
 }

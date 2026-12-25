@@ -119,6 +119,10 @@ fn catalog_routes_and_formats() {
         ),
         ("anthropic", "https://api.anthropic.com/v1/models"),
         ("openrouter", "https://openrouter.ai/api/v1/models"),
+        (
+            "https://models.example.com/v1",
+            "https://models.example.com/v1/models",
+        ),
     ] {
         let ep = Endpoint::named(provider, "catalog").unwrap();
         assert_eq!(ep.catalog_url().unwrap(), url);

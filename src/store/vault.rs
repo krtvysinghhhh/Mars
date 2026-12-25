@@ -62,6 +62,7 @@ fn connect(path: &Path, key: Option<&Key>, write: bool) -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
     let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    db.busy_timeout(std::time::Duration::from_secs(3))?;
     if let Some(key) = key {
         // SQLCipher raw key syntax. No SQL statement, argv or environment contains the key.
         let mut raw = Zeroizing::new([0u8; 67]);
@@ -83,7 +84,7 @@ fn connect(path: &Path, key: Option<&Key>, write: bool) -> Result<Connection> {
             return Err("missing authentication".into());
         }
     }
-    db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-2048; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;")?;
+    db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-2048; PRAGMA foreign_keys=ON;")?;
     if write {
         db.execute_batch(
             "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;",
@@ -409,6 +410,27 @@ fn write_snapshot(
 
 impl Store {
     pub fn unlock(path: &Path, key: &Key) -> Result<Self> {
+        // SQLCipher can encounter contention while reading the schema. Retry
+        // only lock conflicts on fresh connections, never a user operation.
+        let start = std::time::Instant::now();
+        for delay in [10, 40, 160] {
+            match Self::open_once(path, key) {
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<rusqlite::Error>()
+                            .and_then(|e| e.sqlite_error_code()),
+                        Some(ffi::ErrorCode::DatabaseBusy | ffi::ErrorCode::DatabaseLocked)
+                    ) && start.elapsed() < std::time::Duration::from_millis(250) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                result => return result,
+            }
+        }
+        Self::open_once(path, key)
+    }
+
+    fn open_once(path: &Path, key: &Key) -> Result<Self> {
         let db = connect(path, Some(key), true)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != 4 {
@@ -454,6 +476,14 @@ fn live_journal_is_private_and_uncommitted_writes_roll_back() {
             assert!(!data.windows(marker.len()).any(|w| w == marker.as_bytes()));
         }
     }
+    // Hold an exclusive lock through the beginning of a competing open.
+    store.0.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| Store::unlock(&path, &key).unwrap().message("p", 1).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        store.0.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(reader.join().unwrap(), marker);
+    });
     drop(store);
     assert_eq!(
         Store::unlock(&path, &key).unwrap().message("p", 1).unwrap(),

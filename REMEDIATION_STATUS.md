@@ -1,5 +1,16 @@
 # Acceptance scorecard
 
+## Desktop development pass · 25 December 2026
+
+See the [source comparison](OPENCODE_PARITY_MATRIX.md) and [test evidence](TEST_REPORT.md). The prior scores remain unchanged. No physical acceptance points were awarded.
+
+- Implemented pending device testing — drag resizing, first-launch storage choices, Privacy & Storage, session actions, pinned and archived lists, multi-file text review, keyboard palette, shared provider editor, favorites and saved gateway selection.
+- Partially implemented — provider capability detail, persistent preferences, model filtering, conversation management and connection errors. Live credentials and physical multi-window recovery remain unverified.
+- Outstanding engineering — image and PDF ingestion, clipboard images, portable original files, account and OAuth flows, full settings coverage, isolated coding changes and rollback, agent execution, extension and MCP permissions, nested OpenCode audit and real-model validation.
+- Device gate — run scripts/verify.sh and scripts/mac.sh locally. The latter builds target/Mars.app. No new installation on the user's Mac is confirmed. Keep PR 1 in draft.
+
+## Prior record
+
 Linux verification covers 72 automated checks, 28 release repeats and a separate encrypted profile. Hosted macOS and Ubuntu passed the routing and conversation update at 07b3e8f. Later native changes require their own CI evidence. See MACOS_VALIDATION_REPORT.md for historical physical checks. The scores do not estimate percentage complete. Each named demonstrated gate earns 20 points. The final column lists the remaining gates, each worth 20. Missing or unverified gates earn zero. Run sh scripts/verify.sh and see TEST_REPORT.md and PERFORMANCE_REPORT.md. All capabilities beyond the documented implementations remain outstanding.
 
 | Area | /100 | Demonstrated | Open gates |

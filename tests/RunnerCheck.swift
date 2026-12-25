@@ -11,6 +11,12 @@ struct RunnerCheck {
         precondition(ModelRoute.hint("sk-" + String(repeating: "x", count: 24)) == nil)
         precondition(ModelRoute.hint("gsk_" + String(repeating: "x", count: 24)) == "groq")
         precondition(ModelRoute.validModel("vendor/name:tag") && !ModelRoute.validModel("sk-" + String(repeating: "x", count: 20)))
+        let gateway = "https://models.example.org:8443/v1"
+        precondition(ModelRoute.gateway(gateway) == gateway && ModelRoute.routes(gateway).contains(gateway))
+        precondition(ModelRoute.routes("local", saved: gateway + ",http://bad," + gateway) == ModelRoute.cloud + [gateway])
+        for rejected in ["http://models.example.org/v1","https://127.0.0.1/v1","https://user@models.example.org/v1","https://models.example.org/v1?token=fake","https://models.example.org/v1/"] {
+            precondition(ModelRoute.gateway(rejected) == nil)
+        }
         precondition(Workspace.width(90, available: 940) == 200)
         precondition(Workspace.width(400, available: 760) == 300)
         precondition(Workspace.width(800, available: 1200) == 420)
@@ -126,6 +132,9 @@ struct RunnerCheck {
         guard let copy = runner.attachment else { fatalError("No preview") }
         precondition(runner.output == copy)
         try "mutated".write(to: notes, atomically: true, encoding: .utf8)
+        runner.sendChat(["ask", "invalid-fixture-provider", "fixture"], prompt: "review", approved: copy)
+        try await finish(runner)
+        precondition(!runner.errorText.isEmpty && runner.attachment == copy)
         let temporary = ["ask", provider, "fixture"]
         runner.sendChat(temporary, prompt: "review", approved: nil)
         precondition(!runner.active && runner.attachment == copy)

@@ -25,3 +25,21 @@ jobs:
         run: sh scripts/mac.sh
         env:
           RUSTUP_TOOLCHAIN: 1.88.0
+      - name: Archive the checked development app
+        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/dev/headless-core'
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent target/Mars.app target/Mars-development.zip
+          ditto -x -k target/Mars-development.zip "$RUNNER_TEMP/mars-check"
+          codesign --verify --strict --deep "$RUNNER_TEMP/mars-check/Mars.app"
+          cd target
+          shasum -a 256 Mars-development.zip > Mars-development.zip.sha256
+      - name: Keep the ad hoc build for acceptance testing
+        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/dev/headless-core'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Mars-development-${{ github.sha }}
+          path: |
+            target/Mars-development.zip
+            target/Mars-development.zip.sha256
+          if-no-files-found: error
+          retention-days: 7

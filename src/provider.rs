@@ -78,6 +78,19 @@ impl Endpoint {
         }
         let mut format = Format::Chat;
         let url = match name {
+            base if base.starts_with("https://") => {
+                // Use only a canonical public v1 base. Never accept an arbitrary
+                // path, credentials or query tokens in a persisted route.
+                let parsed = base.parse::<reqwest::Url>().map_err(|_| Error::Invalid)?;
+                if parsed.as_str() != base
+                    || parsed.path() != "/v1"
+                    || !crate::routing::public_url(&parsed)
+                    || base.contains(['@', '#', '?'])
+                {
+                    return Err(Error::Invalid);
+                }
+                return Self::custom(&format!("{base}/chat/completions"));
+            }
             port if port.starts_with("local:") => {
                 return Self::local(port[6..].parse().map_err(|_| Error::Invalid)?)
             }

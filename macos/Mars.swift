@@ -108,6 +108,32 @@ enum ModelRoute {
         return nil
     }
 
+    static func gateway(_ value: String) -> String? {
+        guard value.utf8.count <= 300, value.hasPrefix("https://"), value.hasSuffix("/v1"),
+              let url = URLComponents(string: value), url.path == "/v1",
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              let host = url.host, host.contains("."), host == host.lowercased(),
+              !host.hasSuffix("."), !host.hasSuffix(".local"), !host.hasSuffix(".internal"),
+              !host.hasSuffix(".localhost"), !host.hasSuffix(".lan"), !host.hasSuffix(".home.arpa"),
+              host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ label in
+                  !label.isEmpty && label.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
+                    && label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+              }), host.last?.isLetter == true else { return nil }
+        var base = "https://" + host
+        if let port = url.port {
+            guard (1...65535).contains(port), port != 443 else { return nil }
+            base += ":\(port)"
+        }
+        return base + "/v1" == value ? value : nil
+    }
+    static func routes(_ current: String, saved: String = "") -> [String] {
+        var result = cloud
+        for candidate in [current] + saved.split(separator: ",").prefix(32).map(String.init) {
+            if let valid = gateway(candidate), !result.contains(valid) { result.append(valid) }
+        }
+        return result
+    }
+
     static func validModel(_ id: String) -> Bool {
         (1...256).contains(id.utf8.count) && hint(id) == nil && !id.hasPrefix("sk-") && !id.contains("..")
             && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || "-_.:/".utf8.contains($0) }
@@ -315,7 +341,6 @@ final class Runner: ObservableObject {
             return
         }
         run(args, input: message, cloud: cloud)
-        if active { copies = [] }
     }
 
     private func workspaceResult(_ args: [String], _ data: Data) -> String? {
@@ -583,6 +608,7 @@ final class Runner: ObservableObject {
                     }
                 } else { output = "Could not read model metadata." }
             } else if op == "chat" || op == "ask" {
+                copies = []
                 usage = (try? JSONDecoder().decode(Counts.self, from: status))?.label ?? "Token usage unavailable"
                 if op == "chat" { chatRevision += 1 }
             } else if op == "db", args.count == 6, args[3] == "move" {
@@ -940,14 +966,17 @@ struct ProviderEditor: View {
     @ObservedObject var runner: Runner
     @Binding var provider: String
     @State private var secret = ""
+    @State private var customBase = ""
     @State private var removing = false
     @State private var saving = false
     @State private var status = ""
     @State private var revealModels = false
 
+    @AppStorage("mars.gatewayBases") private var savedBases = ""
+    private var providers: [String] { ModelRoute.routes(provider, saved: savedBases) }
     private var target: Binding<String> {
         Binding(get: { provider }, set: { next in
-            secret = ""
+            if providers.contains(provider) { secret = "" }
             change(next)
         })
     }
@@ -959,6 +988,12 @@ struct ProviderEditor: View {
     }
     private func write(_ value: String) {
         let result = Credentials.put(provider, value)
+        if let base = ModelRoute.gateway(provider),
+           result == errSecSuccess || (value.isEmpty && result == errSecItemNotFound) {
+            var bases = savedBases.split(separator: ",").map(String.init).filter { $0 != base }
+            if !value.isEmpty { bases.insert(base, at: 0) }
+            savedBases = bases.prefix(32).joined(separator: ",")
+        }
         secret = ""
         runner.clearCatalog()
         revealModels = false
@@ -976,10 +1011,20 @@ struct ProviderEditor: View {
                 Text("Select the provider manually. The key format is ambiguous.").font(.caption)
             }
             Picker("Provider", selection: target) {
-                if !ModelRoute.cloud.contains(provider) { Text("Choose a cloud provider").tag(provider) }
-                ForEach(ModelRoute.cloud, id: \.self) { Text($0).tag($0) }
+                if !providers.contains(provider) { Text("Choose a cloud provider").tag(provider) }
+                ForEach(providers, id: \.self) { Text($0).tag($0) }
             }
-            if ModelRoute.cloud.contains(provider) {
+            DisclosureGroup("Custom OpenAI-compatible gateway") {
+                TextField("https://host.example/v1", text: $customBase)
+                Text("Enter a public HTTPS base ending in /v1. Do not include a secret. Saving a key remembers the base address in local preferences. Changing gateways clears the unsaved key.").font(.caption)
+                Button("Use this gateway") {
+                    guard let base = ModelRoute.gateway(customBase) else { return }
+                    secret = ""
+                    change(base)
+                    customBase = ""
+                }.disabled(ModelRoute.gateway(customBase) == nil)
+            }
+            if providers.contains(provider) {
                 HStack {
                     Button("Save key…") { saving = true }
                         .disabled(!Credentials.valid(secret) || (ModelRoute.hint(secret) ?? provider) != provider)
@@ -1012,12 +1057,13 @@ struct ProviderEditor: View {
         }
         .disabled(runner.active)
         .confirmationDialog("Save or replace the \(provider) key on this Mac?", isPresented: $saving) {
-            Button("Save in Keychain") { write(secret) }
+            Button("Save in Keychain") { if Credentials.valid(secret) { write(secret) } }
         }
         .confirmationDialog("Remove the saved key for \(provider) from this Mac?", isPresented: $removing) {
             Button("Remove local key", role: .destructive) { write("") }
         }
-        .onDisappear { secret = "" }
+        .onChange(of: provider) { _ in revealModels = false; status = "" }
+        .onDisappear { secret = ""; customBase = "" }
     }
 }
 
@@ -1453,7 +1499,8 @@ struct Workspace: View {
     var providerSelection: Binding<String> {
         Binding(get: { provider }, set: { selectProvider($0) })
     }
-    let remote = ModelRoute.cloud
+    @AppStorage("mars.gatewayBases") private var savedBases = ""
+    var remote: [String] { ModelRoute.routes(provider, saved: savedBases) }
     @AppStorage("activeVault") private var activeVault = "history.mars"
     var legacy: String { home.appendingPathComponent("history.sqlite").path }
     var vault: String {
@@ -1471,6 +1518,11 @@ struct Workspace: View {
         .frame(minWidth: 760, minHeight: 520)
         .modifier(HiddenWindowTitle())
         .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
+        .confirmationDialog("Remove \(pendingRemovalSession) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
+            Button("Save a copy and remove…", role: .destructive) { exportSession(pendingRemovalSession, removing: true) }
+        } message: {
+            Text("Resolve any draft first. The recovery copy requires this Mac’s Keychain entry. Memories and other copies will remain.")
+        }
         .sheet(isPresented: $showPalette) { palette }
         .sheet(isPresented: $reviewFiles) { fileReview }
         .sheet(isPresented: $onboarding) {
@@ -1843,11 +1895,7 @@ struct Workspace: View {
             .help("Inspector")
             .accessibilityLabel("Toggle inspector")
         }
-        .confirmationDialog("Remove \(pendingRemovalSession) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
-            Button("Save a copy and remove…", role: .destructive) { exportSession(pendingRemovalSession, removing: true) }
-        } message: {
-            Text("Resolve any draft first. The recovery copy requires this Mac’s Keychain entry. Memories and other copies will remain.")
-        }
+
     }
     private var favoriteList: [String] { favorites.split(separator: ",").map(String.init) }
     private var favoriteID: String { provider + "|" + model }
@@ -2256,11 +2304,6 @@ struct Workspace: View {
                 HStack {
                     Button("Export conversation…") { exportSession(session, removing: false) }
                     Button("Remove conversation…", role: .destructive) { confirmRemoval = true; pendingRemovalSession = session }
-                }
-                .confirmationDialog("Remove \(pendingRemovalSession) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
-                    Button("Save a copy and remove…", role: .destructive) { exportSession(pendingRemovalSession, removing: true) }
-                } message: {
-                    Text("Resolve any draft first. The recovery copy requires this Mac’s Keychain entry. Memories and other copies will remain.")
                 }
                 if !runner.output.isEmpty {
                     Text(runner.output).font(.callout).foregroundColor(.secondary).textSelection(.enabled)

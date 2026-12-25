@@ -1,5 +1,17 @@
 # Verification record
 
+## Desktop development pass · 25 December 2026
+
+Starting revision 558a368. Linux x86_64 with Rust 1.88.0 passed sh scripts/verify.sh after the gateway and vault changes. The suite ran 38 Rust checks (one additional ignored benchmark), 5 storage, 11 CLI, 18 vault, 3 attachment and 3 RSS accounting tests. Total 78 distinct passes plus 29 release repeats. Formatting, Clippy and the Python runner protocol replay passed separately. Swift-only changes require hosted checks.
+
+[Hosted build 51794381252](https://github.com/krtvysinghhhh/Mars/actions/runs/51794381252) passed on a998e51. The next provider editor revision failed Swift compilation in [51794748889](https://github.com/krtvysinghhhh/Mars/actions/runs/51794748889). Revision 9e47692 corrected the escaped key paths. Its Ubuntu push passed while [PR job 160126284576](https://github.com/krtvysinghhhh/Mars/actions/runs/51795447891/job/160126284576) failed once opening a vault during concurrent writes.
+
+The new six-thread disposable vault test passed 24 runs before and 24 after the change, with 48 committed messages and integrity validation per run. The original failure has no confirmed root cause. We now set a busy handler before initial schema access and retry only fast SQLite BUSY or LOCKED opens. A separate check reads a vault across a short exclusive lock. No failed write is replayed. Retain the original multi-process regression.
+
+See [draft PR checks](https://github.com/krtvysinghhhh/Mars/pull/1/checks) for the exact revision. The hosted Swift harness exercises runner operations, route validation and retry after rejected attachments. Actual window interactions and live provider requests are outstanding.
+
+## Prior record
+
 Baseline f8f9f262f5411663c636e62ae71d4532fe64b71f reproduced on Linux with 11 Rust, 5 storage and 4 CLI tests. GitHub run 51111126191 showed Ubuntu success and macOS cancelled on recheck. Run 51113890866 at 90cef10 passed both hosted platforms before the Swift app was introduced.
 
 At c2effff the verification script passed formatting, locked Clippy across all targets with warnings denied, debug and release builds, 18 Rust tests (1 download, 11 original integrations, 3 transport/security, 3 recovery), 5 Python storage tests and 7 CLI tests. The 7 CLI tests also passed against the release binary. That is 30 distinct tests.

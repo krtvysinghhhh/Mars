@@ -1,5 +1,15 @@
 # Security review
 
+## Desktop development pass · 25 December 2026
+
+The provider editor never probes multiple services with an unknown key. Custom gateway credentials require an explicit route and use the provider Keychain service. Rust validates the HTTPS /v1 destination and uses the existing public routing restrictions. Embedded credentials, queries, fragments, and noncanonical paths are rejected. A successful catalog response alone cannot prove paid chat access. Key removal affects only this Mac. Gateway origins, favorite identifiers and recent choices are local preference metadata. Avoid sensitive names.
+
+Text attachments have a 64 KiB per-file limit, eight-file cap and 192 KiB combined preview budget. Paths reach the local helper. File names and contents in the reviewed text can contain private data or instructions. Sending saves that text in ordinary persisted history. Removal from the composer cannot retract an earlier request. No autonomous execution of attachments is enabled.
+
+Vault opening retains authenticated encryption, full synchronization, link rejection and wrong-key errors. Only short lock conflicts during opening qualify for up to three retries. Live cloud, physical Keychain prompts and hostile document execution were outside this run.
+
+## Prior record
+
 Threats include accidental cross-provider transfer, stale writes, malicious repository files, forged downloads and damaged local records. Do not use secrets or valuable data with this build.
 
 - VERIFIED on Linux. Loopback requests reject supplied credentials. Preview opens Unix paths one component at a time with no-follow flags, denies hidden components and certain key names, rejects multiple hard links and limits reads. Link regression tests pass. This remains a trusted-folder feature. Filename filters cannot identify arbitrary secrets.

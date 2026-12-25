@@ -1,5 +1,13 @@
 # Current architecture
 
+## Desktop development pass · 25 December 2026
+
+Workspace owns window-specific sidebar width and selection. Session actions use the existing helper protocol. Duplicate and project move execute within the encrypted store. Destructive removal asks for a recovery copy. ProviderEditor is shared between Settings and Chat. It uses a local format hint, an explicit Keychain action, and a separate catalog request. Canonical HTTPS gateway bases are Keychain account identifiers. Up to 32 recent saved gateway addresses are listed in preferences. No discovery daemon runs at idle.
+
+The composer stages up to eight reviewed UTF-8 copies. A failed request preserves the staged copies in the current scope for manual review and retry. A successful request clears them. The app sends the approved text with the prompt. See the [feature matrix](OPENCODE_PARITY_MATRIX.md) for boundaries.
+
+## Prior record
+
 Native macOS shell, layout, and the Rust–Swift helper-vs-FFI decision are documented in
 [NATIVE_APP_ARCHITECTURE.md](NATIVE_APP_ARCHITECTURE.md); this file records the runtime and
 storage contract.

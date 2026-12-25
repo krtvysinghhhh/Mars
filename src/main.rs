@@ -49,6 +49,9 @@ fn credential(
                 .to_owned(),
         ));
     }
+    if provider.starts_with("https://") {
+        return Err("Gateway requires an explicitly supplied credential".into());
+    }
     if env::args().nth(1).as_deref() == Some("--native") && !endpoint.is_local() {
         return Err("Native provider requires an explicit credential".into());
     }

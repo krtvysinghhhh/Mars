@@ -1,5 +1,13 @@
 # Performance evidence
 
+## Desktop development pass · 25 December 2026
+
+Earlier M2 observations recorded about 43 MB idle footprint, 86.6 MB idle RSS and a roughly 127 MB startup transient. There is no corresponding measurement for this revision. No physical Mac, Xcode Instruments or local model installations are connected here. The 100 MB aggregate active client target remains UNVERIFIED. Neither test counts nor CI process memory measure the physical client.
+
+On the M2 record launch, idle, long streaming, cancel, model switch and post-close samples. Record simultaneous footprint of the app and each non-inference helper, RSS and compression separately, then worker footprint and combined memory. Check the return to idle after repeated cycles. Keep real Qwen and Bonsai results separate from protocol fixtures.
+
+## Prior record
+
 On Linux x86_64, sh scripts/verify.sh produced an optimized CLI. Run python3 scripts/measure.py /absolute/path/to/llama-cli /absolute/path/to/stories260K.gguf. This samples /proc RSS for each direct process with a 2 ms sleep between scans. Only use this script on Linux. Each sample can miss short peaks and shared pages can be counted twice.
 
 reports/gguf-linux.json records three fresh worker launches at cf273d4, llama.cpp b5401, CPU, 1,185,376-byte GGUF, 292,800 parameters. TTFT was not instrumented. The model is a smoke test. These rates cannot predict practical chat-model throughput.
