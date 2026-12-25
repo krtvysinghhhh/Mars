@@ -80,3 +80,17 @@ Updated 2026-12-25 (takeover). Branch `dev/headless-core`, PR #1 (draft, never m
 - Verified: fmt, Clippy, cargo test (40 tests, 1 ignored), mac.sh, verify.sh.
 - Physical: in-app send attempt at this head did not land (unverified, see
   PHYSICAL_ACCEPTANCE_REPORT.md). Next: CI on the new head, then PR #1 comment.
+
+## Update 2026-12-25 (primary acceptance gate)
+
+- Boundaries 1–6 verified sequentially against Bonsai loopback (process, health,
+  discovery, direct completion, Rust `ask` adapter, chat orchestration + persistence).
+- First failing boundary was native composer submission: palette/popover dismissal
+  dropped keyboard focus; controls lacked accessibility identifiers. Fixed focus
+  restoration and added `mars.composer`/`mars.send`/`mars.stop` identifiers.
+- Deterministic hosted-workspace RunnerCheck case now submits through the real
+  `sendFromComposer()` handler (probe consumed once in onAppear; scene-storage
+  defaults aligned). Full mac.sh + verify.sh pass.
+- Physical AX send succeeded at HEAD: genuine Bonsai haiku persisted via UI.
+  Next: commit, CI, PR #1 comment. Remaining open: 60-min soak, light/VoiceOver/
+  multi-window physical checks, Qwen shards, signing.

@@ -161,3 +161,23 @@ that the provider or local server is running and reachable.`). One further in-ap
 send attempt at this head did not reach the composer (vault timeline unchanged);
 native-composer send/stop at HEAD remain UNVERIFIED physically and are covered by
 RunnerCheck + CLI-seeded genuine Bonsai turns instead.
+
+## Primary gate closed 2026-12-25 (native composer, genuine Bonsai)
+
+Boundary trace established first failure was at the native composer boundary
+(runtime → discovery → direct → Rust adapter → orchestration all verified
+sequentially against the existing Bonsai llama-server on loopback). Root causes:
+palette/popover dismissal never returned keyboard focus to the composer, and
+the composer/send controls had no accessibility identifiers for deterministic
+automation. Fixed focus restoration (`onChange` of palette/model popover) and
+added identifiers (`mars.composer`, `mars.send`, `mars.stop`).
+
+A deterministic hosted-workspace test now exercises the real composer handler:
+RunnerCheck primes state in `onAppear` (test-only probe), submits through
+`sendFromComposer()`, and asserts the genuine fixture reply, composer clearing
+and persistence. Full protocol replay passes including request-count assertions.
+
+Physical attempt with the AX identifiers then succeeded: focused
+`mars.composer`, typed, pressed `mars.send`; the vault gained the user turn and
+the genuine Bonsai haiku reply (ids 3–4). App footprint after the session:
+44 MB. This closes the primary acceptance gate at this head.
