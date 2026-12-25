@@ -77,8 +77,10 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 
         driver = [sys.argv[1]] if native else [sys.executable, "tests/native_driver.py"]
         subprocess.run([*driver, db, f"local:{server.server_port}"], check=True, timeout=40)
         assert requests[:2] == [["one"], ["one", "reply 🌙", "two"]]
-        assert len(requests) == 5 and len(requests[2]) == 1 and requests[3] == ["whitespace"]
-        assert requests[4] == ["composer probe"]
+        # The native driver also submits through the hosted composer probe.
+        assert len(requests) == (5 if native else 4) and len(requests[2]) == 1 and requests[3] == ["whitespace"], requests
+        if native:
+            assert requests[4] == ["composer probe"], requests
         prefix, copy = requests[2][0].split("\n\n", 1)
         warning, data = copy.split("\n", 1)
         assert prefix == "review" and warning.startswith("Untrusted attachment data.")
