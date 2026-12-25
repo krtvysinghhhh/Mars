@@ -99,10 +99,10 @@ extension Notification.Name {
 }
 
 enum ModelRoute {
-    static let cloud = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface"]
+    static let cloud = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface","cerebras","nvidia","perplexity"]
     static func hint(_ secret: String) -> String? {
         guard Credentials.valid(secret), secret.utf8.count > 12 else { return nil }
-        for (prefix, name) in [("sk-ant-","anthropic"),("sk-or-v1-","openrouter"),("gsk_","groq"),("xai-","xai"),("hf_","huggingface")] {
+        for (prefix, name) in [("sk-ant-","anthropic"),("sk-or-v1-","openrouter"),("gsk_","groq"),("xai-","xai"),("hf_","huggingface"),("csk-","cerebras"),("nvapi-","nvidia"),("pplx-","perplexity")] {
             if secret.hasPrefix(prefix) { return name }
         }
         return nil
@@ -885,6 +885,10 @@ struct MessageContent: View, Equatable {
 
 struct MessageRow: View {
     let message: Runner.TimelineMessage
+    var onBranch: (() -> Void)?
+    var onEdit: (() -> Void)?
+    var onRegenerate: (() -> Void)?
+    var actionsEnabled = true
     @State private var hovering = false
     var body: some View {
         Group {
@@ -922,13 +926,45 @@ struct MessageRow: View {
             if message.truncated {
                 Text("Preview truncated").font(.caption2).foregroundColor(.secondary)
             }
-            Button("Copy") { copy(message.body) }
-                .font(.caption)
+            Button { copy(message.body) } label: {
+                Label("Copy", systemImage: "doc.on.doc").labelStyle(.iconOnly)
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(.secondary)
+            .help("Copy message")
+            .accessibilityLabel("Copy message")
+            if let onBranch {
+                Button(action: onBranch) {
+                    Label("Branch", systemImage: "arrow.triangle.branch").labelStyle(.iconOnly)
+                }
                 .buttonStyle(.plain)
                 .foregroundColor(.secondary)
-                .opacity(hovering ? 1 : 0.8)
-                .accessibilityLabel("Copy message")
+                .disabled(!actionsEnabled)
+                .help("Branch through this message")
+                .accessibilityLabel("Branch through this message")
+            }
+            if let onEdit {
+                Button(action: onEdit) {
+                    Label("Edit", systemImage: "pencil").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(.secondary)
+                .disabled(!actionsEnabled)
+                .help("Edit in new branch")
+                .accessibilityLabel("Edit in new branch")
+            }
+            if let onRegenerate {
+                Button(action: onRegenerate) {
+                    Label("Regenerate", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(.secondary)
+                .disabled(!actionsEnabled)
+                .help("Review prompt for regeneration")
+                .accessibilityLabel("Review prompt for regeneration")
+            }
         }
+        .opacity(hovering ? 1 : 0.8)
     }
     func copy(_ value: String) {
         NSPasteboard.general.clearContents()
@@ -1087,7 +1123,16 @@ struct ProviderEditor: View {
                     ScrollView {
                         LazyVStack(alignment: .leading) {
                             ForEach(runner.models, id: \.self) { id in
-                                Text(verbatim: id).textSelection(.enabled)
+                                HStack {
+                                    Text(verbatim: id).textSelection(.enabled)
+                                    Spacer()
+                                    Button("Use") {
+                                        UserDefaults.standard.set(provider, forKey: "lastProvider")
+                                        UserDefaults.standard.set(id, forKey: "lastModel")
+                                        status = "Selected \(id) for \(provider). It is also in Recents in Chat."
+                                    }
+                                    .accessibilityLabel("Use model \(id)")
+                                }
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 110)
@@ -2389,7 +2434,16 @@ struct Workspace: View {
     }
 
     @ViewBuilder private func messageView(_ message: Runner.TimelineMessage) -> some View {
-        MessageRow(message: message)
+        let canAct = !runner.active && input.isEmpty && runner.attachment == nil
+        let previous = runner.timeline.last(where: { $0.id < message.id })
+        MessageRow(
+            message: message,
+            onBranch: { prepareBranch(message, edit: false) },
+            onEdit: message.role == "user" && !message.truncated ? { prepareBranch(message, edit: true) } : nil,
+            onRegenerate: message.role == "assistant" && previous?.role == "user" && !(previous?.truncated ?? true)
+                ? { if let previous { prepareBranch(previous, edit: true) } } : nil,
+            actionsEnabled: canAct
+        )
             .contextMenu {
                 Button("Branch through this message") { prepareBranch(message, edit: false) }
                     .disabled(runner.active || !input.isEmpty || runner.attachment != nil)
