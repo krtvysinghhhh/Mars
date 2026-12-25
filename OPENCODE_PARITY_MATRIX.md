@@ -53,7 +53,7 @@ Mars UI symbols refer to [Mars.swift](macos/Mars.swift). Database operations liv
 |---|---|---|---|---|---|---|
 | Projects and switching | [Registration and remote picker](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/projects/src/lib.rs#L49) | projectControls and sessionRow | Store.ensure_project, move_session and duplicate | Partially implemented | vault.py scoped move and search | P1 Project deletion, instruction scopes and concurrent changes |
 | File browsing and previews | [Desktop file host](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/files/src/host.rs) | Code controls | policy.preview reads scoped text | Partially implemented | core preview_scope | P1 Repository tree and content search with ignore rules |
-| Change review | [Diff display and refresh state](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/review/src/lib.rs#L91) | Read-only preview | No writes | Missing | None | P1 Isolated edits, diff approval, rollback and Git tests |
+| Change review | [Diff display and refresh state](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/review/src/lib.rs#L91) | CodeReview and ReviewedChange | Scoped preview and save-new-only export | Partially implemented | RunnerCheck | P1 Isolated in-place application, rollback and Git tests |
 | Worktree navigation | [Worktree entry point](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/workspace-tools/src/lib.rs#L16) | Directory selector only | No Git worktree API | Missing | None | P2 Safe read-only status, repository boundary and scoped changes |
 | Terminal | [Terminal surface](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/terminal-surface/src/lib.rs) | None | No shell execution | Missing | None | P1 OS isolation, per-command approval, bounded capture and process cleanup |
 | Agent identity | [Agent get, select and list](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/core/src/agent.ts#L96) | Tasks queue only | No agent registry | Missing | Queue tests only | P1 Define roles, model policy and approval ownership |
@@ -250,3 +250,24 @@ The [top-level config schema](https://github.com/anomalyco/opencode/blob/990ce89
 - The folder catalog is bounded. The direct worker runs once and exits. An independently operated server remains under its owner's control. Check model compatibility and unload behaviour separately for each runtime.
 - The December 24 report records a Bonsai server result, incomplete Qwen shards and a mixed RSS sample. Run a new native conversation and single-instance soak before scoring the memory target.
 - No unsandboxed plugin, terminal or model-controlled file writer is enabled. Code preview and manual task management do not establish tool execution.
+
+## Native design coverage · Obsidian Precision
+
+These statuses describe implementation. Physical visual and input acceptance is externally blocked. The two secondary design directions supply reading and telemetry guidance only.
+
+| Screen or component | Status | Implementation and boundary |
+|---|---|---|
+| Obsidian dark and light | Existing but visually inconsistent, restyled | Dynamic colors, contrast borders, system fonts, template mark, window chrome, toolbar and resizable panes. Native controls retain OS appearance. |
+| Conversation management | Existing and functional | Existing scoped pin, archive, rename, copy, move, duplicate, branch, export and recovery-first removal paths retained. Multi-window UI retest pending. |
+| New conversation | Partially implemented | Bottom composer, command suggestions, reviewed text attachments, explicit history. No arbitrary path autocomplete, image or PDF processing. |
+| Long conversation | Partially implemented | Lazy timeline, code copy, formula wells, syntax styles, table rules. No complete TeX layout. |
+| Onboarding | Existing but visually inconsistent, restyled | Storage and provider selection share working Keychain and vault actions. Live cloud validation requires credentials. |
+| Model selector | Partially implemented | Search, manual IDs, favorites, recents, explicit local or cloud catalog requests, reported capabilities. No invented MLX runtime state or throughput. |
+| Global command palette | Partially implemented | Commands and current project session titles, dedicated full-text search. No cross-project content search. |
+| Model discovery and downloads | Partially implemented | Scan and reveal local models, GGUF inspection and explicit launch, verified download. No MLX lifecycle or live per-file transfer dashboard. |
+| Agentic coding and approval | Partially implemented | Manual edits, exact review and exclusive export. No agent-written in-place patches, terminal or blanket permissions. |
+| Projects, memory and automation | Partially implemented | Scoped project controls, edit and forget preferences, review queue with due time and priority. No autonomous scheduler. |
+| MCP and extensions | Missing | No trusted runtime or permission broker. No connect, activate or install controls. |
+| Native provider Settings | Partially implemented | Real credential actions, local scan, appearance and shortcuts. No OAuth or multiple account manager. |
+| Privacy, diagnostics, About | Existing and functional | Encrypted backup and recovery, system and processor information, data location and application identity. No live footprint claims. |
+| Physical acceptance | Externally blocked | Hosted view capture cannot check physical focus, pointer behavior, hardware performance or native inference. |

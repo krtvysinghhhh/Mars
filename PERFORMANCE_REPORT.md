@@ -1,5 +1,9 @@
 # Performance evidence
 
+## Obsidian Precision · 25 December 2026
+
+Physical M2 comparison is blocked by lack of access. No new active footprint, resident memory, helper total, battery, launch or Metal throughput measurements were taken. Local accounting tests validate the arithmetic only. The 100 MB aggregate normal-use client target remains open. Design changes retain lazy message and model rows. Composer sizing stops at seven visual line estimates. The inspector is constructed on demand and Code review accepts at most 64 KiB on each side. No idle timer or worker was added.
+
 ## Desktop development pass · 25 December 2026
 
 Earlier M2 observations recorded about 43 MB idle footprint, 86.6 MB idle RSS and a roughly 127 MB startup transient. There is no corresponding measurement for this revision. No physical Mac, Xcode Instruments or local model installations are connected here. The 100 MB aggregate active client target remains UNVERIFIED. Neither test counts nor CI process memory measure the physical client.

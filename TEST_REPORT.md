@@ -1,5 +1,11 @@
 # Verification record
 
+## Obsidian Precision · 25 December 2026
+
+Base 88aac6b passed both Ubuntu and macOS jobs on push 51796491208 and PR 51796494051 after queue retries. Initial layout b999a3c passed Ubuntu on push 51802113609 and PR 51802121304. With unchanged Rust binaries, local Linux reruns passed storage 5, CLI 11, vault 18, attachment 3 and client RSS accounting 3, plus Python protocol replay. These are backend regressions only.
+
+RunnerCheck covers width bounds, suggestion parsing, review limits, no-overwrite export and scoped memory. Hosted scripts/mac.sh captures isolated native Workspace content in light and dark with a synthetic conversation. No user profile or model is needed. These images exclude the system titlebar, physical input and Metal inference. See [draft PR checks](https://github.com/krtvysinghhhh/Mars/pull/1/checks) for the exact revision and job outcomes. Verify the ad hoc signature and architecture after extracting the inner development ZIP.
+
 ## Desktop development pass · 25 December 2026
 
 Starting revision 558a368. Linux x86_64 with Rust 1.88.0 passed sh scripts/verify.sh after the gateway and vault changes. The suite ran 38 Rust checks (one additional ignored benchmark), 5 storage, 11 CLI, 18 vault, 3 attachment and 3 RSS accounting tests. Total 78 distinct passes plus 29 release repeats. Formatting, Clippy and the Python runner protocol replay passed separately. Swift-only changes require hosted checks.

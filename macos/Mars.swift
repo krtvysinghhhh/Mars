@@ -153,6 +153,7 @@ enum ModelRoute {
 final class Runner: ObservableObject {
     @Published var vaultRevision = 0
     @Published var output = ""
+    @Published var codePreview: String?
     @Published var usage = ""
 
     struct LocalCatalog: Decodable {
@@ -162,6 +163,16 @@ final class Runner: ObservableObject {
     }
     // Foundation may present /private/var/... as /var/... even after
     // resolvingSymlinksInPath. The no-follow walker requires POSIX paths.
+    func chooseModelFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.resolvesAliases = false
+        panel.message = "Choose a trusted local model folder. Mars lists GGUF files and llama-cli executables up to four folders deep. No downloads or execution."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        scanFolder(url)
+    }
+
     func scanFolder(_ url: URL) {
         guard !active else { return }
         catalog = nil
@@ -219,9 +230,17 @@ final class Runner: ObservableObject {
     @Published var openedProject: String?
     @Published var projectIDs: [String] = []
     @Published var tasks: [WorkspaceRow] = []
+    struct Preference: Identifiable {
+        let id: String
+        let value: String
+        let source: String
+    }
+    @Published var preferences: [Preference] = []
     private var scopeRevision = 0
 
     func resetScope() {
+        preferences = []
+        codePreview = nil
         scopeRevision += 1
         matches = nil
         sessions = []
@@ -369,11 +388,15 @@ final class Runner: ObservableObject {
                 return states.isEmpty ? "No events." : states.joined(separator: " → ")
             case "memories":
                 let rows = try decoder.decode([[String]].self, from: data)
-                return rows.isEmpty ? "No active preferences." : rows.filter { $0.count == 3 }.map {
-                    "\($0[0]) · \($0[2])\n\($0[1])"
-                }.joined(separator: "\n\n")
-            case "remember": return try decoder.decode(Bool.self, from: data) ? "Preference saved." : "No change."
-            case "forget": return try decoder.decode(Bool.self, from: data) ? "Preference removed." : "No match."
+                preferences = rows.compactMap { row in
+                    row.count == 3 ? Preference(id: row[0], value: row[1], source: row[2]) : nil
+                }
+                return preferences.isEmpty ? "No active preferences." : "Showing up to 100 active preferences."
+            case "remember", "forget":
+                let changed = try decoder.decode(Bool.self, from: data)
+                preferences = []
+                if args[3] == "remember" { return changed ? "Preference saved." : "No change." }
+                return changed ? "Preference removed." : "No match."
             case "import": return "Stored source #\(try decoder.decode(Int64.self, from: data))."
             case "cite":
                 let rows = try decoder.decode([WorkspaceRow].self, from: data)
@@ -392,6 +415,7 @@ final class Runner: ObservableObject {
         let auxiliary = args.first == "db" && ["timeline", "sessions", "draft"].contains(args.dropFirst(3).first ?? "")
         if !auxiliary { errorText = ""; usage = "" }
         let discovering = args.first == "models"
+        if args.first == "preview" { codePreview = nil }
         if args.first == "attachment" { clearAttachment() }
         if discovering { clearCatalog() }
         guard let executable = Bundle.main.executableURL?.deletingLastPathComponent()
@@ -627,7 +651,8 @@ final class Runner: ObservableObject {
             } else if op == "db", args.count >= 4, let result = workspaceResult(args, data) {
                 output = result
             } else if op == "preview" {
-                output = (try? JSONDecoder().decode(String.self, from: data)) ?? "Cannot decode file preview."
+                codePreview = try? JSONDecoder().decode(String.self, from: data)
+                output = codePreview == nil ? "Cannot decode file preview." : ""
             } else if op == "db", args.count == 7, ["fork-before", "branch"].contains(args[3]) {
                 openedBranch = args[5]
                 output = ""
@@ -1104,6 +1129,7 @@ struct SettingsView: View {
     @ObservedObject var runner: Runner
     let home: URL
     @State private var settingsProvider = "local"
+    @State private var showLocal = false
     @AppStorage("mars.appearance") private var appearance = "system"
     var body: some View {
         TabView {
@@ -1112,8 +1138,31 @@ struct SettingsView: View {
                 .tabItem { Label("Privacy & Storage", systemImage: "lock.shield") }
             GeneralPreferences().padding(20).tabItem { Label("General", systemImage: "slider.horizontal.3") }
             ScrollView {
-                ProviderEditor(runner: runner, provider: $settingsProvider)
-                    .padding(20)
+                VStack(alignment: .leading, spacing: 16) {
+                    Picker("Connection type", selection: $showLocal) {
+                        Text("Providers & keys").tag(false)
+                        Text("Local models").tag(true)
+                    }.pickerStyle(.segmented).disabled(runner.active)
+                    if showLocal {
+                        Text("Discover local GGUF files").font(DesignTokens.heading)
+                        Text("Inspect models here without loading them. Use the Local workspace to run a model.")
+                        Button("Scan local folder…") { runner.chooseModelFolder() }.disabled(runner.active)
+                        if let catalog = runner.catalog {
+                            LazyVStack(alignment: .leading, spacing: 8) {
+                                ForEach(catalog.models, id: \.self) { path in
+                                    HStack {
+                                        Text(verbatim: path).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                                        Spacer()
+                                        Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+                                    }.padding(8).obsidianPanel()
+                                }
+                            }
+                            Button("Clear list") { runner.catalog = nil; runner.output = "" }
+                        }
+                        if runner.active { ProgressView() }
+                        else if !runner.output.isEmpty { Text(verbatim: runner.output) }
+                    } else { ProviderEditor(runner: runner, provider: $settingsProvider) }
+                }.padding(20).onChange(of: showLocal) { _ in runner.output = ""; runner.catalog = nil }
             }
             .tabItem { Label("Providers", systemImage: "key") }
             VStack(alignment: .leading, spacing: 6) {
@@ -1496,6 +1545,109 @@ struct WorkspaceToolbar<SelectorContent: View, TrailingContent: View>: View {
 }
 
 
+// One contiguous edit hunk, bounded by the same 64 KiB limit as policy.preview.
+// Matching UTF-8 rather than canonical equivalence keeps whitespace and Unicode changes visible.
+struct ReviewedChange {
+    let original: String
+    let proposed: String
+    let start: Int
+    let removed: String
+    let added: String
+
+    init?(_ before: String, _ after: String) {
+        guard before.utf8.count <= 65536, after.utf8.count <= 65536,
+              !after.utf8.contains(0), !before.utf8.elementsEqual(after.utf8) else { return nil }
+        let a = before.components(separatedBy: "\n")
+        let b = after.components(separatedBy: "\n")
+        var first = 0, endA = a.count, endB = b.count
+        while first < min(endA, endB), a[first].utf8.elementsEqual(b[first].utf8) { first += 1 }
+        while endA > first, endB > first, a[endA-1].utf8.elementsEqual(b[endB-1].utf8) {
+            endA -= 1
+            endB -= 1
+        }
+        start = first + 1
+        original = before
+        proposed = after
+        removed = a[first..<endA].map { "- " + $0 }.joined(separator: "\n")
+        added = b[first..<endB].map { "+ " + $0 }.joined(separator: "\n")
+    }
+
+    // Export only a new file. Never follow aliases or overwrite the source.
+    func saveCopy(_ url: URL) throws {
+        guard url.isFileURL, url.path.hasPrefix("/"), !url.lastPathComponent.hasPrefix("."),
+              url.path == url.standardizedFileURL.path else { throw CocoaError(.fileWriteInvalidFileName) }
+        let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try file.write(contentsOf: Data(proposed.utf8))
+        try file.synchronize()
+        try file.close()
+    }
+}
+
+private struct CodeReview: View {
+    let name: String
+    let source: String
+    @State private var draft: String
+    @State private var pending: ReviewedChange?
+    @State private var status = ""
+    init(name: String, source: String) {
+        self.name = name
+        self.source = source
+        _draft = State(initialValue: source)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(name, systemImage: "doc.text").font(.headline).lineLimit(1)
+            if let change = pending {
+                Label("Review changes from line " + String(change.start), systemImage: "lock.shield").font(.headline)
+                ScrollView([.horizontal, .vertical]) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !change.removed.isEmpty {
+                            Text(verbatim: change.removed).foregroundColor(DesignTokens.error)
+                        }
+                        if !change.added.isEmpty {
+                            Text(verbatim: change.added).foregroundColor(DesignTokens.primaryText)
+                        }
+                    }.font(DesignTokens.mono).textSelection(.enabled).padding(12)
+                }.frame(height: 240).obsidianPanel(DesignTokens.well)
+                Text("Saving creates a new plaintext file. The original stays unchanged. No command will run.")
+                HStack {
+                    Button("Discard changes", role: .destructive) { draft = source; pending = nil; status = "" }
+                    Button("Edit") { pending = nil; status = "" }
+                    Spacer()
+                    Button("Save reviewed copy…") { export(change) }
+                }
+            } else {
+                TextEditor(text: $draft).font(DesignTokens.mono).scrollContentBackground(.hidden)
+                    .accessibilityLabel("Proposed file contents").padding(12).frame(height: 240).obsidianPanel(DesignTokens.well)
+                    .onChange(of: draft) { _ in status = "" }
+                HStack {
+                    Text(String(draft.utf8.count) + " / 65536 bytes").font(DesignTokens.mono)
+                        .foregroundColor(draft.utf8.count > 65536 ? DesignTokens.error : DesignTokens.secondaryText)
+                    Spacer()
+                    Button("Review changes") {
+                        pending = ReviewedChange(source, draft)
+                        if pending == nil { status = "Make a change and use UTF-8 text without NUL bytes, up to 64 KiB." }
+                    }.disabled(source.utf8.elementsEqual(draft.utf8))
+                }
+            }
+            if !status.isEmpty { Text(status).textSelection(.enabled) }
+        }.padding(12).obsidianPanel().accessibilityElement(children: .contain)
+    }
+    private func export(_ change: ReviewedChange) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Reviewed-" + (name as NSString).lastPathComponent
+        panel.message = "Choose a new filename in a trusted folder. Existing files are never replaced."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try change.saveCopy(url)
+            pending = nil
+            status = "Saved " + url.lastPathComponent
+        } catch { status = "Save failed. Choose an unused filename and check for a partial copy." }
+    }
+}
+
 struct Workspace: View {
     @StateObject private var runner = Runner()
     let home: URL
@@ -1521,6 +1673,7 @@ struct Workspace: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @SceneStorage("mars.inspectorWidth") private var inspectorWidth = 420.0
     @State private var inspectorStart: CGFloat?
+    @State private var compactSplit = false
     @State private var showInspector = false
     @State private var paletteIndex = 0
     @State private var onboardingProvider = false
@@ -1533,6 +1686,7 @@ struct Workspace: View {
     @State private var followLatest = true
     @State private var showArchived = false
     @State private var showModelPopover = false
+    @State private var modelIndex = 0
     @State private var modelFilter = ""
     @FocusState private var modelFilterFocused: Bool
     @AppStorage("recentModels") private var recentModels = ""
@@ -1557,6 +1711,9 @@ struct Workspace: View {
     @State private var confirmRemoval = false
     @State private var projectEntry = ""
     @State private var cancelTask: Int64?
+    @State private var taskScheduled = false
+    @State private var taskDate = Date()
+    @State private var taskPriority = 0
     @State private var confirmForget = false
     @State private var network = false
     @State private var folder = ""
@@ -1633,6 +1790,8 @@ struct Workspace: View {
         .onChange(of: section) { _ in
             input = ""; field = ""; network = false
             runner.catalog = nil
+            runner.preferences = []
+            runner.codePreview = nil
             runner.tasks = []
             runner.projectIDs = []
             projectEntry = ""
@@ -1647,7 +1806,7 @@ struct Workspace: View {
         }
         .onChange(of: input) { _ in network = false }
         .onChange(of: mode) { _ in
-            runner.clearAttachment()
+            if !runner.active { runner.clearAttachment() }
             network = false
             if !runner.active { runner.output = ""; runner.showResult = false }
         }
@@ -1664,6 +1823,8 @@ struct Workspace: View {
             searchTerm = ""
             field = ""
             cancelTask = nil
+            taskScheduled = false
+            taskPriority = 0
             didAutoSelect = false
             session = "chat-" + UUID().uuidString
         }
@@ -1898,6 +2059,11 @@ struct Workspace: View {
                     inspectorPanel(room: room)
                 }
             }
+            .onAppear { compactSplit = geometry.size.width < width + 812 }
+            .onChange(of: geometry.size.width < width + 812) { compact in
+                compactSplit = compact
+                if compact && showInspector { collapsed = true }
+            }
         }
     }
     @ViewBuilder var settingsAccess: some View {
@@ -2075,21 +2241,53 @@ struct Workspace: View {
             }.disabled(!ModelRoute.validModel(model))
         }
     }
+    private func modelResults(_ matches: [String]) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if matches.isEmpty { Text("No matches. Press Return to use a valid model ID.").font(.callout) }
+                    ForEach(matches.indices, id: \.self) { i in
+                        let id = matches[i]
+                        Button { model = id; showModelPopover = false } label: {
+                            HStack {
+                                Image(systemName: local.contains(provider) ? "cpu" : "cloud")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: id).lineLimit(1)
+                                    Text(runner.modelInfo[id]?.description ?? "Capabilities unknown")
+                                        .font(.system(size: 12)).foregroundColor(DesignTokens.secondaryText).lineLimit(2)
+                                }
+                                Spacer()
+                                if id == model { Image(systemName: "checkmark") }
+                            }.padding(.horizontal, 8).frame(minHeight: 36).contentShape(Rectangle())
+                                .background(i == modelIndex ? DesignTokens.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                        }.buttonStyle(.plain).id(i)
+                    }
+                }
+            }.onChange(of: modelIndex) { proxy.scrollTo($0) }
+        }.frame(height: 170)
+    }
     var modelPopover: some View {
         ScrollView { modelControls }.frame(width: 420, height: 460)
     }
     private var modelControls: some View {
+        let matches = runner.models.filter { modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter) }
+        return modelContent(matches)
+    }
+    private func modelContent(_ matches: [String]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            DisclosureGroup("API key & connection", isExpanded: $showAccounts) {
-                ProviderEditor(runner: runner, provider: providerSelection)
-            }
-            favoriteControls
-            TextField("Search models", text: $modelFilter)
+            TextField("Search models or enter an ID", text: $modelFilter)
+                .frame(height: 36)
+                .onChange(of: modelFilter) { _ in modelIndex = 0 }
+                .onChange(of: provider) { _ in modelIndex = 0 }
+                .onMoveCommand { direction in
+                    if direction == .down { modelIndex = min(max(0, matches.count - 1), modelIndex + 1) }
+                    if direction == .up { modelIndex = max(0, modelIndex - 1) }
+                }
                 .focused($modelFilterFocused)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit {
                     let typed = modelFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let match = runner.models.first { typed.isEmpty || $0.localizedCaseInsensitiveContains(typed) }
+                    let match = matches.indices.contains(modelIndex) ? matches[modelIndex] : matches.first
                     if let match {
                         model = match
                     } else if !typed.isEmpty {
@@ -2102,6 +2300,10 @@ struct Workspace: View {
                     }
                     if !model.isEmpty { showModelPopover = false }
                 }
+            DisclosureGroup("API key & connection", isExpanded: $showAccounts) {
+                ProviderEditor(runner: runner, provider: providerSelection)
+            }
+            favoriteControls
             Picker("Provider", selection: providerSelection) {
                 ForEach(local + remote, id: \.self) { Text($0).tag($0) }
             }
@@ -2136,22 +2338,7 @@ struct Workspace: View {
             }
             if !runner.models.isEmpty {
                 Text(local.contains(provider) ? "On this provider" : "Cloud models").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(runner.models.filter { modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter) }, id: \.self) { id in
-                            Button { model = id; showModelPopover = false } label: {
-                                VStack(alignment: .leading) {
-                                    Text(verbatim: id)
-                                    Text(runner.modelInfo[id]?.description ?? "Capabilities unknown")
-                                        .font(.caption).foregroundColor(.secondary)
-                                }
-                            }
-                                .buttonStyle(.plain)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                }
-                .frame(height: 170)
+                modelResults(matches)
                 Text("Provider metadata only. Missing limits, pricing and features are unknown. Mars sends text here.")
                     .font(.caption).foregroundColor(.secondary)
             }
@@ -2531,7 +2718,7 @@ struct Workspace: View {
         return all.filter { commandSearch.isEmpty || $0.localizedCaseInsensitiveContains(commandSearch) }
     }
     private func revealSearch() {
-        showInspector = false
+        if compactSplit { showInspector = false }
         collapsed = false
         DispatchQueue.main.async { searchFocused = true }
     }
@@ -2716,13 +2903,13 @@ struct Workspace: View {
     func toggleSidebar() {
         withAnimation(splitMotion) {
             collapsed.toggle()
-            if !collapsed { showInspector = false }
+            if !collapsed && compactSplit { showInspector = false }
         }
     }
     private func toggleInspector() {
         withAnimation(splitMotion) {
             showInspector.toggle()
-            if showInspector { collapsed = true }
+            if showInspector && compactSplit { collapsed = true }
         }
     }
     func sendMessage(_ approved: String?) {
@@ -2756,19 +2943,9 @@ struct Workspace: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         runner.run(selection + [url.path])
     }
-    func scanLocalFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.resolvesAliases = false
-        panel.message = "Choose a trusted local model folder. Mars lists GGUF files and llama-cli executables up to four folders deep. No downloads or execution."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        runner.scanFolder(url)
-    }
-
     @ViewBuilder var catalogControls: some View {
         HStack {
-            Button("Scan local folder…") { scanLocalFolder() }
+            Button("Scan local folder…") { runner.chooseModelFolder() }
             if let catalog = runner.catalog {
                 if !catalog.models.isEmpty {
                     Menu("Found models") {
@@ -2871,6 +3048,20 @@ struct Workspace: View {
                         Button("Forget preference", role: .destructive) { runner.run(db + ["forget",field]) }
                     }
             }
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(runner.preferences) { preference in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: preference.id).font(.headline)
+                            Text(verbatim: preference.value).lineLimit(6).textSelection(.enabled)
+                            Text(verbatim: preference.source).font(DesignTokens.mono).foregroundColor(DesignTokens.secondaryText)
+                        }
+                        Spacer()
+                        Button("Edit") { field = preference.id; input = preference.value }
+                            .disabled(!input.isEmpty && input != preference.value)
+                    }.padding(12).obsidianPanel()
+                }
+            }
         case "Research":
             TextField("Document title or search term", text: $field)
             HStack {
@@ -2879,9 +3070,21 @@ struct Workspace: View {
                 Button("Find excerpts") { runner.run(db + ["cite",field]) }
             }
         case "Tasks":
-            Text("Manual review queue. Tasks never run automatically.").font(.caption)
+            Text("Manual review queue. The due date sets eligibility for a claim. Tasks never run automatically.").font(.callout)
+            Toggle("Schedule for later", isOn: $taskScheduled)
+            if taskScheduled {
+                DatePicker("Eligible after", selection: $taskDate, displayedComponents: [.date, .hourAndMinute])
+            }
+            Picker("Priority", selection: $taskPriority) {
+                Text("Low").tag(-1)
+                Text("Normal").tag(0)
+                Text("High").tag(1)
+            }.pickerStyle(.segmented)
             HStack {
-                Button("Queue for review") { runner.run(db + ["schedule","0","0","-"],input: input) }
+                Button("Queue for review") {
+                    let start = taskScheduled ? Int64(taskDate.timeIntervalSince1970) : 0
+                    runner.run(db + ["schedule",String(start),String(taskPriority),"-"],input: input)
+                }
                     .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Recent tasks") { runner.run(db + ["tasks"]) }
             }
@@ -2903,20 +3106,21 @@ struct Workspace: View {
                 }
             }
         case "Code":
-            Text("Read-only preview · UTF-8 files up to 64 KiB. Links and hidden files are refused.").font(.caption)
+            Text("Review a UTF-8 file up to 64 KiB. Edits are temporary until you save a separate copy. Links and hidden files are refused.").font(.caption)
             Button("Choose project directory") {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true
                 panel.canChooseFiles = false
                 panel.resolvesAliases = false
                 if panel.runModal() == .OK {
+                    runner.codePreview = nil
                     folder = panel.url?.path ?? ""
                     field = ""
                     runner.output = ""
                 }
             }
             Text(folder)
-            TextField("Relative file path", text: $field)
+            TextField("Relative file path", text: $field).onChange(of: field) { _ in if !runner.active { runner.codePreview = nil } }
             HStack {
                 Button("Choose file…") {
                     let panel = NSOpenPanel()
@@ -2934,11 +3138,15 @@ struct Workspace: View {
                 }
                 Button("Read file") { runner.run(["preview",folder,field]) }.disabled(field.isEmpty)
             }.disabled(folder.isEmpty)
+            if let source = runner.codePreview {
+                CodeReview(name: field, source: source).id(field)
+            }
         case "Downloads":
-            Text("Paste a direct HTTPS GGUF link above. Redirects are refused.")
+            Text("Paste a direct HTTPS GGUF link above. Redirects are refused. The file is verified before use.")
             TextField("Expected SHA-256", text: $digest)
             TextField("Exact bytes", text: $bytes)
             Button("Download and verify") { runner.run(["download",home.path,digest,bytes],input: input) }
+                .disabled(!input.hasPrefix("https://") || digest.utf8.count != 64 || !digest.allSatisfy { $0.isHexDigit } || (UInt64(bytes) ?? 0) == 0)
         default: EmptyView()
         }
     }

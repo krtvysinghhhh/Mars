@@ -45,6 +45,19 @@ struct RunnerCheck {
         precondition(Runner.prefixEnd(unicode, from: 1) == 5)
         precondition(Runner.prefixEnd(Data([255, 65]), from: 0) == 2)
         let file = CommandLine.arguments[1]
+        let result = ReviewedChange("a\nb\nc", "a\nB\nc")!
+        precondition(result.start == 2 && result.removed == "- b" && result.added == "+ B")
+        precondition(ReviewedChange("a", "a") == nil && ReviewedChange("a", "x\0x") == nil)
+        precondition(ReviewedChange("", String(repeating: "x", count: 65537)) == nil)
+        precondition(ReviewedChange("a", "a\n")?.added == "+ ")
+        let copyURL = URL(fileURLWithPath: file + ".reviewed")
+        try result.saveCopy(copyURL)
+        do {
+            try ReviewedChange("a", "overwrite")!.saveCopy(copyURL)
+            fatalError("Overwrote an existing file")
+        } catch {}
+        let checked = try String(contentsOf: copyURL, encoding: .utf8)
+        precondition(checked == result.proposed)
         let db = ["db", file, "demo"]
         let address = CommandLine.arguments[2]
         guard let provider = ModelRoute.loopback(String(address.dropFirst(6))) else { fatalError("Invalid port") }
@@ -69,6 +82,14 @@ struct RunnerCheck {
         runner.run(db + ["projects"])
         try await finish(runner)
         precondition(runner.projectIDs == ["demo"])
+        runner.run(db + ["remember", "editor"], input: "monospace")
+        try await finish(runner)
+        runner.run(db + ["memories"])
+        try await finish(runner)
+        precondition(runner.preferences.contains { $0.id == "editor" && $0.value == "monospace" && $0.source == "manual" })
+        runner.run(db + ["forget", "editor"])
+        try await finish(runner)
+        precondition(runner.preferences.isEmpty)
         runner.run(db + ["schedule", "0", "0", "-"], input: "review")
         try await finish(runner)
         runner.run(db + ["tasks"])

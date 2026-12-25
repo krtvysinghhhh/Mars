@@ -1,5 +1,9 @@
 # Security review
 
+## Obsidian Precision · 25 December 2026
+
+The file editor receives a bounded preview through the existing Rust policy. Review compares exact UTF-8 lines and shows one contiguous replacement hunk. Explicit export opens a new regular destination with exclusive creation, no symlink traversal and 0600 permissions. This is a plaintext copy. Choose a trusted directory. A write failure can leave an incomplete new copy. Original files are never opened for writing. No repository-wide permission, shell command, executable plug-in or automatic approval is granted. Reviewed copies and Keychain data are excluded from the synthetic hosted captures.
+
 ## Desktop development pass · 25 December 2026
 
 The provider editor never probes multiple services with an unknown key. Custom gateway credentials require an explicit route and use the provider Keychain service. Rust validates the HTTPS /v1 destination and uses the existing public routing restrictions. Embedded credentials, queries, fragments, and noncanonical paths are rejected. A successful catalog response alone cannot prove paid chat access. Key removal affects only this Mac. Gateway origins, favorite identifiers and recent choices are local preference metadata. Avoid sensitive names.

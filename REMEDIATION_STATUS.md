@@ -1,5 +1,9 @@
 # Acceptance scorecard
 
+## Obsidian Precision · 25 December 2026
+
+The [design coverage table](OPENCODE_PARITY_MATRIX.md) tracks changes from 88aac6b. Native view captures are separate from device acceptance. Previous physical observations apply to earlier builds. No score increase is assigned for source changes alone. Outstanding gates include actual M2 window and keyboard checks, VoiceOver, memory pressure, real Qwen and Bonsai, authenticated cloud providers, execution isolation and extension security. The development bundle is ad hoc signed on hosted macOS. No deployment to an end-user Mac, Developer ID signature or notarization is claimed.
+
 ## Desktop development pass · 25 December 2026
 
 See the [source comparison](OPENCODE_PARITY_MATRIX.md) and [test evidence](TEST_REPORT.md). The prior scores remain unchanged. No physical acceptance points were awarded.
