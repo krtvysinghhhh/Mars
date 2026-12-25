@@ -9,15 +9,68 @@ use std::{
 pub enum Error {
     Invalid,
     Network,
+    Connect,
     Busy,
     Integrity,
     Timeout,
-    Http(u16),
+    Http(u16, Option<String>),
     Oversize,
     Interrupted,
     Cancelled,
     Provider,
     Protocol,
+}
+impl Error {
+    /// Actionable, secret-free description for logs and the user interface.
+    /// Provider response bodies are never echoed here.
+    pub fn describe(&self) -> String {
+        match self {
+            Error::Invalid => "Invalid provider, model, or configuration.".into(),
+            Error::Connect => {
+                "Could not connect. Check that the provider or local server is running and reachable."
+                    .into()
+            }
+            Error::Network => "Network failure. Check the connection and retry.".into(),
+            Error::Busy => "Too many concurrent requests. Wait for a response to finish.".into(),
+            Error::Integrity => "Stored data failed its integrity check.".into(),
+            Error::Timeout => "Request timed out. Retry when the provider is responsive.".into(),
+            Error::Http(401 | 403, _) => {
+                "Authentication failed. Check or replace the provider key in Settings.".into()
+            }
+            Error::Http(404, _) => {
+                "Model or endpoint not found. Refresh the model list or check the model ID.".into()
+            }
+            Error::Http(429, retry) => match retry {
+                Some(after) if !after.is_empty() => {
+                    format!("Rate limited. Retry after {after}; the request was not resent automatically.")
+                }
+                _ => "Rate limited. Wait before retrying; the request was not resent automatically.".into(),
+            },
+            Error::Http(code, _) if *code >= 500 => {
+                format!("Provider server error (HTTP {code}). Retry later.")
+            }
+            Error::Http(code, _) => format!("Provider rejected the request (HTTP {code})."),
+            Error::Oversize => "Request or response exceeds the size limit. Shorten the prompt.".into(),
+            Error::Interrupted => "The provider stream ended unexpectedly. Inspect the recovered draft.".into(),
+            Error::Cancelled => "Generation cancelled.".into(),
+            Error::Provider => "The provider reported an error during generation.".into(),
+            Error::Protocol => "Malformed provider response. Retry or choose another model.".into(),
+        }
+    }
+}
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    let value = value.trim();
+    if !value.is_empty()
+        && value.len() <= 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b' ')
+    {
+        Some(value.to_owned())
+    } else {
+        None
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Format {
@@ -114,6 +167,9 @@ impl Endpoint {
             "together" => "https://api.together.xyz/v1/chat/completions".into(),
             "fireworks" => "https://api.fireworks.ai/inference/v1/chat/completions".into(),
             "huggingface" => "https://router.huggingface.co/v1/chat/completions".into(),
+            "cerebras" => "https://api.cerebras.ai/v1/chat/completions".into(),
+            "nvidia" => "https://integrate.api.nvidia.com/v1/chat/completions".into(),
+            "perplexity" => "https://api.perplexity.ai/chat/completions".into(),
             _ => return Err(Error::Invalid),
         };
         Ok(Self { url, format })
@@ -209,7 +265,9 @@ impl Endpoint {
         let transfer = async {
             let mut res = req.json(&body).send().await.map_err(network)?;
             if !res.status().is_success() {
-                return Err(Error::Http(res.status().as_u16()));
+                let status = res.status().as_u16();
+                let retry = retry_after(res.headers());
+                return Err(Error::Http(status, retry));
             }
             let mut parser = Parser::default();
             while let Some(chunk) = res.chunk().await.map_err(network)? {
@@ -235,6 +293,8 @@ async fn cancelled(flag: &AtomicBool) {
 fn network(e: reqwest::Error) -> Error {
     if e.is_timeout() {
         Error::Timeout
+    } else if e.is_connect() {
+        Error::Connect
     } else {
         Error::Network
     }
@@ -509,6 +569,46 @@ fn provider_history_roles() {
         payload(Format::Chat, "id", "next", &vec![history[0].clone(); 13]),
         Err(Error::Oversize)
     );
+}
+
+#[test]
+fn error_descriptions_are_actionable_and_secret_free() {
+    assert!(Error::Http(401, None)
+        .describe()
+        .contains("Authentication failed"));
+    assert!(Error::Http(403, None)
+        .describe()
+        .contains("Authentication failed"));
+    assert!(Error::Http(404, None).describe().contains("not found"));
+    let limited = Error::Http(429, Some("30".into())).describe();
+    assert!(limited.contains("Rate limited") && limited.contains("30"));
+    assert!(Error::Http(502, None).describe().contains("502"));
+    assert!(Error::Connect.describe().contains("Could not connect"));
+    assert!(Error::Timeout.describe().contains("timed out"));
+    // Untrusted Retry-After values with markup are dropped, not echoed.
+    assert_eq!(retry_after(&reqwest::header::HeaderMap::new()), None);
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::RETRY_AFTER,
+        reqwest::header::HeaderValue::from_static("<script>alert(1)</script>"),
+    );
+    assert_eq!(retry_after(&headers), None);
+}
+
+#[test]
+fn named_openai_compatible_providers_route() {
+    for (provider, url) in [
+        ("cerebras", "https://api.cerebras.ai/v1/chat/completions"),
+        (
+            "nvidia",
+            "https://integrate.api.nvidia.com/v1/chat/completions",
+        ),
+        ("perplexity", "https://api.perplexity.ai/chat/completions"),
+    ] {
+        let ep = Endpoint::named(provider, "model-x").unwrap();
+        assert_eq!(ep.url, url, "{provider}");
+        assert_eq!(ep.format, Format::Chat);
+    }
 }
 
 #[test]

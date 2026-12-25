@@ -227,7 +227,7 @@ fn run() -> Result<(), String> {
             {
                 return Err("Turn interrupted. Inspect draft.".into());
             }
-            let usage=result.map_err(|e| format!("Request failed: {e:?}. Inspect draft."))?;
+            let usage=result.map_err(|e| format!("Request failed: {}. Inspect draft.", e.describe()))?;
             if answer.is_empty() {
                 return Err("Empty response. Inspect draft.".into());
             }
@@ -266,13 +266,13 @@ fn run() -> Result<(), String> {
         ["models",provider,"details"]=>{
             let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
             let key=credential(provider,&endpoint,piped)?;
-            let info=endpoint.model_info(&key).map_err(|e|format!("Model discovery failed: {e:?}"))?;
+            let info=endpoint.model_info(&key).map_err(|e|format!("Model discovery failed: {}", e.describe()))?;
             println!("{}",json!(info));
         }
         ["models",provider]=>{
             let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
             let key=credential(provider,&endpoint,piped)?;
-            let ids=endpoint.models(&key).map_err(|e|format!("Model discovery failed: {e:?}"))?;
+            let ids=endpoint.models(&key).map_err(|e|format!("Model discovery failed: {}", e.describe()))?;
             println!("{}",json!(ids));
         }
         ["ask", provider, model] => {
@@ -287,7 +287,7 @@ fn run() -> Result<(), String> {
                         cancel.store(true, std::sync::atomic::Ordering::Release)
                     }
                 })
-                .map_err(|e| format!("Request failed: {e:?}"))?;
+                .map_err(|e| format!("Request failed: {}", e.describe()))?;
             usage_report(usage);
             // Only the terminal CLI adds its own line ending. Swift consumes raw deltas.
             if !native {

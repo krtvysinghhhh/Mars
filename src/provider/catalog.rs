@@ -1,5 +1,5 @@
 //! Manual, first-page model discovery. No prompts or project data are sent.
-use super::{client, network, Endpoint, Error, Format, Value, LIMIT};
+use super::{client, network, retry_after, Endpoint, Error, Format, Value, LIMIT};
 use std::{collections::BTreeMap, time::Duration};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -27,7 +27,9 @@ impl Endpoint {
                 .timeout(Duration::from_secs(15));
             let mut res = self.authenticate(req, key)?.send().await.map_err(network)?;
             if !res.status().is_success() {
-                return Err(Error::Http(res.status().as_u16()));
+                let status = res.status().as_u16();
+                let retry = retry_after(res.headers());
+                return Err(Error::Http(status, retry));
             }
             if res.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
                 return Err(Error::Oversize);
@@ -119,6 +121,9 @@ fn catalog_routes_and_formats() {
         ),
         ("anthropic", "https://api.anthropic.com/v1/models"),
         ("openrouter", "https://openrouter.ai/api/v1/models"),
+        ("cerebras", "https://api.cerebras.ai/v1/models"),
+        ("nvidia", "https://integrate.api.nvidia.com/v1/models"),
+        ("perplexity", "https://api.perplexity.ai/models"),
         (
             "https://models.example.com/v1",
             "https://models.example.com/v1/models",

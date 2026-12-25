@@ -163,7 +163,7 @@ class CLI(unittest.TestCase):
             thread.start()
             provider = f"local:{server.server_port}"
             try:
-                for error in [None, "401", "Protocol", "Oversize"]:
+                for error in [None, "Authentication failed", "Malformed", "exceeds the size limit"]:
                     r = subprocess.run([BIN, "models", provider], text=True, capture_output=True,
                                        env={**os.environ, f"MARS_{provider.upper()}_KEY": "secret"}, timeout=8)
                     if error:

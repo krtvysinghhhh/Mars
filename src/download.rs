@@ -96,7 +96,7 @@ async fn transfer(
                 file.set_len(0).map_err(|_| Error::Invalid)?;
                 pos = 0;
             }
-            n => return Err(Error::Http(n)),
+            n => return Err(Error::Http(n, None)),
         }
         while let Some(chunk) = response.chunk().await.map_err(|_| Error::Interrupted)? {
             if chunk.len() as u64 > size - pos {
