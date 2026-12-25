@@ -1488,6 +1488,7 @@ struct ChatComposer<ToolsContent: View>: View {
                     .background(Color.clear)
                     .frame(height: editorHeight)
                     .accessibilityLabel("Message")
+                    .accessibilityIdentifier("mars.composer")
             }
             HStack(spacing: 12) {
                 Button(action: onAttach) {
@@ -1524,6 +1525,7 @@ struct ChatComposer<ToolsContent: View>: View {
                     .buttonStyle(.plain)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("Stop generating")
+                    .accessibilityIdentifier("mars.stop")
                 } else {
                     Button(action: onSend) {
                         HStack(spacing: 6) {
@@ -1537,6 +1539,7 @@ struct ChatComposer<ToolsContent: View>: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!canSend)
                     .accessibilityLabel("Send message")
+                    .accessibilityIdentifier("mars.send")
                 }
             }
         }
@@ -1786,8 +1789,24 @@ struct Workspace: View {
     @AppStorage("activeVault") private var activeVault = "history.mars"
     var legacy: String { home.appendingPathComponent("history.sqlite").path }
     var vault: String {
-        home.appendingPathComponent(Self.validVault(activeVault) ? activeVault : "history.mars").path
+        #if MARS_RUNNER_TEST
+        if let testVault { return testVault }
+        #endif
+        return home.appendingPathComponent(Self.validVault(activeVault) ? activeVault : "history.mars").path
     }
+    #if MARS_RUNNER_TEST
+    @State private var testVault: String?
+    /// Deterministic composer-submission probe input, consumed in onAppear
+    /// where @State/@SceneStorage setters are effective.
+    static var composerProbe: (text: String, provider: String, model: String, vault: String, project: String, session: String)?
+    static var composerProbeFired = false
+    static var composerProbeConsumed = false
+    static var composerProbeRunner: Runner?
+    static var composerProbeInputAfterSend: String?
+    static var composerProbeRoute = ""
+    var testRunner: Runner { runner }
+    var testComposerText: String { input }
+    #endif
     var vaultExists: Bool { FileManager.default.fileExists(atPath: vault) }
     var db: [String] { ["db", vault, project] }
     static func validVault(_ name: String) -> Bool {
@@ -1807,6 +1826,18 @@ struct Workspace: View {
             Text("Resolve any draft first. The recovery copy requires this Mac’s Keychain entry. Memories and other copies will remain.")
         }
         .sheet(isPresented: $showPalette) { palette }
+        .onChange(of: showPalette) { open in
+            // Sheet dismissal does not restore @FocusState; return keyboard
+            // focus to the composer so typing goes where the user expects.
+            if !open && section == "Chat" && !showModelPopover {
+                DispatchQueue.main.async { composerFocused = true }
+            }
+        }
+        .onChange(of: showModelPopover) { open in
+            if !open && section == "Chat" && !showPalette {
+                DispatchQueue.main.async { composerFocused = true }
+            }
+        }
         .sheet(isPresented: $reviewFiles) { fileReview }
         .sheet(isPresented: $onboarding) { onboardingView }
         .alert("Move to an existing project", isPresented: Binding(
@@ -1965,6 +1996,33 @@ struct Workspace: View {
             if CommandLine.arguments.contains("--snapshots") {
                 RunnerCheck.populate(runner)
                 return
+            }
+            if let probe = Self.composerProbe, !Self.composerProbeConsumed {
+                Self.composerProbeConsumed = true
+                Self.composerProbeFired = true
+                testVault = probe.vault
+                // Scope-change handlers clear the composer, and loads started
+                // above keep the runner busy briefly; submit once idle. All
+                // routing state is set synchronously at dispatch time because
+                // scene restoration can overwrite earlier assignments.
+                Task { @MainActor in
+                    for _ in 0..<50 {
+                        if !runner.active {
+                            project = probe.project
+                            session = probe.session
+                            provider = probe.provider
+                            model = probe.model
+                            testVault = probe.vault
+                            input = probe.text
+                            sendFromComposer()
+                            Self.composerProbeRunner = runner
+                            Self.composerProbeInputAfterSend = input
+                            Self.composerProbeRoute = "vault=\(vault) project=\(project) session=\(session) provider=\(provider) model=\(model) mode=\(mode)"
+                            break
+                        }
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                    }
+                }
             }
             #endif
             // Ephemeral intent never survives a launch: temporary mode bypasses

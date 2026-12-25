@@ -2,6 +2,8 @@ import Foundation
 import Darwin
 import SwiftUI
 import AppKit
+import SwiftUI
+import AppKit
 
 // Built separately from the app. Only a disposable database and loopback are used.
 @main
@@ -270,6 +272,46 @@ struct RunnerCheck {
         runner.run(db + ["remove-session", "session", file + ".recovery"])
         try await finish(runner)
         precondition(runner.matches == nil && runner.output.hasPrefix("Session removed"))
+        // Deterministic native-composer submission: host the real workspace,
+        // let onAppear prime thecomposer state, and run the real send handler.
+        UserDefaults.standard.set(provider, forKey: "lastProvider")
+        Workspace.composerProbe = ("composer probe", provider, "fixture", file, "personal", "first")
+        let workspace = Workspace(home: dir)
+        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 920, height: 620),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.alphaValue = 0.01
+        let hosting = NSHostingView(rootView: workspace)
+        hosting.frame = NSRect(x: 0, y: 0, width: 920, height: 620)
+        window.contentView = hosting
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+        for _ in 0..<200 {
+            if Workspace.composerProbeRunner?.timeline.count == 2 || Workspace.composerProbeRunner?.output == "reply 🌙" { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
+        precondition(Workspace.composerProbeInputAfterSend == "", "Composer must clear after dispatch: \(Workspace.composerProbeInputAfterSend ?? "nil")")
+        try await finish(Workspace.composerProbeRunner!)
+        let personalDB = ["db", file, "personal"]
+        runner.run(personalDB + ["sessions"])
+        try await finish(runner)
+        let personalSessions = runner.sessions.map { "\($0.id)|\($0.title)|\($0.messages)" }
+        runner.run(db + ["sessions"])
+        try await finish(runner)
+        let demoSessions = runner.sessions.map { "\($0.id)|\($0.title)|\($0.messages)" }
+        runner.run(personalDB + ["timeline", "first", String(Int64.max)])
+        try await finish(runner)
+        let personalFirst = runner.timeline.map { "\($0.role):\($0.body)" }
+        runner.run(db + ["timeline", "session", String(Int64.max)])
+        try await finish(runner)
+        let demoSession = runner.timeline.map { "\($0.role):\($0.body)" }
+        let probeSession = runner.sessions.first(where: { $0.id == "first" })?.id
+        precondition(personalSessions.contains("first|first|2") && personalFirst == ["user:composer probe", "assistant:reply 🌙"], "probe session missing: route=\(Workspace.composerProbeRoute) personal=\(personalSessions) demo=\(demoSessions) personalFirst=\(personalFirst)")
+        runner.run(personalDB + ["timeline", "first", String(Int64.max)])
+        try await finish(runner)
+        precondition(runner.timeline.count == 2 && runner.timeline.last?.body == "reply 🌙", "count=\(runner.timeline.count) last=\(runner.timeline.last?.body ?? "nil")")
         print("Swift runner integration passed")
     }
 
