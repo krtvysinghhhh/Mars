@@ -123,3 +123,30 @@ committed with the change set it describes; the SHA is recorded in the PR update
 3. Updater/distribution signing — blocked on identity + release approval.
 4. Slash commands, mentions, prompt history, notifications, MCP/plugins — missing or
    out of scope per FEATURE_PARITY.md; not defects against the current product scope.
+
+## Consolidated session at `d437fea` (2026-12-25)
+
+One launch session against a disposable test-profile vault seeded with a genuine
+Bonsai (Metal) turn via the CLI helper:
+
+- Dark appearance renders the Obsidian Precision layout: breadcrumb title bar
+  (`personal / Welcome chat`) with no contrasting strip, model chip top-right,
+  sidebar with New conversation / Commands ⌘K / Workspaces, seamless surfaces.
+- Command palette opens on launch state with search field, workspace list and
+  `↑↓ Navigate · ↵ Open · Esc Close` hints (screenshot inspected).
+- Seeded genuine Bonsai reply ("Hello!") renders in the timeline with MARS
+  attribution and Copy action.
+- Model selector popover renders correctly (search field, Favorites, Star
+  current, provider picker, loopback port field, recents, Fetch models) —
+  it opened during the session; closing it and capturing light appearance were
+  **not** completed because automated keystrokes proved unreliable in the
+  current desktop state (focus went to the popover instead of the composer).
+  In-app send/stop at this head therefore remain UNVERIFIED physically;
+  the identical flows are covered by RunnerCheck and the CLI-seeded turn.
+- Memory at this head (test-profile build): idle footprint 47 MB / RSS 52.5 MB;
+  after interaction (popover open) footprint 94 MB / RSS 72.4 MB. Non-inference
+  target <100 MB met in both samples; the 94 MB sample is post-interaction,
+  not idle, and is not presented as idle.
+
+Light appearance at this head: UNVERIFIED physically (tokens are code-verified
+against the design spec; hosted view captures exist in CI history from `b999a3c`).
