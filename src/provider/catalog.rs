@@ -1,6 +1,6 @@
 //! Manual, first-page model discovery. No prompts or project data are sent.
 use super::{client, network, Endpoint, Error, Format, Value, LIMIT};
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
@@ -15,6 +15,11 @@ impl Endpoint {
         Ok(format!("{prefix}/models"))
     }
     pub fn models(&self, key: &str) -> Result<Vec<String>, Error> {
+        self.model_info(key)
+            .map(|records| records.into_keys().collect())
+    }
+
+    pub fn model_info(&self, key: &str) -> Result<BTreeMap<String, Value>, Error> {
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         Self::runtime()?.block_on(async {
             let req = client()?
@@ -39,7 +44,7 @@ impl Endpoint {
     }
 }
 
-fn parse(format: Format, data: &[u8]) -> Result<Vec<String>, Error> {
+fn parse(format: Format, data: &[u8]) -> Result<BTreeMap<String, Value>, Error> {
     let body: Value = serde_json::from_slice(data).map_err(|_| Error::Protocol)?;
     let gemini = format == Format::Gemini;
     let rows = body[if gemini { "models" } else { "data" }]
@@ -48,7 +53,7 @@ fn parse(format: Format, data: &[u8]) -> Result<Vec<String>, Error> {
     if rows.len() > 4096 {
         return Err(Error::Oversize);
     }
-    let mut ids = BTreeSet::new();
+    let mut ids = BTreeMap::new();
     for row in rows {
         let id = if gemini {
             let methods = row["supportedGenerationMethods"]
@@ -63,13 +68,46 @@ fn parse(format: Format, data: &[u8]) -> Result<Vec<String>, Error> {
         }
         .ok_or(Error::Protocol)?;
         if Endpoint::named(if gemini { "gemini" } else { "openai" }, id).is_ok() {
-            ids.insert(id.to_owned());
+            // Do not forward arbitrary descriptions, URLs or nested account data.
+            let mut metadata = serde_json::Map::new();
+            for (field, key) in [
+                ("context_length", "context"),
+                ("inputTokenLimit", "input"),
+                ("outputTokenLimit", "output"),
+                ("max_output_tokens", "output"),
+            ] {
+                if let Some(n) = row[field]
+                    .as_u64()
+                    .filter(|n| (1..=1_000_000_000).contains(n))
+                {
+                    metadata.insert(key.into(), Value::from(n));
+                }
+            }
+            if let Some(fields) = row["supported_parameters"].as_array() {
+                for (field, key) in [
+                    ("tools", "tools"),
+                    ("reasoning", "reasoning"),
+                    ("structured_outputs", "structured"),
+                ] {
+                    if fields.iter().any(|v| v == field) {
+                        metadata.insert(key.into(), Value::Bool(true));
+                    }
+                }
+            }
+            if let Some(inputs) = row["architecture"]["input_modalities"].as_array() {
+                for field in ["image", "file"] {
+                    if inputs.iter().any(|v| v == field) {
+                        metadata.insert(field.into(), Value::Bool(true));
+                    }
+                }
+            }
+            ids.entry(id.to_owned()).or_insert(Value::Object(metadata));
             if ids.len() > 1024 {
                 return Err(Error::Oversize);
             }
         }
     }
-    Ok(ids.into_iter().collect())
+    Ok(ids)
 }
 
 #[test]
@@ -86,13 +124,26 @@ fn catalog_routes_and_formats() {
         assert_eq!(ep.catalog_url().unwrap(), url);
         assert_eq!(ep.models(""), Err(Error::Invalid));
     }
-    assert_eq!(parse(Format::Gemini,br#"{"models":[{"name":"models/one","supportedGenerationMethods":["generateContent"]},{"name":"models/two","supportedGenerationMethods":["embedContent"]}]}"#).unwrap(),["one"]);
+    assert_eq!(parse(Format::Gemini,br#"{"models":[{"name":"models/one","supportedGenerationMethods":["generateContent"]},{"name":"models/two","supportedGenerationMethods":["embedContent"]}]}"#).unwrap().into_keys().collect::<Vec<_>>(),["one"]);
     assert_eq!(
-        parse(Format::Claude, br#"{"data":[{"id":"claude-example"}]}"#).unwrap(),
+        parse(Format::Claude, br#"{"data":[{"id":"claude-example"}]}"#)
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>(),
         ["claude-example"]
     );
     assert_eq!(
         parse(Format::Chat, br#"{"data":[{}]}"#),
         Err(Error::Protocol)
     );
+}
+
+#[test]
+fn only_expose_explicit_catalog_metadata() {
+    let rows = parse(Format::Chat,br#"{"data":[{"id":"model","context_length":8192,"max_output_tokens":-1,"supported_parameters":["tools","reasoning"],"architecture":{"input_modalities":["image"]},"token":"not-for-ui"},{"id":"bare"}]}"#).unwrap();
+    assert_eq!(
+        rows["model"],
+        serde_json::json!({"context":8192,"tools":true,"reasoning":true,"image":true})
+    );
+    assert_eq!(rows["bare"], serde_json::json!({}));
 }

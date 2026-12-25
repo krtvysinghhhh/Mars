@@ -34,6 +34,7 @@ def run(args, data="", interrupt=False):
 run(["init", path])
 assert run(db + ["create", "session"]) == "true"
 assert json.loads(run(["models", provider])) == ["fixture"]
+assert json.loads(run(["models", provider, "details"])) == {"fixture": {}}
 assert run(chat, "one") == "reply 🌙"
 run(chat + ["--history"], "two", interrupt=True)
 assert json.loads(run(db + ["draft", "session"])) == "partial"

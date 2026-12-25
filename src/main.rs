@@ -260,6 +260,12 @@ fn run() -> Result<(), String> {
             mars_core::local::complete(binary.as_ref(), model.as_ref(), prompt.as_ref())
                 .map_err(|e| e.to_string())?
         }
+        ["models",provider,"details"]=>{
+            let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
+            let key=credential(provider,&endpoint,piped)?;
+            let info=endpoint.model_info(&key).map_err(|e|format!("Model discovery failed: {e:?}"))?;
+            println!("{}",json!(info));
+        }
         ["models",provider]=>{
             let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
             let key=credential(provider,&endpoint,piped)?;

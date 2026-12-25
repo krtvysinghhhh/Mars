@@ -99,6 +99,19 @@ extension Notification.Name {
 }
 
 enum ModelRoute {
+    static let cloud = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface"]
+    static func hint(_ secret: String) -> String? {
+        guard Credentials.valid(secret), secret.utf8.count > 12 else { return nil }
+        for (prefix, name) in [("sk-ant-","anthropic"),("sk-or-v1-","openrouter"),("gsk_","groq"),("xai-","xai"),("hf_","huggingface")] {
+            if secret.hasPrefix(prefix) { return name }
+        }
+        return nil
+    }
+
+    static func validModel(_ id: String) -> Bool {
+        (1...256).contains(id.utf8.count) && hint(id) == nil && !id.hasPrefix("sk-") && !id.contains("..")
+            && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || "-_.:/".utf8.contains($0) }
+    }
     static func loopback(_ value: String) -> String? {
         guard let port = UInt16(value), port != 0, String(port) == value else { return nil }
         return "local:" + value
@@ -243,7 +256,28 @@ final class Runner: ObservableObject {
             return "Reported tokens · " + parts.joined(separator: " · ")
         }
     }
+    struct ModelInfo: Decodable {
+        let context, input, output: Int?
+        let tools, structured, reasoning, image, file: Bool?
+        var description: String {
+            var labels = [String]()
+            if let context { labels.append("Context \(context)") }
+            if let input { labels.append("Input \(input)") }
+            if let output { labels.append("Output \(output)") }
+            if tools == true { labels.append("Tools") }
+            if reasoning == true { labels.append("Reasoning") }
+            if structured == true { labels.append("Structured output") }
+            if image == true { labels.append("Image") }
+            if file == true { labels.append("File") }
+            return labels.isEmpty ? "Capabilities unknown" : labels.joined(separator: " · ")
+        }
+    }
+    @Published var modelInfo: [String:ModelInfo] = [:]
     @Published var models: [String] = []
+    func clearCatalog() {
+        models = []
+        modelInfo = [:]
+    }
     @Published var active = false
     private var worker: Process?
 
@@ -334,7 +368,7 @@ final class Runner: ObservableObject {
         if !auxiliary { errorText = ""; usage = "" }
         let discovering = args.first == "models"
         if args.first == "attachment" { clearAttachment() }
-        if discovering { models = [] }
+        if discovering { clearCatalog() }
         guard let executable = Bundle.main.executableURL?.deletingLastPathComponent()
             .appendingPathComponent("mars-core") else { output = "Core unavailable"; return }
         let scope = scopeRevision
@@ -507,7 +541,11 @@ final class Runner: ObservableObject {
                 // messages, which otherwise hide the raw output.
                 if op == "chat" || op == "ask" || discovering || op == "attachments" || op == "attachment" || op == "db" {
                     errorText = detail.isEmpty ? "The request did not complete." : detail
-                    if detail.contains("Http(503)") {
+                    if detail.contains("Http(401)") || detail.contains("Http(403)") {
+                        errorText = "Access denied. Check the provider, saved key and account permissions."
+                    } else if detail.contains("Http(429)") {
+                        errorText = "Rate or quota limit reached. Check your plan before retrying."
+                    } else if detail.contains("Http(503)") {
                         errorText = "The server is unavailable or still loading. Check the server before retrying."
                     }
                     if op == "chat" { chatRevision += 1 }
@@ -612,7 +650,11 @@ final class Runner: ObservableObject {
                     NotificationCenter.default.post(name: .marsVaultReady, object: nil)
                 }
             } else if discovering {
-                if let names = try? JSONDecoder().decode([String].self, from: data) {
+                if args.last == "details", let details = try? JSONDecoder().decode([String:ModelInfo].self, from: data) {
+                    modelInfo = details
+                    models = details.keys.sorted()
+                    output = "Listed \(models.count) model IDs. Chat access is unverified."
+                } else if let names = try? JSONDecoder().decode([String].self, from: data) {
                     models = names
                     output = names.isEmpty ? "No usable model IDs returned. Enter an ID manually." :
                         "Found \(names.count) IDs on the first page. Type part of an ID to filter. Chat support varies."
@@ -894,53 +936,125 @@ struct VaultControlsView: View {
     }
 }
 
+struct ProviderEditor: View {
+    @ObservedObject var runner: Runner
+    @Binding var provider: String
+    @State private var secret = ""
+    @State private var removing = false
+    @State private var saving = false
+    @State private var status = ""
+    @State private var revealModels = false
+
+    private var target: Binding<String> {
+        Binding(get: { provider }, set: { next in
+            secret = ""
+            change(next)
+        })
+    }
+    private func change(_ next: String) {
+        status = ""
+        revealModels = false
+        provider = next
+        runner.clearCatalog()
+    }
+    private func write(_ value: String) {
+        let result = Credentials.put(provider, value)
+        secret = ""
+        runner.clearCatalog()
+        revealModels = false
+        status = result == errSecSuccess ? (value.isEmpty ? "Removed from this Mac." : "Saved in Keychain. Check the connection to load models.") : "Keychain error \\(result)"
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SecureField("Paste API key", text: $secret)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Provider API key")
+                .onChange(of: secret) { value in if !value.isEmpty { status = ""; revealModels = false } }
+            if let hint = ModelRoute.hint(secret), hint != provider {
+                Button("Use suggested provider · \\(hint)") { change(hint) }
+            } else if !secret.isEmpty && ModelRoute.hint(secret) == nil {
+                Text("Select the provider manually. The key format is ambiguous.").font(.caption)
+            }
+            Picker("Provider", selection: target) {
+                if !ModelRoute.cloud.contains(provider) { Text("Choose a cloud provider").tag(provider) }
+                ForEach(ModelRoute.cloud, id: \\.self) { Text($0).tag($0) }
+            }
+            if ModelRoute.cloud.contains(provider) {
+                HStack {
+                    Button("Save key…") { saving = true }
+                        .disabled(!Credentials.valid(secret) || (ModelRoute.hint(secret) ?? provider) != provider)
+                    Button("Check & list models") {
+                        status = ""
+                        revealModels = true
+                        runner.run(["models", provider, "details"], cloud: provider)
+                    }.disabled(!secret.isEmpty)
+                    Button("Remove…") { removing = true }
+                }
+                Text("Checking sends the saved key only to \\(provider). A public model list may work without authentication. Chat access remains unverified.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            if !status.isEmpty { Text(status).font(.callout) }
+            if revealModels {
+                if runner.active { ProgressView().controlSize(.small) }
+                else if !runner.errorText.isEmpty { Text(runner.errorText).foregroundColor(.red) }
+                else if runner.models.isEmpty { Text("No models listed. Enter an ID manually in Chat.") }
+                else {
+                    Text("\\(runner.models.count) models on the first page").font(.caption)
+                    ScrollView {
+                        LazyVStack(alignment: .leading) {
+                            ForEach(runner.models, id: \\.self) { id in
+                                Text(verbatim: id).textSelection(.enabled)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 110)
+                }
+            }
+        }
+        .disabled(runner.active)
+        .confirmationDialog("Save or replace the \\(provider) key on this Mac?", isPresented: $saving) {
+            Button("Save in Keychain") { write(secret) }
+        }
+        .confirmationDialog("Remove the saved key for \\(provider) from this Mac?", isPresented: $removing) {
+            Button("Remove local key", role: .destructive) { write("") }
+        }
+        .onDisappear { secret = "" }
+    }
+}
+
+struct GeneralPreferences: View {
+    @AppStorage("mars.appearance") var appearance = "system"
+    @AppStorage("mars.follow") var follow = true
+    @AppStorage("mars.rememberModels") var rememberModels = true
+    @AppStorage("recentModels") var recents = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Appearance", selection: $appearance) {
+                Text("System").tag("system")
+                Text("Light").tag("light")
+                Text("Dark").tag("dark")
+            }
+            Toggle("Follow new messages when opening a chat", isOn: $follow)
+            Toggle("Keep a recent model list", isOn: $rememberModels)
+            Button("Clear recent models") { recents = "" }.disabled(recents.isEmpty)
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var runner: Runner
     let home: URL
     @State private var settingsProvider = "local"
-    @State private var settingsKey = ""
-    @State private var confirmKeyRemoval = false
-    let localProviders = ["local", "ollama", "lmstudio"]
-    let remoteProviders = ["anthropic", "openai", "gemini", "xai", "groq", "deepseek", "mistral", "openrouter", "together", "fireworks", "huggingface"]
+    @AppStorage("mars.appearance") private var appearance = "system"
     var body: some View {
         TabView {
             VaultControlsView(runner: runner, home: home)
                 .padding(20)
                 .tabItem { Label("Privacy & Storage", systemImage: "lock.shield") }
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Provider credentials").font(.headline)
-                Picker("Provider", selection: $settingsProvider) {
-                    ForEach(localProviders + remoteProviders, id: \.self) { Text($0).tag($0) }
-                }
-                .onChange(of: settingsProvider) { _ in
-                    settingsKey = ""
-                    runner.models = []
-                    runner.output = ""
-                }
-                if remoteProviders.contains(settingsProvider) {
-                    SecureField("API key", text: $settingsKey)
-                    HStack {
-                        Button("Save in Keychain") { saveSettingsKey() }.disabled(settingsKey.isEmpty)
-                        Button("Remove key") { confirmKeyRemoval = true }
-                            .confirmationDialog("Remove the saved key for \(settingsProvider)?", isPresented: $confirmKeyRemoval) {
-                                Button("Remove key", role: .destructive) { settingsKey = ""; saveSettingsKey() }
-                            }
-                        Button("Check saved key") {
-                            runner.run(["models", settingsProvider], cloud: settingsProvider)
-                        }.disabled(!settingsKey.isEmpty)
-                    }
-                    Text("Checking requests the model list using the saved key. No conversation is sent. A successful list does not confirm chat access.")
-                        .font(.caption).foregroundColor(.secondary)
-                } else {
-                    Text("Local providers run on this Mac or your chosen loopback server and need no key.")
-                        .font(.caption).foregroundColor(.secondary)
-                }
-                if !runner.output.isEmpty { Text(runner.output).font(.callout).lineLimit(3) }
-                Spacer()
+            GeneralPreferences().padding(20).tabItem { Label("General", systemImage: "slider.horizontal.3") }
+            ScrollView {
+                ProviderEditor(runner: runner, provider: $settingsProvider)
+                    .padding(20)
             }
-            .disabled(runner.active)
-            .onDisappear { settingsKey = "" }
-            .padding(20)
             .tabItem { Label("Providers", systemImage: "key") }
             VStack(alignment: .leading, spacing: 6) {
                 Text("Keyboard shortcuts").font(.headline)
@@ -969,17 +1083,12 @@ struct SettingsView: View {
             .padding(20)
             .tabItem { Label("About", systemImage: "info.circle") }
         }
-        .frame(width: 560, height: 400)
+        .frame(width: 620, height: 450)
+        .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
     }
     func shortcutRow(_ label: String, _ keys: String) -> some View {
         HStack { Text(label); Spacer(); Text(keys).foregroundColor(.secondary).monospaced() }
             .font(.callout)
-    }
-    func saveSettingsKey() {
-        runner.models = []
-        let status = Credentials.put(settingsProvider, settingsKey)
-        runner.output = status == errSecSuccess ? "Keychain updated." : "Keychain error \(status)"
-        settingsKey = ""
     }
 }
 
@@ -1268,8 +1377,11 @@ struct Workspace: View {
     let home: URL
     @SceneStorage("mars.provider") private var provider = UserDefaults.standard.string(forKey: "lastProvider") ?? "local"
     @SceneStorage("mars.model") private var model = UserDefaults.standard.string(forKey: "lastModel") ?? ""
-    @State private var key = ""
-    @State private var confirmKeyRemoval = false
+    @AppStorage("mars.appearance") private var appearance = "system"
+    @AppStorage("mars.follow") private var followDefault = true
+    @AppStorage("mars.rememberModels") private var rememberModels = true
+    @AppStorage("mars.favoriteModels") private var favorites = ""
+    @State private var showAccounts = false
     @SceneStorage("mars.section") private var section = "Chat"
     @SceneStorage("mars.project") private var project = "personal"
     @SceneStorage("mars.session") private var session = "first"
@@ -1326,10 +1438,9 @@ struct Workspace: View {
     }
     func selectProvider(_ name: String, modelID: String = "") {
         guard !runner.active else { return }
-        key = ""
         network = false
         modelFilter = ""
-        runner.models = []
+        runner.clearCatalog()
         runner.errorText = ""
         provider = name
         model = modelID
@@ -1337,7 +1448,7 @@ struct Workspace: View {
     var providerSelection: Binding<String> {
         Binding(get: { provider }, set: { selectProvider($0) })
     }
-    let remote = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface"]
+    let remote = ModelRoute.cloud
     @AppStorage("activeVault") private var activeVault = "history.mars"
     var legacy: String { home.appendingPathComponent("history.sqlite").path }
     var vault: String {
@@ -1354,6 +1465,7 @@ struct Workspace: View {
         workspaceSplit
         .frame(minWidth: 760, minHeight: 520)
         .modifier(HiddenWindowTitle())
+        .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
         .sheet(isPresented: $showPalette) { palette }
         .sheet(isPresented: $reviewFiles) { fileReview }
         .sheet(isPresented: $onboarding) {
@@ -1391,7 +1503,7 @@ struct Workspace: View {
             }
         }
         .onChange(of: section) { _ in
-            input = ""; field = ""; key = ""; network = false
+            input = ""; field = ""; network = false
             runner.catalog = nil
             runner.tasks = []
             runner.projectIDs = []
@@ -1412,7 +1524,7 @@ struct Workspace: View {
             if !runner.active { runner.output = ""; runner.showResult = false }
         }
         .onChange(of: session) { _ in
-            followLatest = true
+            followLatest = followDefault
             runner.errorText = ""
             if section == "Chat" { loadConversation() }
         }
@@ -1518,6 +1630,7 @@ struct Workspace: View {
             // Ephemeral intent never survives a launch: temporary mode bypasses
             // local storage, so it must always be an explicit per-request choice.
             mode = vaultExists ? .prompt : .temporary
+            followLatest = followDefault
             onboarding = !vaultExists
             network = false
             loadConversation()
@@ -1731,8 +1844,38 @@ struct Workspace: View {
             Text("Resolve any draft first. The recovery copy requires this Mac’s Keychain entry. Memories and other copies will remain.")
         }
     }
+    private var favoriteList: [String] { favorites.split(separator: ",").map(String.init) }
+    private var favoriteID: String { provider + "|" + model }
+    private var favoriteControls: some View {
+        HStack {
+            Menu("Favorites") {
+                ForEach(favoriteList, id: \.self) { item in
+                    let parts = ModelRoute.recent(item)
+                    if parts.count == 2 {
+                        Button(parts[1] + " · " + parts[0]) {
+                            selectProvider(parts[0], modelID: parts[1])
+                            showModelPopover = false
+                        }
+                    }
+                }
+            }.disabled(favoriteList.isEmpty)
+            Button(favoriteList.contains(favoriteID) ? "Unstar" : "Star current") {
+                var list = favoriteList
+                if list.contains(favoriteID) { list.removeAll { $0 == favoriteID } }
+                else { list.append(favoriteID) }
+                favorites = list.joined(separator: ",")
+            }.disabled(!ModelRoute.validModel(model))
+        }
+    }
     var modelPopover: some View {
+        ScrollView { modelControls }.frame(width: 400, height: 490)
+    }
+    private var modelControls: some View {
         VStack(alignment: .leading, spacing: 10) {
+            DisclosureGroup("API key & connection", isExpanded: $showAccounts) {
+                ProviderEditor(runner: runner, provider: providerSelection)
+            }
+            favoriteControls
             TextField("Search models", text: $modelFilter)
                 .focused($modelFilterFocused)
                 .textFieldStyle(.roundedBorder)
@@ -1758,13 +1901,13 @@ struct Workspace: View {
                 Button("Connect") {
                     guard let route = ModelRoute.loopback(serverPort), !runner.active else { return }
                     selectProvider(route)
-                    runner.run(["models", route])
+                    runner.run(["models", route, "details"])
                 }
                 .disabled(runner.active || ModelRoute.loopback(serverPort) == nil)
             }
             Text("Connect requests the model list only. Use a server you trust.")
                 .font(.caption).foregroundColor(.secondary)
-            let recents = recentModels.split(separator: ",").map(String.init)
+            let recents = (rememberModels ? recentModels : "").split(separator: ",").map(String.init)
             if !recents.isEmpty {
                 Text("Recent").font(.caption.weight(.semibold)).foregroundColor(.secondary)
                 ForEach(recents.prefix(5), id: \.self) { entry in
@@ -1782,23 +1925,34 @@ struct Workspace: View {
             if !runner.models.isEmpty {
                 Text(local.contains(provider) ? "On this provider" : "Cloud models").font(.caption.weight(.semibold)).foregroundColor(.secondary)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(runner.models.filter { modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter) }.prefix(40), id: \.self) { id in
-                            Button(id) { model = id; showModelPopover = false }
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(runner.models.filter { modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter) }, id: \.self) { id in
+                            Button { model = id; showModelPopover = false } label: {
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: id)
+                                    Text(runner.modelInfo[id]?.description ?? "Capabilities unknown")
+                                        .font(.caption).foregroundColor(.secondary)
+                                }
+                            }
                                 .buttonStyle(.plain)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
-                .frame(maxHeight: 180)
+                .frame(height: 170)
+                Text("Provider metadata only. Missing limits, pricing and features are unknown. Mars sends text here.")
+                    .font(.caption).foregroundColor(.secondary)
             }
             HStack {
                 Button("Fetch models") {
                     network = false
-                    runner.run(["models", provider], cloud: remote.contains(provider) ? provider : nil)
+                    runner.run(["models", provider, "details"], cloud: remote.contains(provider) ? provider : nil)
                 }
                 Spacer()
                 TextField("Custom model ID", text: $model).frame(width: 140)
+            }
+            if !model.isEmpty && !ModelRoute.validModel(model) {
+                Text("Invalid model ID. Paste credentials only in API key & connection.").foregroundColor(.red).font(.caption)
             }
             if !runner.errorText.isEmpty {
                 Text(runner.errorText).foregroundColor(.red).font(.caption).lineLimit(3)
@@ -1808,7 +1962,7 @@ struct Workspace: View {
                 .font(.caption).foregroundColor(.secondary)
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 372)
         .disabled(runner.active)
         .onAppear { DispatchQueue.main.async { modelFilterFocused = true } }
     }
@@ -1977,7 +2131,7 @@ struct Workspace: View {
     }
     var canSend: Bool {
         !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && input.utf8.count <= 262144 && !model.isEmpty && (vaultExists || mode == .temporary)
+            && input.utf8.count <= 262144 && ModelRoute.validModel(model) && (vaultExists || mode == .temporary)
             && (!remote.contains(provider) || network)
     }
     @ViewBuilder var toolsMenuContent: some View {
@@ -2083,29 +2237,11 @@ struct Workspace: View {
                 Text("Conversations are stored per project. Your current project is used for new chats.")
                     .font(.caption).foregroundColor(.secondary)
                 Divider()
+                Text("General").font(.headline)
+                GeneralPreferences()
+                Divider()
                 Text("Provider").font(.headline)
-                Picker("Provider", selection: providerSelection) {
-                    ForEach(local + remote, id: \.self) { Text($0).tag($0) }
-                }
-                .disabled(runner.active)
-                if remote.contains(provider) {
-                    SecureField("API key", text: $key)
-                    HStack {
-                        Button("Save in Keychain") { save(key) }.disabled(key.isEmpty)
-                        Button("Remove key") { confirmKeyRemoval = true }
-                            .confirmationDialog("Remove the saved key for \(provider)?", isPresented: $confirmKeyRemoval) {
-                                Button("Remove key", role: .destructive) { save("") }
-                            }
-                        Button("Check saved key and list models") {
-                            network = false
-                            runner.run(["models", provider], cloud: provider)
-                        }.disabled(!key.isEmpty || runner.active)
-                    }.disabled(runner.active)
-                }
-                if remote.contains(provider) {
-                    Text("Checking contacts the selected provider using its saved key. No chat or history is sent. A model list does not confirm chat access.")
-                        .font(.caption).foregroundColor(.secondary)
-                }
+                ProviderEditor(runner: runner, provider: providerSelection)
                 Divider()
                 Text("Advanced").font(.headline)
                 HStack {
@@ -2264,7 +2400,7 @@ struct Workspace: View {
         if runner.active {
             UserDefaults.standard.set(provider, forKey: "lastProvider")
             UserDefaults.standard.set(model, forKey: "lastModel")
-            recentModels = entries.prefix(8).joined(separator: ",")
+            if rememberModels { recentModels = entries.prefix(8).joined(separator: ",") }
             input = ""
         }
         if mode == .history && runner.active { mode = .prompt }
@@ -2278,12 +2414,6 @@ struct Workspace: View {
             "Save committed messages in a new encrypted file. Your original Keychain entry is required to restore."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         runner.run(selection + [url.path])
-    }
-    func save(_ value: String) {
-        runner.models = []
-        let status = Credentials.put(provider, value)
-        runner.output = status == errSecSuccess ? "Keychain updated." : "Keychain error \(status)"
-        key = ""
     }
     func scanLocalFolder() {
         let panel = NSOpenPanel()
