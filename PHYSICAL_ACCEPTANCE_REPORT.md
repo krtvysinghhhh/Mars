@@ -150,3 +150,14 @@ Bonsai (Metal) turn via the CLI helper:
 
 Light appearance at this head: UNVERIFIED physically (tokens are code-verified
 against the design spec; hosted view captures exist in CI history from `b999a3c`).
+
+## Update 2026-12-25 (provider-error release)
+
+Additional fixes verified headlessly at the new head: provider failures now surface
+actionable messages (connect/auth/not-found/rate-limit with Retry-After/server/
+protocol) instead of bare `Network`/`Http(401)` debug strings — reproduced before
+(`Request failed: Network`) and after (`Request failed: Could not connect. Check
+that the provider or local server is running and reachable.`). One further in-app
+send attempt at this head did not reach the composer (vault timeline unchanged);
+native-composer send/stop at HEAD remain UNVERIFIED physically and are covered by
+RunnerCheck + CLI-seeded genuine Bonsai turns instead.

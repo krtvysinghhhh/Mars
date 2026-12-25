@@ -67,3 +67,16 @@ Updated 2026-12-25 (takeover). Branch `dev/headless-core`, PR #1 (draft, never m
   see PHYSICAL_ACCEPTANCE_REPORT.md appendix). Test processes cleaned up.
 - Next action: confirm PR macOS CI, commit/push docs, comment PR #1. Light-mode
   and in-app-send physical checks at HEAD remain unverified (automation limits).
+
+## Update 2026-12-25 (provider infrastructure)
+
+- `Error::describe()` with connect/timeout distinction and Retry-After capture;
+  chat/ask/models errors use it (prefixes preserved for draft handling).
+  Python protocol test updated to the new actionable strings.
+- New OpenAI-compatible providers: cerebras, nvidia, perplexity (routes + catalog
+  URL tests; Swift cloud list + `csk-`/`nvapi-`/`pplx-` key hints).
+- Message actions are now SF Symbol icon buttons (copy/branch/edit/regenerate)
+  with tooltips; Settings model list has per-model Use actions.
+- Verified: fmt, Clippy, cargo test (40 tests, 1 ignored), mac.sh, verify.sh.
+- Physical: in-app send attempt at this head did not land (unverified, see
+  PHYSICAL_ACCEPTANCE_REPORT.md). Next: CI on the new head, then PR #1 comment.
