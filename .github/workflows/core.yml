@@ -25,6 +25,16 @@ jobs:
         run: sh scripts/mac.sh
         env:
           RUSTUP_TOOLCHAIN: 1.88.0
+      - name: Keep hosted native view captures
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Mars-native-views-${{ github.sha }}
+          path: |
+            target/light.png
+            target/dark.png
+          if-no-files-found: error
+          retention-days: 7
       - name: Archive the checked development app
         if: runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/dev/headless-core'
         run: |

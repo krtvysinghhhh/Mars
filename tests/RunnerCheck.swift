@@ -1,5 +1,7 @@
 import Foundation
 import Darwin
+import SwiftUI
+import AppKit
 
 // Built separately from the app. Only a disposable database and loopback are used.
 @main
@@ -7,6 +9,10 @@ struct RunnerCheck {
     @MainActor
     static func main() async throws {
         signal(SIGPIPE, SIG_IGN)
+        if CommandLine.arguments.contains("--snapshots") {
+            try await snapshots()
+            return
+        }
         let runner = Runner()
         precondition(ModelRoute.hint("sk-" + String(repeating: "x", count: 24)) == nil)
         precondition(ModelRoute.hint("gsk_" + String(repeating: "x", count: 24)) == "groq")
@@ -19,7 +25,13 @@ struct RunnerCheck {
         }
         precondition(Workspace.width(90, available: 940) == 200)
         precondition(Workspace.width(400, available: 760) == 300)
-        precondition(Workspace.width(800, available: 1200) == 420)
+        precondition(Workspace.width(800, available: 1200) == 320)
+        precondition(Workspace.inspectorSize(720, room: 1280) == 560)
+        precondition(Workspace.inspectorSize(420, room: 810) == 324)
+        precondition(Workspace.suggestions(for: "/mo") == ["/model"])
+        precondition(Workspace.suggestions(for: "@f") == ["@file"])
+        precondition(Workspace.suggestions(for: "email@example.org").isEmpty)
+        precondition(Workspace.suggestions(for: "/search\n").isEmpty)
         precondition(Credentials.valid("fixture-key"))
         precondition(!Credentials.valid("fixture\nsecret") && !Credentials.valid(String(repeating: "A", count: 8193)))
         precondition(Credentials.get("fixture") == nil && Credentials.put("fixture", "fake") != 0)
@@ -248,5 +260,48 @@ struct RunnerCheck {
         }
         runner.stop()
         fatalError("Timed out waiting for helper")
+    }
+}
+
+// Hosted, disposable view capture. No existing user profile, providers or files.
+extension RunnerCheck {
+    @MainActor static func populate(_ runner: Runner) {
+        let sessions = #"[["first","SwiftUI split view focus",true,false,2],["test","Keychain permissions",true,false,3],["design","Reading preferences",false,false,4],["build","Build diagnostics",false,false,6],["old","Earlier experiment",false,true,2]]"#
+        let timeline = #"""
+        [[1,"user","How can I keep the composer focused when I toggle a sidebar?",false],
+         [2,"assistant","Keep the composer in the same view hierarchy. Use **FocusState** to restore focus after a layout change.\n\n```swift\n@FocusState private var composing: Bool\n\nButton(\"Focus message\") {\n    composing = true\n}\n```\n\nCheck keyboard navigation at both window sizes.",false]]
+        """#
+        runner.sessions = try! JSONDecoder().decode([Runner.SessionItem].self, from: Data(sessions.utf8))
+        runner.timeline = try! JSONDecoder().decode([Runner.TimelineMessage].self, from: Data(timeline.utf8))
+    }
+
+    @MainActor static func snapshots() async throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for dark in [false, true] {
+            let size = NSSize(width: dark ? 1280 : 920, height: dark ? 840 : 620)
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let view = NSHostingView(rootView: Workspace(home: root)
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .frame(width: size.width, height: size.height))
+            window.contentView = view
+            window.orderFrontRegardless()
+            try await Task.sleep(nanoseconds: 600_000_000)
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CocoaError(.fileWriteUnknown) }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            guard let data = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+            let name = dark ? "dark" : "light"
+            try data.write(to: URL(fileURLWithPath: "target/" + name + ".png"))
+            print("Native capture", name, bitmap.pixelsWide, bitmap.pixelsHigh, data.count)
+            window.close()
+        }
     }
 }

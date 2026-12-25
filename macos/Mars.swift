@@ -819,21 +819,31 @@ struct MessageContent: View, Equatable {
             Text(inline(value))
         case .formula(let text):
             Text(verbatim: MessageBlock.math(text)).font(.system(.body, design: .serif)).italic()
+                .padding(12).frame(maxWidth: .infinity).obsidianPanel()
         case .code(let language, let value):
             VStack(alignment: .leading, spacing: 6) {
-                if !language.isEmpty { Text(verbatim: language).font(.caption).foregroundColor(.secondary) }
-                ScrollView(.horizontal) { Text(code(value)).font(.system(.body, design: .monospaced)) }
-            }.padding(10).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                HStack {
+                    Text(verbatim: language.isEmpty ? "Code" : language).lineLimit(1)
+                    Spacer()
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(value, forType: .string)
+                    } label: { Label("Copy", systemImage: "doc.on.doc") }
+                    .buttonStyle(.plain).accessibilityLabel("Copy code")
+                }.font(DesignTokens.mono).foregroundColor(DesignTokens.secondaryText)
+                    .padding(8).background(DesignTokens.sidebar)
+                ScrollView(.horizontal) { Text(code(value)).font(DesignTokens.mono).lineSpacing(3).padding(12) }
+            }.obsidianPanel(DesignTokens.well)
         case .table(let rows):
             ScrollView(.horizontal) {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     ForEach(rows.indices, id: \.self) { r in
                         GridRow {
                             ForEach(rows[r].indices, id: \.self) { c in
-                                Text(verbatim: rows[r][c]).fontWeight(r == 0 ? .semibold : .regular)
+                                Text(verbatim: rows[r][c]).font(.system(size: 13)).padding(4).fontWeight(r == 0 ? .semibold : .regular)
                             }
                         }
-                        if r == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
+                        if r < rows.count - 1 { Divider().gridCellUnsizedAxes(.horizontal) }
                     }
                 }
             }
@@ -857,26 +867,30 @@ struct MessageRow: View {
                 HStack {
                     Spacer(minLength: 60)
                     VStack(alignment: .trailing, spacing: 2) {
-                        MessageContent(source: message.body).equatable()
-                            .font(.system(size: 16))
+                        MessageContent(source: message.body).equatable().font(DesignTokens.prose).lineSpacing(4)
                             .textSelection(.enabled)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
-                            .background(DesignTokens.selected.opacity(0.55), in: RoundedRectangle(cornerRadius: 18))
+                            .obsidianPanel()
                         actions
                     }
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    MessageContent(source: message.body).equatable()
-                        .font(.system(size: 16))
+                    HStack(spacing: 6) {
+                        BrandMark(width: 16)
+                        Text("MARS").font(.system(size: 12, weight: .semibold))
+                    }.padding(.bottom, 6)
+                    MessageContent(source: message.body).equatable().font(DesignTokens.prose).lineSpacing(4)
                         .textSelection(.enabled)
                     actions
                 }
             }
         }
         .onHover { hovering = $0 }
+        .modifier(HoverMotion(hovering: hovering))
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(message.role == "user" ? "User prompt" : "Assistant response")
     }
     var actions: some View {
         HStack(spacing: 10) {
@@ -887,7 +901,7 @@ struct MessageRow: View {
                 .font(.caption)
                 .buttonStyle(.plain)
                 .foregroundColor(.secondary)
-                .opacity(hovering ? 1 : 0.45)
+                .opacity(hovering ? 1 : 0.8)
                 .accessibilityLabel("Copy message")
         }
     }
@@ -1104,7 +1118,8 @@ struct SettingsView: View {
             .tabItem { Label("Providers", systemImage: "key") }
             VStack(alignment: .leading, spacing: 6) {
                 Text("Keyboard shortcuts").font(.headline)
-                shortcutRow("New conversation", "⇧⌘N")
+                shortcutRow("New conversation", "⌘N")
+                shortcutRow("New window", "⇧⌘N")
                 shortcutRow("Previous / next conversation", "⌥↑ / ⌥↓")
                 shortcutRow("Choose model", "⇧⌘M")
                 shortcutRow("Attach text or source", "⇧⌘O")
@@ -1114,26 +1129,45 @@ struct SettingsView: View {
                 shortcutRow("Coding workspace", "⌘2")
                 shortcutRow("Research", "⌘3")
                 shortcutRow("Tasks", "⌘4")
-                shortcutRow("Toggle sidebar", "⌥⌘S")
-                shortcutRow("Toggle inspector", "⌥⌘I")
+                shortcutRow("Toggle sidebar", "⌘/")
+                shortcutRow("Toggle inspector", "⌘\\")
                 shortcutRow("Send message", "⌘↩")
-                shortcutRow("Stop generating", "Esc")
+                shortcutRow("Stop generating", "⌘. / Esc")
                 Spacer()
             }
             .padding(20)
             .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Diagnostics").font(DesignTokens.heading)
+                LabeledContent("System", value: ProcessInfo.processInfo.operatingSystemVersionString)
+                LabeledContent("Physical memory", value: ByteCountFormatter.string(fromByteCount: Int64(ProcessInfo.processInfo.physicalMemory), countStyle: .memory))
+                LabeledContent("Logical processors", value: String(ProcessInfo.processInfo.activeProcessorCount))
+                LabeledContent("Architecture", value: Self.architecture)
+                Divider()
+                Text("Application data").font(.headline)
+                Text(home.path).textSelection(.enabled)
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([home]) }
+                Spacer()
+            }.padding(20).tabItem { Label("Diagnostics", systemImage: "waveform.path.ecg") }
             VStack(alignment: .leading, spacing: 8) {
-                BrandMark(width: 72)
+                BrandMark(width: 48)
                 Text("Mars").font(.title3.weight(.semibold))
                 Text("Version 0.1.0-dev").foregroundColor(.secondary)
-                Text("Intelligence, unified.").foregroundColor(.secondary)
+                Text("Native SwiftUI client · Rust helper").foregroundColor(.secondary)
                 Spacer()
             }
             .padding(20)
             .tabItem { Label("About", systemImage: "info.circle") }
         }
-        .frame(width: 620, height: 450)
+        .frame(width: 740, height: 540).background(DesignTokens.workspace)
         .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
+    }
+    private static var architecture: String {
+        #if arch(arm64)
+        return "arm64"
+        #else
+        return "x86_64"
+        #endif
     }
     func shortcutRow(_ label: String, _ keys: String) -> some View {
         HStack { Text(label); Spacer(); Text(keys).foregroundColor(.secondary).monospaced() }
@@ -1142,34 +1176,65 @@ struct SettingsView: View {
 }
 
 enum DesignTokens {
-    static func adaptive(light: UInt32, dark: UInt32) -> Color {
+    static func adaptive(light: UInt32, dark: UInt32, contrast: Bool = false) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let darkMode = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let value = darkMode ? dark : light
+            let high = appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua, .darkAqua, .aqua])
+            let boost = contrast && (high == .accessibilityHighContrastDarkAqua || high == .accessibilityHighContrastAqua)
+            let value: UInt32 = boost ? (darkMode ? 0xA1A0A5 : 0x47464B) : (darkMode ? dark : light)
             return NSColor(
-                red: CGFloat((value >> 16) & 0xFF) / 255,
+                srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
                 green: CGFloat((value >> 8) & 0xFF) / 255,
                 blue: CGFloat(value & 0xFF) / 255,
                 alpha: 1
             )
         })
     }
-    static let workspace = adaptive(light: 0xFFFFFF, dark: 0x101012)
-    static let sidebar = adaptive(light: 0xF4F4F6, dark: 0x171719)
-    static let elevated = adaptive(light: 0xFFFFFF, dark: 0x1C1C1F)
-    static let hover = adaptive(light: 0xECECF0, dark: 0x262628)
-    static let selected = adaptive(light: 0xE3E3E8, dark: 0x2B2B2E)
-    static let border = adaptive(light: 0xD9D9DE, dark: 0x343437)
-    static let primaryText = adaptive(light: 0x1C1C1E, dark: 0xF2F2F3)
-    static let secondaryText = adaptive(light: 0x6E6E73, dark: 0xA1A1A6)
-    static let mutedText = adaptive(light: 0x8E8E93, dark: 0x77777D)
-    static let readingColumn: CGFloat = 740
-    static let composerWidth: CGFloat = 700
+    static let workspace = adaptive(light: 0xFFFFFF, dark: 0x141313)
+    static let sidebar = adaptive(light: 0xF7F3F2, dark: 0x191819)
+    static let well = adaptive(light: 0xFFFFFF, dark: 0x0E0E0E)
+    static let elevated = sidebar
+    static let hover = adaptive(light: 0xF1EDED, dark: 0x201F20)
+    static let selected = adaptive(light: 0xEBE7E7, dark: 0x2B2A2A)
+    static let border = adaptive(light: 0xE2E0E4, dark: 0x2C2B2E, contrast: true)
+    static let primaryText = adaptive(light: 0x1C1B1C, dark: 0xE5E2E1)
+    static let secondaryText = adaptive(light: 0x47464B, dark: 0xA1A0A5)
+    static let mutedText = secondaryText
+    static let ink = adaptive(light: 0x18181B, dark: 0xE4E1E6)
+    static let onInk = adaptive(light: 0xFFFFFF, dark: 0x1B1B1E)
+    static let error = adaptive(light: 0xBA1A1A, dark: 0xFFB4AB)
+    static let readingColumn: CGFloat = 720
+    static let composerWidth: CGFloat = 680
+    static let prose = Font.system(size: 14)
+    static let mono = Font.system(size: 12, design: .monospaced)
+    static let heading = Font.system(size: 20, weight: .semibold)
+    static let display = Font.system(size: 28, weight: .semibold)
+    static let rowHeight: CGFloat = 28
+    static let rowRadius: CGFloat = 6
+}
+
+private extension View {
+    func obsidianPanel(_ fill: Color = DesignTokens.sidebar, radius: CGFloat = 8) -> some View {
+        background(fill, in: RoundedRectangle(cornerRadius: radius))
+            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(DesignTokens.border, lineWidth: 1))
+    }
+}
+
+private struct HoverMotion: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) var reduced
+    let hovering: Bool
+    func body(content: Content) -> some View {
+        content.animation(reduced ? nil : .easeOut(duration: 0.08), value: hovering)
+    }
 }
 
 struct BrandMark: View {
+    #if MARS_RUNNER_TEST
+    private static let artwork = NSImage(contentsOfFile: "macos/brandmark.png")
+    #else
     private static let artwork: NSImage? = Bundle.main.url(forResource: "BrandMark", withExtension: "png")
         .flatMap { NSImage(contentsOf: $0) }
+    #endif
     var width: CGFloat = 100
     var tint: Color = DesignTokens.primaryText
     var body: some View {
@@ -1210,12 +1275,13 @@ struct SidebarRow: View {
                 Spacer()
             }
             .padding(.horizontal, 12)
-            .frame(height: 35)
+            .frame(height: DesignTokens.rowHeight)
             .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
-                        in: RoundedRectangle(cornerRadius: 7))
+                        in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .modifier(HoverMotion(hovering: hovering))
         .accessibilityLabel(title)
     }
 }
@@ -1246,12 +1312,13 @@ struct ConversationRow<MenuContent: View>: View {
                 }
             }
             .padding(.horizontal, 12)
-            .frame(height: 34)
+            .frame(height: DesignTokens.rowHeight)
             .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
-                        in: RoundedRectangle(cornerRadius: 7))
+                        in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .modifier(HoverMotion(hovering: hovering))
         .contextMenu { menu() }
         .help(item.title.isEmpty ? item.id : item.title)
         .accessibilityLabel("Open conversation \(item.title)")
@@ -1272,15 +1339,15 @@ struct ModelSelector<PopoverContent: View>: View {
     var body: some View {
         Button { presented = true } label: {
             HStack(spacing: 6) {
-                Image(systemName: isLocal ? "desktopcomputer" : "cloud")
+                Image(systemName: isLocal ? "cpu" : "cloud")
                     .font(.system(size: 12))
                     .foregroundColor(DesignTokens.secondaryText)
                 Text(title.isEmpty ? "Select model" : title)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundColor(DesignTokens.primaryText)
                     .lineLimit(1)
-                Text(provider)
-                    .font(.system(size: 11))
+                Text(provider).lineLimit(1).truncationMode(.middle).frame(maxWidth: 130)
+                    .font(.system(size: 12))
                     .foregroundColor(DesignTokens.mutedText)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9, weight: .semibold))
@@ -1293,6 +1360,7 @@ struct ModelSelector<PopoverContent: View>: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .modifier(HoverMotion(hovering: hovering))
         .accessibilityLabel("Choose model")
         .popover(isPresented: $presented) { popover() }
     }
@@ -1312,7 +1380,7 @@ struct ChatComposer<ToolsContent: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 if text.isEmpty {
-                    Text("Ask anything…")
+                    Text("Ask MARS anything, type / for commands or @ for context")
                         .font(.system(size: 15))
                         .foregroundColor(DesignTokens.mutedText)
                         .padding(.top, 1)
@@ -1321,7 +1389,7 @@ struct ChatComposer<ToolsContent: View>: View {
                 }
                 TextEditor(text: $text)
                     .focused(focused)
-                    .font(.system(size: 15))
+                    .font(DesignTokens.prose)
                     .scrollContentBackground(.hidden)
                     .background(Color.clear)
                     .frame(height: editorHeight)
@@ -1329,8 +1397,8 @@ struct ChatComposer<ToolsContent: View>: View {
             }
             HStack(spacing: 12) {
                 Button(action: onAttach) {
-                    Image(systemName: "paperclip")
-                        .font(.system(size: 15))
+                    Label("Attach", systemImage: "paperclip")
+                        .font(.system(size: 12))
                         .foregroundColor(DesignTokens.secondaryText)
                 }
                 .buttonStyle(.plain)
@@ -1355,20 +1423,21 @@ struct ChatComposer<ToolsContent: View>: View {
                     Button(action: onStop) {
                         Image(systemName: "stop.fill")
                             .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(.white)
-                            .frame(width: 30, height: 30)
-                            .background(Color.primary.opacity(0.85), in: Circle())
+                            .foregroundColor(DesignTokens.onInk)
+                            .frame(width: 32, height: 28)
+                            .background(DesignTokens.ink, in: RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("Stop generating")
                 } else {
                     Button(action: onSend) {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(canSend ? .white : DesignTokens.mutedText)
-                            .frame(width: 30, height: 30)
-                            .background(canSend ? DesignTokens.primaryText : DesignTokens.hover, in: Circle())
+                        HStack(spacing: 6) {
+                            Text("Send").font(.system(size: 13, weight: .medium))
+                            Text("⌘↩").font(DesignTokens.mono)
+                        }.padding(.horizontal, 10).frame(height: 28)
+                            .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText)
+                            .background(canSend ? DesignTokens.ink : DesignTokens.hover, in: RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.return, modifiers: .command)
@@ -1377,30 +1446,36 @@ struct ChatComposer<ToolsContent: View>: View {
                 }
             }
         }
-        .padding(14)
+        .padding(12)
         .frame(maxWidth: DesignTokens.composerWidth)
-        .background(DesignTokens.elevated, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(DesignTokens.border, lineWidth: 1))
+        .obsidianPanel(DesignTokens.sidebar, radius: 10)
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focused.wrappedValue ? DesignTokens.secondaryText : Color.clear))
         .onHover { hovering = $0 }
+        .modifier(HoverMotion(hovering: hovering))
     }
     var editorHeight: CGFloat {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
-            max(1, Int(ceil(Double(max(line.count, 1)) / 58.0)))
+        var lines = 1, column = 0
+        for ch in text {
+            if ch == "\n" { lines += 1; column = 0 }
+            else { if column == 58 { lines += 1; column = 0 }; column += 1 }
+            if lines >= 7 { return 154 }
         }
-        let total = max(1, lines.reduce(0, +))
-        return min(170, max(52, CGFloat(total) * 21 + 10))
+        return min(154, max(44, CGFloat(lines) * 22 + 6))
     }
 }
 
 struct EmptyConversationView<ComposerContent: View>: View {
     @ViewBuilder var composer: () -> ComposerContent
     var body: some View {
-        VStack(spacing: 18) {
-            BrandMark(width: 104)
-            Text("What’s on your mind?")
-                .font(.system(size: 31, weight: .medium))
-                .foregroundColor(DesignTokens.primaryText)
-            composer()
+        VStack(spacing: 12) {
+            Spacer(minLength: 8)
+            BrandMark(width: 48)
+            Text("Ready when you are").font(DesignTokens.display).tracking(-0.4)
+            Text("Choose a model, then type / for commands or @ to add context.")
+                .foregroundColor(DesignTokens.secondaryText).font(.system(size: 13))
+                .multilineTextAlignment(.center)
+            Spacer(minLength: 8)
+            composer().padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -1412,11 +1487,11 @@ struct WorkspaceToolbar<SelectorContent: View, TrailingContent: View>: View {
     var body: some View {
         HStack(spacing: 8) {
             selector()
-            Spacer()
             trailing()
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .frame(height: 44)
+        .overlay(alignment: .bottom) { DesignTokens.border.frame(height: 1) }
     }
 }
 
@@ -1443,7 +1518,12 @@ struct Workspace: View {
     @State private var reviewFiles = false
     @State private var onboarding = false
     @AppStorage("sidebarWidth") private var storedSidebarWidth = 240.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @SceneStorage("mars.inspectorWidth") private var inspectorWidth = 420.0
+    @State private var inspectorStart: CGFloat?
     @State private var showInspector = false
+    @State private var paletteIndex = 0
+    @State private var onboardingProvider = false
     @State private var showPalette = false
     @State private var commandSearch = ""
     @FocusState private var commandFocused: Bool
@@ -1515,8 +1595,9 @@ struct Workspace: View {
     }
     var body: some View {
         workspaceSplit
-        .frame(minWidth: 760, minHeight: 520)
+        .frame(minWidth: 920, minHeight: 620)
         .modifier(HiddenWindowTitle())
+        .foregroundColor(DesignTokens.primaryText)
         .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
         .confirmationDialog("Remove \(pendingRemovalSession) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
             Button("Save a copy and remove…", role: .destructive) { exportSession(pendingRemovalSession, removing: true) }
@@ -1525,17 +1606,7 @@ struct Workspace: View {
         }
         .sheet(isPresented: $showPalette) { palette }
         .sheet(isPresented: $reviewFiles) { fileReview }
-        .sheet(isPresented: $onboarding) {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Welcome to Mars").font(.title)
-                Text("Create private storage for saved chats, or use temporary chat. You can set up a vault later in Settings → Privacy & Storage.")
-                VaultControlsView(runner: runner, home: home)
-                Button(vaultExists ? "Continue" : "Use temporary chat") {
-                    mode = vaultExists ? .prompt : .temporary
-                    onboarding = false
-                }.disabled(runner.active)
-            }.padding(24).frame(width: 510).interactiveDismissDisabled()
-        }
+        .sheet(isPresented: $onboarding) { onboardingView }
         .alert("Move to an existing project", isPresented: Binding(
             get: { moveTarget != nil }, set: { if !$0 { moveTarget = nil } })) {
             TextField("Destination project", text: $destination)
@@ -1684,6 +1755,12 @@ struct Workspace: View {
         }
 
         .onAppear {
+            #if MARS_RUNNER_TEST
+            if CommandLine.arguments.contains("--snapshots") {
+                RunnerCheck.populate(runner)
+                return
+            }
+            #endif
             // Ephemeral intent never survives a launch: temporary mode bypasses
             // local storage, so it must always be an explicit per-request choice.
             mode = vaultExists ? .prompt : .temporary
@@ -1695,15 +1772,52 @@ struct Workspace: View {
         }
         .onDisappear { runner.stop() }
     }
+    private var onboardingView: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 16) {
+                BrandMark(width: 48)
+                Text("Welcome to MARS").font(DesignTokens.display)
+                Text("Start locally or connect a provider. You control what leaves this Mac.")
+                    .foregroundColor(DesignTokens.secondaryText)
+                Spacer()
+                SidebarRow(title: "Private storage", symbol: "lock.shield", selected: !onboardingProvider) { onboardingProvider = false }
+                SidebarRow(title: "Provider setup", symbol: "key", selected: onboardingProvider) { onboardingProvider = true }
+            }.padding(20).frame(width: 240).background(DesignTokens.sidebar)
+            Divider()
+            VStack(alignment: .leading, spacing: 16) {
+                ScrollView {
+                    if onboardingProvider {
+                        ProviderEditor(runner: runner, provider: providerSelection)
+                    } else { VaultControlsView(runner: runner, home: home) }
+                }
+                Divider()
+                HStack {
+                    Spacer()
+                    Button(vaultExists ? "Continue" : "Use temporary chat") {
+                        mode = vaultExists ? .prompt : .temporary
+                        onboarding = false
+                    }.disabled(runner.active).buttonStyle(.borderedProminent).tint(DesignTokens.ink)
+                }
+            }.padding(24)
+        }.frame(width: 820, height: 510).background(DesignTokens.workspace).interactiveDismissDisabled()
+    }
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                BrandMark(width: 30, tint: DesignTokens.secondaryText)
+                BrandMark(width: 24, tint: DesignTokens.secondaryText)
                 Text("MARS").font(.system(size: 15, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
                 Spacer()
             }
             .padding(.bottom, 4)
             SidebarRow(title: "New conversation", symbol: "square.and.pencil") { newSession() }
+            SidebarRow(title: "Commands  ⌘K", symbol: "command") { showPalette = true }
+            Menu {
+                ForEach(sections, id: \.name) { item in
+                    Button { section = item.name } label: { Label(item.name, systemImage: item.symbol) }
+                }
+            } label: { Label("Workspaces", systemImage: "square.grid.2x2").frame(maxWidth: .infinity, alignment: .leading) }
+                .menuStyle(.borderlessButton).padding(.horizontal, 8).frame(height: 28)
+            Divider()
             TextField("Search conversations", text: $searchTerm)
                 .font(.system(size: 13))
                 .focused($searchFocused)
@@ -1728,20 +1842,21 @@ struct Workspace: View {
                         }
                     }
                 }
-            } else if vaultExists {
+            } else if vaultExists || !runner.sessions.isEmpty {
                 conversationList
             }
             Spacer()
             Button { section = "Settings" } label: {
                 Label(project, systemImage: "folder").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(.plain).accessibilityLabel("Manage project " + project)
-            settingsAccess
+            Divider()
+            settingsAccess.padding(6)
         }
-        .padding(12)
+        .padding(8)
         .background(DesignTokens.sidebar)
     }
     static func width(_ requested: CGFloat, available: CGFloat) -> CGFloat {
-        min(max(requested, 200), max(200, min(420, available - 460)))
+        min(max(requested, 200), max(200, min(320, available - 460)))
     }
     private func commitWidth(_ value: CGFloat) {
         windowWidth = Double(value)
@@ -1758,9 +1873,9 @@ struct Workspace: View {
                     sidebar.frame(width: width).disabled(runner.active)
                     ZStack {
                         Rectangle().fill(DesignTokens.sidebar)
-                        Divider()
+                        DesignTokens.border.frame(width: 1)
                     }
-                    .frame(width: 8).contentShape(Rectangle())
+                    .frame(width: 6).contentShape(Rectangle())
                     .onHover { inside in
                         if inside { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
                     }
@@ -1777,7 +1892,11 @@ struct Workspace: View {
                         commitWidth(Self.width(width + (direction == .increment ? 16 : -16), available: geometry.size.width))
                     }
                 }
+                let room = geometry.size.width - (collapsed ? 0 : width + 6)
                 detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if showInspector {
+                    inspectorPanel(room: room)
+                }
             }
         }
     }
@@ -1847,10 +1966,45 @@ struct Workspace: View {
     @State private var pendingRemovalSession = ""
     @State private var renameTarget: String?
     @State private var renameText = ""
+    static func inspectorSize(_ preferred: CGFloat, room: CGFloat) -> CGFloat {
+        min(max(preferred, 320), max(320, min(560, room - 486)))
+    }
+    private func inspectorPanel(room: CGFloat) -> some View {
+        let width = Self.inspectorSize(CGFloat(inspectorWidth), room: room)
+        return HStack(spacing: 0) {
+            DesignTokens.border.frame(width: 1).frame(width: 6).contentShape(Rectangle())
+                .onHover { if $0 { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() } }
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { event in
+                        if inspectorStart == nil { inspectorStart = width }
+                        inspectorWidth = Double(Self.inspectorSize((inspectorStart ?? width) - event.translation.width, room: room))
+                    }.onEnded { _ in inspectorStart = nil })
+                .onTapGesture(count: 2) { inspectorWidth = 420 }
+                .accessibilityElement().accessibilityLabel("Inspector width")
+                .accessibilityValue("\(Int(width)) points")
+                .accessibilityAdjustableAction { direction in
+                    inspectorWidth = Double(Self.inspectorSize(width + (direction == .increment ? 16 : -16), room: room))
+                }
+            ScrollView { inspector }.frame(width: width)
+        }.background(DesignTokens.sidebar)
+    }
     var detail: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 shortcutButtons.disabled(runner.active)
+                if runner.active {
+                    Button("Abort") { runner.stop() }.keyboardShortcut(".", modifiers: .command)
+                        .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+                }
+                if section != "Chat" {
+                    HStack {
+                        Button { toggleSidebar() } label: { Image(systemName: "sidebar.left") }.accessibilityLabel("Toggle sidebar")
+                        Button { section = "Chat" } label: { Label("Chat", systemImage: "chevron.left") }.disabled(runner.active)
+                        Spacer()
+                        Button { toggleInspector() } label: { Image(systemName: "sidebar.right") }.accessibilityLabel("Toggle inspector")
+                    }.buttonStyle(.plain).padding(.horizontal, 16).frame(height: 44)
+                    Divider()
+                }
                 if section == "Chat" {
                     conversationToolbar
                     if runner.timeline.isEmpty && !runner.active && runner.output.isEmpty && !runner.draftAvailable {
@@ -1869,11 +2023,7 @@ struct Workspace: View {
                     workspacePage
                 }
             }
-            if showInspector {
-                Divider()
-                inspector
-                    .frame(width: 260)
-            }
+
         }
         .background(DesignTokens.workspace)
     }
@@ -1881,14 +2031,19 @@ struct Workspace: View {
         WorkspaceToolbar {
             Button { toggleSidebar() } label: { Image(systemName: "sidebar.left") }
                 .buttonStyle(.plain).accessibilityLabel("Toggle sidebar")
+            Text(project).foregroundColor(DesignTokens.secondaryText).lineLimit(1)
+            Text("/").foregroundColor(DesignTokens.secondaryText)
+            Text(runner.sessions.first(where: { $0.id == session })?.title ?? "New conversation")
+                .font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
             ModelSelector(title: model, provider: provider, isLocal: local.contains(provider), presented: $showModelPopover) {
                 modelPopover
             }
         } trailing: {
             if !runner.usage.isEmpty {
-                Text(runner.usage).font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
+                Text(runner.usage).font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
             }
-            Button { showInspector.toggle() } label: {
+            Button { toggleInspector() } label: {
                 Image(systemName: "sidebar.right")
             }
             .buttonStyle(.plain)
@@ -1921,7 +2076,7 @@ struct Workspace: View {
         }
     }
     var modelPopover: some View {
-        ScrollView { modelControls }.frame(width: 400, height: 490)
+        ScrollView { modelControls }.frame(width: 420, height: 460)
     }
     private var modelControls: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -2071,7 +2226,7 @@ struct Workspace: View {
                     }
                     if runner.active || runner.showResult || (runner.timeline.isEmpty && !runner.output.isEmpty) {
                         if !runner.output.isEmpty {
-                            MessageContent(source: runner.output)
+                            MessageContent(source: runner.output).font(DesignTokens.prose).lineSpacing(4)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .id("streaming")
@@ -2110,6 +2265,42 @@ struct Workspace: View {
                 guard followLatest && runner.showResult else { return }
                 proxy.scrollTo("streaming", anchor: .bottom)
             }
+        }
+    }
+    static func suggestions(for text: String) -> [String] {
+        guard text.utf8.count <= 32, !text.contains("\n") else { return [] }
+        let actions = ["/model", "/attach", "/search", "/commands", "@file", "@history"]
+        guard text.first == "/" || text.first == "@" else { return [] }
+        return actions.filter { $0.hasPrefix(text.lowercased()) }
+    }
+    private func complete(_ action: String) {
+        guard !runner.active, Self.suggestions(for: input).contains(action) else { return }
+        input = ""
+        switch action {
+        case "/model": performCommand("Choose model")
+        case "/attach", "@file": attachText()
+        case "/search": revealSearch()
+        case "/commands": showPalette = true
+        case "@history": mode = .history
+        default: break
+        }
+    }
+    @ViewBuilder private var completions: some View {
+        let items = Self.suggestions(for: input).filter { $0 != "@history" || (vaultExists && runner.attachment == nil) }
+        if !items.isEmpty && !runner.active {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(items, id: \.self) { action in
+                    Button { complete(action) } label: {
+                        HStack {
+                            Text(action).font(DesignTokens.mono)
+                            Spacer()
+                            Text(action == "@history" ? "Include saved history on the next send" :
+                                (action == "@file" || action == "/attach" ? "Review text files" : "Open"))
+                                .foregroundColor(DesignTokens.secondaryText)
+                        }.frame(height: 28).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }.padding(8).frame(maxWidth: DesignTokens.composerWidth).obsidianPanel()
         }
     }
     var composerBlock: some View {
@@ -2159,6 +2350,7 @@ struct Workspace: View {
                 }
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
+            completions
             ChatComposer(text: $input, isActive: runner.active, canSend: canSend, focused: $composerFocused,
                          onSend: sendFromComposer, onStop: { runner.stop() }, onAttach: attachText) {
                 toolsMenuContent
@@ -2181,7 +2373,7 @@ struct Workspace: View {
             Text(mode == .temporary ? "Temporary chat — nothing is saved on this Mac." :
                  mode == .history ? "History will be shared with \(provider) for this message." :
                  "History stays local. The selected provider receives the current prompt.")
-                .font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
+                .font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
@@ -2265,7 +2457,7 @@ struct Workspace: View {
     var workspacePage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text(section).font(.title3.weight(.semibold))
+                Text(section).font(DesignTokens.heading)
                 if ["Tasks", "Research", "Memory"].contains(section) { projectControls }
                 Group {
                     controls
@@ -2275,7 +2467,8 @@ struct Workspace: View {
                     HStack { ProgressView().controlSize(.small); Button("Stop") { runner.stop() }.keyboardShortcut(.cancelAction) }
                 }
                 if !runner.output.isEmpty {
-                    Text(runner.output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(verbatim: runner.output).font(section == "Code" ? DesignTokens.mono : DesignTokens.prose)
+                        .textSelection(.enabled).padding(12).frame(maxWidth: .infinity, alignment: .leading).obsidianPanel(DesignTokens.well)
                 }
             }
             .padding(20)
@@ -2286,7 +2479,7 @@ struct Workspace: View {
     var settingsPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Settings").font(.title3.weight(.semibold))
+                Text("Settings").font(DesignTokens.heading)
                 VaultControlsView(runner: runner, home: home)
                 Divider()
                 Text("Project").font(.headline)
@@ -2338,6 +2531,7 @@ struct Workspace: View {
         return all.filter { commandSearch.isEmpty || $0.localizedCaseInsensitiveContains(commandSearch) }
     }
     private func revealSearch() {
+        showInspector = false
         collapsed = false
         DispatchQueue.main.async { searchFocused = true }
     }
@@ -2346,7 +2540,7 @@ struct Workspace: View {
         switch command {
         case "New conversation": newSession()
         case "Toggle sidebar": toggleSidebar()
-        case "Toggle inspector": showInspector.toggle()
+        case "Toggle inspector": toggleInspector()
         case "Find conversations": revealSearch()
         case "Choose model", "Focus message":
             section = "Chat"
@@ -2366,26 +2560,66 @@ struct Workspace: View {
         let next = index + offset
         if list.indices.contains(next) { selectSession(list[next].id) }
     }
-    var palette: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TextField("Find a command", text: $commandSearch)
-                .textFieldStyle(.roundedBorder).focused($commandFocused)
-                .onSubmit { if let first = commandNames.first { performCommand(first) } }
-            if commandNames.isEmpty { Text("No matching commands").foregroundColor(.secondary) }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(commandNames, id: \.self) { name in
-                        Button { performCommand(name) } label: {
-                            Label(name, systemImage: sections.first(where: { $0.name == name })?.symbol ?? "command")
-                                .padding(5).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
-                }
-            }
-            Button("Close") { showPalette = false }.keyboardShortcut(.cancelAction)
+    private var paletteSessions: [Runner.SessionItem] {
+        guard input.isEmpty && runner.attachment == nil else { return [] }
+        return Array(runner.sessions.lazy.filter { item in
+            !item.archived && (commandSearch.isEmpty || item.title.localizedCaseInsensitiveContains(commandSearch))
+        }.prefix(12))
+    }
+    private func runPalette(_ index: Int) {
+        let names = commandNames
+        if names.indices.contains(index) { performCommand(names[index]); return }
+        let sessions = paletteSessions
+        if sessions.indices.contains(index - names.count) {
+            showPalette = false
+            selectSession(sessions[index - names.count].id)
         }
-        .padding(16).frame(width: 360, height: 390)
-        .onAppear { commandSearch = ""; commandFocused = true }
+    }
+    private func paletteRow(_ title: String, icon: String, index: Int) -> some View {
+        Button { runPalette(index) } label: {
+            Label(title, systemImage: icon).lineLimit(1).padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                .background(index == paletteIndex ? DesignTokens.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).id(index)
+    }
+    var palette: some View {
+        let names = commandNames
+        let sessions = paletteSessions
+        let total = names.count + sessions.count
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: "magnifyingglass")
+                TextField("Search commands and current project titles", text: $commandSearch)
+                    .textFieldStyle(.plain).focused($commandFocused)
+                    .onSubmit { runPalette(paletteIndex) }
+                Button("Close") { showPalette = false }.keyboardShortcut(.cancelAction)
+            }.frame(height: 36)
+            Divider()
+            if total == 0 { Text("No matching commands or conversations").foregroundColor(.secondary) }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(names.indices, id: \.self) { i in
+                            paletteRow(names[i], icon: sections.first(where: { $0.name == names[i] })?.symbol ?? "command", index: i)
+                        }
+                        if !sessions.isEmpty { Text("Conversations · " + project).font(.headline).padding(8) }
+                        ForEach(sessions.indices, id: \.self) { i in
+                            paletteRow(sessions[i].title, icon: "bubble.left", index: names.count + i)
+                        }
+                    }
+                }.onChange(of: paletteIndex) { proxy.scrollTo($0) }
+            }
+            Divider()
+            Text("↑ ↓ Navigate    ↩ Open    Esc Close").font(DesignTokens.mono).foregroundColor(DesignTokens.secondaryText)
+        }
+        .padding(16).frame(width: 600, height: 390).background(DesignTokens.sidebar)
+        .onMoveCommand { direction in
+            if direction == .down { paletteIndex = min(max(0, total - 1), paletteIndex + 1) }
+            if direction == .up { paletteIndex = max(0, paletteIndex - 1) }
+        }
+        .onChange(of: commandSearch) { _ in paletteIndex = 0 }
+        .onAppear { commandSearch = ""; paletteIndex = 0; commandFocused = true }
     }
     var shortcutButtons: some View {
         Group {
@@ -2393,16 +2627,17 @@ struct Workspace: View {
                 Button("") { adjacentConversation(-1) }.keyboardShortcut(.upArrow, modifiers: .option)
                 Button("") { adjacentConversation(1) }.keyboardShortcut(.downArrow, modifiers: .option)
                 Button("") { performCommand("Choose model") }.keyboardShortcut("m", modifiers: [.command, .shift])
-                Button("") { newSession() }.keyboardShortcut("n", modifiers: [.command, .shift])
+                Button("") { newSession() }.keyboardShortcut("n", modifiers: .command)
+                Button("") { toggleSidebar() }.keyboardShortcut("/", modifiers: .command)
+                Button("") { toggleInspector() }.keyboardShortcut("\\", modifiers: .command)
             }
             Button("") { showPalette = true }.keyboardShortcut("k", modifiers: .command)
-            Button("") { section = "Settings" }.keyboardShortcut(",", modifiers: .command)
             Button("") { section = "Chat" }.keyboardShortcut("1", modifiers: .command)
             Button("") { section = "Code" }.keyboardShortcut("2", modifiers: .command)
             Button("") { section = "Research" }.keyboardShortcut("3", modifiers: .command)
             Button("") { section = "Tasks" }.keyboardShortcut("4", modifiers: .command)
             Button("") { toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .option])
-            Button("") { showInspector.toggle() }.keyboardShortcut("i", modifiers: [.command, .option])
+            Button("") { toggleInspector() }.keyboardShortcut("i", modifiers: [.command, .option])
             Button("") { revealSearch() }.keyboardShortcut("f", modifiers: .command)
             Button("") { revealSearch() }.keyboardShortcut("f", modifiers: [.command, .shift])
         }
@@ -2477,8 +2712,18 @@ struct Workspace: View {
         runner.run(db + ["find", term])
         if section != "Chat" { section = "Chat" }
     }
+    private var splitMotion: Animation? { reduceMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.18) }
     func toggleSidebar() {
-        collapsed.toggle()
+        withAnimation(splitMotion) {
+            collapsed.toggle()
+            if !collapsed { showInspector = false }
+        }
+    }
+    private func toggleInspector() {
+        withAnimation(splitMotion) {
+            showInspector.toggle()
+            if showInspector { collapsed = true }
+        }
     }
     func sendMessage(_ approved: String?) {
         guard !runner.active, canSend, local.contains(provider) || remote.contains(provider) else { return }
@@ -2607,7 +2852,8 @@ struct Workspace: View {
     }
     @ViewBuilder var controls: some View {
         if section != "Code" {
-            TextEditor(text: $input).accessibilityLabel(section + " input").frame(height: 100).border(Color.secondary)
+            TextEditor(text: $input).accessibilityLabel(section + " input").font(DesignTokens.prose)
+                .scrollContentBackground(.hidden).frame(height: 100).padding(8).obsidianPanel(DesignTokens.well)
         }
         switch section {
         case "Local":
@@ -2698,18 +2944,30 @@ struct Workspace: View {
     }
 }
 
+private struct MarsWindowCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Window") { openWindow(id: "workspace") }.keyboardShortcut("n", modifiers: [.command, .shift])
+        }
+    }
+}
+
 #if !MARS_RUNNER_TEST && !MARS_KEYCHAIN_TEST
 @main
 struct MarsApp: App {
     @StateObject private var runner = Runner()
     init() { signal(SIGPIPE, SIG_IGN) }
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "workspace") {
             if let folder = try? Self.directory() {
                 Workspace(home: folder)
             } else { Text("Cannot open Mars data directory.") }
         }
-        .defaultSize(width: 1120, height: 760)
+        .defaultSize(width: 1280, height: 840)
+        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified)
+        .commands { MarsWindowCommands() }
         Settings {
             if let folder = try? Self.directory() {
                 SettingsView(runner: runner, home: folder)

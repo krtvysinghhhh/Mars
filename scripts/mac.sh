@@ -48,3 +48,8 @@ if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "${GITHUB_ACTIONS:-}" = tr
         -D MARS_KEYCHAIN_TEST macos/Mars.swift tests/KeychainCheck.swift -o target/release/keychain-check
     python3 tests/keychain_check.py target/release/keychain-check
 fi
+
+# Only capture the isolated test harness with synthetic conversation data.
+if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+    target/release/runner-check --snapshots
+fi
