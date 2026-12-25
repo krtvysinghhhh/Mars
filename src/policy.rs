@@ -130,7 +130,28 @@ pub fn attachment(root: &Path, file: &str) -> io::Result<String> {
                 .and_then(|e| e.to_str())
                 .map(str::to_ascii_lowercase)
                 .as_deref(),
-            Some("txt" | "md" | "csv")
+            Some(
+                "txt"
+                    | "md"
+                    | "csv"
+                    | "rs"
+                    | "swift"
+                    | "py"
+                    | "ts"
+                    | "tsx"
+                    | "js"
+                    | "jsx"
+                    | "go"
+                    | "c"
+                    | "cpp"
+                    | "h"
+                    | "hpp"
+                    | "java"
+                    | "kt"
+                    | "rb"
+                    | "css"
+                    | "sql"
+            )
         )
     {
         return Err(deny());

@@ -183,6 +183,33 @@ impl Store {
             params![title, p, s],
         )? == 1)
     }
+    /// Duplicate a committed transcript inside a project, without a live draft.
+    pub fn duplicate(&mut self, p: &str, s: &str, target: &str) -> Result<()> {
+        let tx = self.0.transaction()?;
+        if target.trim().is_empty()
+            || tx.execute(
+                "INSERT INTO session(id,project_id,title)
+             SELECT ?3,project_id,'Copy · '||substr(title,1,57) FROM session
+             WHERE project_id=?1 AND id=?2 AND NOT EXISTS(SELECT 1 FROM draft WHERE session_id=?2)",
+                params![p, s, target],
+            )? != 1
+        {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        tx.execute("INSERT INTO message(session_id,role,body) SELECT ?2,role,body FROM message WHERE session_id=?1 ORDER BY id", params![s,target])?;
+        tx.commit()
+    }
+
+    /// Only move into an existing project. A live turn must stay with its owner.
+    pub fn move_session(&self, p: &str, s: &str, destination: &str) -> Result<bool> {
+        Ok(self.0.execute(
+            "UPDATE session SET project_id=?3 WHERE project_id=?1 AND id=?2
+            AND ?1<>?3 AND EXISTS(SELECT 1 FROM project WHERE id=?3)
+            AND NOT EXISTS(SELECT 1 FROM draft WHERE session_id=?2)",
+            params![p, s, destination],
+        )? == 1)
+    }
+
     pub fn branch(&mut self, p: &str, s: &str, new: &str, at: i64) -> Result<()> {
         let tx = self.0.transaction()?;
         if tx.execute("INSERT INTO session(id,project_id,title) SELECT ?1,project_id,title FROM session WHERE project_id=?2 AND id=?3 AND EXISTS(SELECT 1 FROM message WHERE session_id=?3 AND id=?4)",params![new,p,s,at])?!=1{return Err(rusqlite::Error::QueryReturnedNoRows)}

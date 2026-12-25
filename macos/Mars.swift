@@ -93,6 +93,7 @@ enum VaultKey {
 }
 
 extension Notification.Name {
+    static let marsListChanged = Notification.Name("MarsListChanged")
     static let marsSessionRemoved = Notification.Name("MarsSessionRemoved")
     static let marsVaultReady = Notification.Name("MarsVaultReady")
 }
@@ -228,7 +229,6 @@ final class Runner: ObservableObject {
     @Published var draftAvailable = false
     @Published var errorText = ""
     @Published var chatRevision = 0
-    @Published var sessionRevision = 0
     @Published var runSerial = 0
 
     private struct Counts: Decodable {
@@ -251,11 +251,25 @@ final class Runner: ObservableObject {
         if let process = worker, process.isRunning { process.terminate() }
     }
 
-    @Published private(set) var attachment: String?
+    @Published private(set) var copies: [String] = []
+    var attachment: String? { copies.isEmpty ? nil : copies.joined(separator: "\n\n") }
 
     func clearAttachment() {
         if output == attachment { output = "" }
-        attachment = nil
+        copies = []
+    }
+    func removeCopy(_ index: Int) {
+        guard !active, copies.indices.contains(index) else { return }
+        if output == attachment { output = "" }
+        copies.remove(at: index)
+    }
+    func stage(_ urls: [URL]) {
+        guard !active else { errorText = "Wait for the current operation to finish."; return }
+        guard !urls.isEmpty, copies.count + urls.count <= 8, urls.allSatisfy({ $0.isFileURL }) else {
+            errorText = "Choose up to eight local files."
+            return
+        }
+        run(["attachments"] + urls.map { $0.path })
     }
 
     func sendChat(_ args: [String], prompt: String, cloud: String? = nil, approved: String?) {
@@ -267,7 +281,7 @@ final class Runner: ObservableObject {
             return
         }
         run(args, input: message, cloud: cloud)
-        if active { attachment = nil }
+        if active { copies = [] }
     }
 
     private func workspaceResult(_ args: [String], _ data: Data) -> String? {
@@ -331,7 +345,7 @@ final class Runner: ObservableObject {
         process.environment = [:]
         let op = args.first ?? ""
         let streamText = ["chat", "ask", "gguf-stdin"].contains(op)
-        showResult = streamText || op == "attachment" || (op == "db" && args.dropFirst(3).first == "export")
+        showResult = streamText || op == "attachments" || op == "attachment" || (op == "db" && args.dropFirst(3).first == "export")
         let localWorker = op == "gguf-stdin"
         let planning = op == "gguf-plan"
         let selecting = op == "gguf-select"
@@ -481,7 +495,7 @@ final class Runner: ObservableObject {
                 runSerial += 1
             }
             guard scopeRevision == scope else { return }
-            let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachment"
+            let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment"
                 || (op == "db" && args.dropFirst(3).first == "find")
             output = structured ? "" : String(decoding: data, as: UTF8.self)
             if selecting && process.terminationStatus != 0 {
@@ -491,16 +505,27 @@ final class Runner: ObservableObject {
                 output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
                 // Keep failures visible even when the conversation already has
                 // messages, which otherwise hide the raw output.
-                if op == "chat" || op == "ask" || discovering || op == "attachment" || op == "db" {
+                if op == "chat" || op == "ask" || discovering || op == "attachments" || op == "attachment" || op == "db" {
                     errorText = detail.isEmpty ? "The request did not complete." : detail
                     if detail.contains("Http(503)") {
                         errorText = "The server is unavailable or still loading. Check the server before retrying."
                     }
                     if op == "chat" { chatRevision += 1 }
                 }
+            } else if op == "attachments" {
+                guard let batch = try? JSONDecoder().decode([String].self, from: data),
+                      batch.count == args.count - 1,
+                      (copies + batch).joined(separator: "\n\n").utf8.count <= 196608 else {
+                    errorText = "Unable to attach files. Check the combined 192 KiB limit."
+                    return
+                }
+                copies += batch
+                output = ""
             } else if op == "attachment" {
-                attachment = try? JSONDecoder().decode(String.self, from: data)
-                output = attachment ?? "Unable to read this attachment."
+                if let copy = try? JSONDecoder().decode(String.self, from: data) {
+                    copies = [copy]
+                    output = copy
+                } else { errorText = "Unable to read this attachment." }
             } else if op == "local-catalog" {
                 catalog = try? JSONDecoder().decode(LocalCatalog.self, from: data)
                 if let catalog {
@@ -522,6 +547,19 @@ final class Runner: ObservableObject {
             } else if op == "chat" || op == "ask" {
                 usage = (try? JSONDecoder().decode(Counts.self, from: status))?.label ?? "Token usage unavailable"
                 if op == "chat" { chatRevision += 1 }
+            } else if op == "db", args.count == 6, args[3] == "move" {
+                guard (try? JSONDecoder().decode(Bool.self, from: data)) == true else {
+                    errorText = "Move failed. Check the destination project and resolve any draft."
+                    output = errorText
+                    return
+                }
+                output = ""
+                NotificationCenter.default.post(name: .marsSessionRemoved, object: [args[1],args[2],args[4]])
+                NotificationCenter.default.post(name: .marsListChanged, object: [args[1],args[5]])
+            } else if op == "db", args.count == 6, args[3] == "duplicate" {
+                openedBranch = args[5]
+                output = ""
+                NotificationCenter.default.post(name: .marsListChanged, object: [args[1],args[2]])
             } else if op == "db", args.count >= 4, let result = workspaceResult(args, data) {
                 output = result
             } else if op == "preview" {
@@ -542,7 +580,10 @@ final class Runner: ObservableObject {
                 output = ""
             } else if args.first == "db", args.dropFirst(3).first == "flags"
                 || args.dropFirst(3).first == "rename" {
-                sessionRevision += 1
+                if (try? JSONDecoder().decode(Bool.self, from: data)) != true {
+                    errorText = "Conversation not updated. Check the title and refresh the list."
+                }
+                NotificationCenter.default.post(name: .marsListChanged, object: [args[1],args[2]])
                 output = ""
             } else if args.first == "db", args.dropFirst(3).first == "timeline" {
                 if let rows = try? JSONDecoder().decode([TimelineMessage].self, from: data) {
@@ -803,7 +844,9 @@ struct VaultControlsView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Private storage").font(.headline)
+            Text("Privacy & Storage").font(.headline)
+            Text(home.path).font(.caption).textSelection(.enabled)
+            Text(vaults.contains(activeVault) ? "Vault present · Verify to check integrity" : "Vault not initialized").font(.caption)
             Text("Vaults and exports require this Mac’s Keychain entry. Losing it prevents recovery.")
                 .font(.callout).foregroundColor(.secondary)
             if FileManager.default.fileExists(atPath: legacy) {
@@ -863,7 +906,7 @@ struct SettingsView: View {
         TabView {
             VaultControlsView(runner: runner, home: home)
                 .padding(20)
-                .tabItem { Label("Storage", systemImage: "lock.shield") }
+                .tabItem { Label("Privacy & Storage", systemImage: "lock.shield") }
             VStack(alignment: .leading, spacing: 10) {
                 Text("Provider credentials").font(.headline)
                 Picker("Provider", selection: $settingsProvider) {
@@ -1027,6 +1070,7 @@ struct ConversationRow<MenuContent: View>: View {
     @ViewBuilder var menu: () -> MenuContent
     @State private var hovering = false
     var body: some View {
+        HStack(spacing: 2) {
         Button(action: onSelect) {
             HStack(spacing: 8) {
                 if item.pinned {
@@ -1053,6 +1097,10 @@ struct ConversationRow<MenuContent: View>: View {
         .contextMenu { menu() }
         .help(item.title.isEmpty ? item.id : item.title)
         .accessibilityLabel("Open conversation \(item.title)")
+        Menu { menu() } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("Actions for \(item.title)")
+        }
     }
 }
 
@@ -1128,7 +1176,9 @@ struct ChatComposer<ToolsContent: View>: View {
                         .foregroundColor(DesignTokens.secondaryText)
                 }
                 .buttonStyle(.plain)
-                .help("Attach a text file")
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(isActive)
+                .help("Attach text or source files")
                 .accessibilityLabel("Attach text file")
                 Menu {
                     tools()
@@ -1223,7 +1273,14 @@ struct Workspace: View {
     @SceneStorage("mars.section") private var section = "Chat"
     @SceneStorage("mars.project") private var project = "personal"
     @SceneStorage("mars.session") private var session = "first"
-    @State private var columnVisibility = NavigationSplitViewVisibility.all
+    @SceneStorage("mars.collapsed") private var collapsed = false
+    @SceneStorage("mars.width") private var windowWidth = 0.0
+    @State private var dragStart: CGFloat?
+    @State private var liveWidth: CGFloat?
+    @State private var moveTarget: String?
+    @State private var destination = ""
+    @State private var reviewFiles = false
+    @State private var onboarding = false
     @AppStorage("sidebarWidth") private var storedSidebarWidth = 240.0
     @State private var showInspector = false
     @State private var showPalette = false
@@ -1294,14 +1351,31 @@ struct Workspace: View {
         return UUID(uuidString: String(name.dropFirst(9).dropLast(5))) != nil
     }
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebar.disabled(runner.active)
-        } detail: {
-            detail
-        }
+        workspaceSplit
         .frame(minWidth: 760, minHeight: 520)
         .modifier(HiddenWindowTitle())
         .sheet(isPresented: $showPalette) { palette }
+        .sheet(isPresented: $reviewFiles) { fileReview }
+        .sheet(isPresented: $onboarding) {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Welcome to Mars").font(.title)
+                Text("Create private storage for saved chats, or use temporary chat. You can set up a vault later in Settings → Privacy & Storage.")
+                VaultControlsView(runner: runner, home: home)
+                Button(vaultExists ? "Continue" : "Use temporary chat") {
+                    mode = vaultExists ? .prompt : .temporary
+                    onboarding = false
+                }.disabled(runner.active)
+            }.padding(24).frame(width: 510).interactiveDismissDisabled()
+        }
+        .alert("Move to an existing project", isPresented: Binding(
+            get: { moveTarget != nil }, set: { if !$0 { moveTarget = nil } })) {
+            TextField("Destination project", text: $destination)
+            Button("Cancel", role: .cancel) { moveTarget = nil }
+            Button("Move") {
+                if let target = moveTarget { runner.run(db + ["move", target, destination]) }
+                moveTarget = nil
+            }.disabled(destination.isEmpty || destination == project)
+        } message: { Text("All saved messages move together. Project preferences stay behind.") }
         .alert("Rename conversation", isPresented: Binding(
             get: { renameTarget != nil },
             set: { if !$0 { renameTarget = nil } }
@@ -1367,6 +1441,11 @@ struct Workspace: View {
             network = false
             input = ""
             loadConversation()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .marsListChanged)) { notice in
+            guard let scope = notice.object as? [String], scope == [vault,project] else { return }
+            runner.matches = nil
+            if runner.active { pendingSessions = true } else { loadSessions() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .marsSessionRemoved)) { notice in
             sessionRemoved(notice)
@@ -1434,11 +1513,12 @@ struct Workspace: View {
                 checkDraft()
             }
         }
-        .onChange(of: runner.sessionRevision) { _ in loadSessions() }
+
         .onAppear {
             // Ephemeral intent never survives a launch: temporary mode bypasses
             // local storage, so it must always be an explicit per-request choice.
-            mode = .prompt
+            mode = vaultExists ? .prompt : .temporary
+            onboarding = !vaultExists
             network = false
             loadConversation()
             DispatchQueue.main.async { composerFocused = true }
@@ -1480,9 +1560,6 @@ struct Workspace: View {
                 }
             } else if vaultExists {
                 conversationList
-            } else {
-                onboardingRow
-                    .padding(.top, 8)
             }
             Spacer()
             Button { section = "Settings" } label: {
@@ -1492,37 +1569,46 @@ struct Workspace: View {
         }
         .padding(12)
         .background(DesignTokens.sidebar)
-        .background {
-            // Persist the user-resized sidebar width across launches. The
-            // measured width only counts while the column is shown; the
-            // stored value seeds the ideal width on the next launch.
-            GeometryReader { geo in
-                Color.clear.onChange(of: geo.size.width) { width in
-                    guard width >= 200 else { return }
-                    let clamped = min(300.0, max(220.0, width))
-                    if abs(clamped - storedSidebarWidth) > 1 {
-                        storedSidebarWidth = clamped
+    }
+    static func width(_ requested: CGFloat, available: CGFloat) -> CGFloat {
+        min(max(requested, 200), max(200, min(420, available - 460)))
+    }
+    private func commitWidth(_ value: CGFloat) {
+        windowWidth = Double(value)
+        storedSidebarWidth = Double(value)
+        liveWidth = nil
+        dragStart = nil
+    }
+    private var workspaceSplit: some View {
+        GeometryReader { geometry in
+            let saved = CGFloat(windowWidth > 0 ? windowWidth : storedSidebarWidth)
+            let width = Self.width(liveWidth ?? saved, available: geometry.size.width)
+            HStack(spacing: 0) {
+                if !collapsed {
+                    sidebar.frame(width: width).disabled(runner.active)
+                    ZStack {
+                        Rectangle().fill(DesignTokens.sidebar)
+                        Divider()
+                    }
+                    .frame(width: 8).contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
+                    }
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { drag in
+                            if dragStart == nil { dragStart = width }
+                            liveWidth = Self.width((dragStart ?? width) + drag.translation.width, available: geometry.size.width)
+                        }
+                        .onEnded { _ in commitWidth(liveWidth ?? width) })
+                    .onTapGesture(count: 2) { commitWidth(240) }
+                    .accessibilityElement().accessibilityLabel("Sidebar width")
+                    .accessibilityValue("\(Int(width)) points")
+                    .accessibilityAdjustableAction { direction in
+                        commitWidth(Self.width(width + (direction == .increment ? 16 : -16), available: geometry.size.width))
                     }
                 }
+                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }
-        .navigationSplitViewColumnWidth(min: 220, ideal: min(300.0, max(220.0, storedSidebarWidth)), max: 300)
-    }
-    @ViewBuilder var onboardingRow: some View {
-        if #available(macOS 14.0, *) {
-            SettingsLink {
-                Label("Set up private storage", systemImage: "lock.shield")
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-        } else {
-            Button { section = "Settings" } label: {
-                Label("Set up private storage", systemImage: "lock.shield")
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.plain)
         }
     }
     @ViewBuilder var settingsAccess: some View {
@@ -1537,24 +1623,23 @@ struct Workspace: View {
         }
     }
     var conversationList: some View {
-        let active = runner.sessions.filter { !$0.archived }
+        let pinned = runner.sessions.filter { $0.pinned && !$0.archived }
+        let active = runner.sessions.filter { !$0.pinned && !$0.archived }
         let archived = runner.sessions.filter { $0.archived }
-        return VStack(alignment: .leading, spacing: 6) {
-            if !active.isEmpty {
-                Text("Conversations").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(active) { item in sessionRow(item) }
-                    }
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 3) {
+                if !pinned.isEmpty {
+                    Text("Pinned").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                    ForEach(pinned) { item in sessionRow(item) }
                 }
-            }
-            if !archived.isEmpty {
-                DisclosureGroup(isExpanded: $showArchived) {
-                    VStack(alignment: .leading, spacing: 2) {
+                if !active.isEmpty {
+                    Text("Conversations").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                    ForEach(active) { item in sessionRow(item) }
+                }
+                if !archived.isEmpty {
+                    DisclosureGroup("Archived", isExpanded: $showArchived) {
                         ForEach(archived) { item in sessionRow(item) }
                     }
-                } label: {
-                    Text("Archived").font(.caption.weight(.semibold)).foregroundColor(.secondary)
                 }
             }
         }
@@ -1574,8 +1659,16 @@ struct Workspace: View {
                 renameText = item.title
             }
             Divider()
+            Button("Duplicate") {
+                runner.run(db + ["duplicate", item.id, "chat-" + UUID().uuidString.lowercased()])
+            }.disabled(!input.isEmpty || runner.attachment != nil)
+            Button("Move to project…") { destination = ""; moveTarget = item.id }
+            Button("Copy conversation ID") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(item.id, forType: .string)
+            }
             Button("Export…") { exportSession(item.id, removing: false) }
-            Button("Remove with Recovery Copy…", role: .destructive) {
+            Button("Delete with recovery copy…", role: .destructive) {
                 confirmRemoval = true
                 pendingRemovalSession = item.id
             }
@@ -1616,6 +1709,8 @@ struct Workspace: View {
     }
     var conversationToolbar: some View {
         WorkspaceToolbar {
+            Button { toggleSidebar() } label: { Image(systemName: "sidebar.left") }
+                .buttonStyle(.plain).accessibilityLabel("Toggle sidebar")
             ModelSelector(title: model, provider: provider, isLocal: local.contains(provider), presented: $showModelPopover) {
                 modelPopover
             }
@@ -1811,9 +1906,9 @@ struct Workspace: View {
             if runner.attachment != nil {
                 HStack {
                     Image(systemName: "doc.text").foregroundColor(DesignTokens.secondaryText)
-                    Text("Attachment ready to review").font(.system(size: 12))
+                    Text("\(runner.copies.count) attached · review before sending").font(.system(size: 12))
                     Spacer()
-                    Button("Review") { runner.showResult = true; runner.output = runner.attachment ?? "" }
+                    Button("Review") { reviewFiles = true }
                     Button("Remove") { runner.clearAttachment(); network = false }
                 }
                 .font(.system(size: 12))
@@ -1857,6 +1952,12 @@ struct Workspace: View {
                          onSend: sendFromComposer, onStop: { runner.stop() }, onAttach: attachText) {
                 toolsMenuContent
             }
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !runner.active, !urls.isEmpty else { return false }
+                network = false
+                runner.stage(urls)
+                return runner.active
+            }
             .confirmationDialog("Send the reviewed copy to \(provider) / \(model)?",
                                 isPresented: $confirmAttachment, titleVisibility: .visible,
                                 presenting: runner.attachment) { copy in
@@ -1868,7 +1969,7 @@ struct Workspace: View {
             }
             Text(mode == .temporary ? "Temporary chat — nothing is saved on this Mac." :
                  mode == .history ? "History will be shared with \(provider) for this message." :
-                 "Saved on this Mac only.")
+                 "History stays local. The selected provider receives the current prompt.")
                 .font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
         }
         .frame(maxWidth: .infinity)
@@ -1876,7 +1977,7 @@ struct Workspace: View {
     }
     var canSend: Bool {
         !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && input.utf8.count <= 262144 && !model.isEmpty
+            && input.utf8.count <= 262144 && !model.isEmpty && (vaultExists || mode == .temporary)
             && (!remote.contains(provider) || network)
     }
     @ViewBuilder var toolsMenuContent: some View {
@@ -1899,12 +2000,34 @@ struct Workspace: View {
             sendMessage(nil)
         }
     }
+    var fileReview: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Review the exact text to be sent").font(.headline)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(runner.copies.indices, id: \.self) { i in
+                        Button("Remove file \(i + 1)") {
+                            runner.removeCopy(i)
+                            network = false
+                            if runner.copies.isEmpty { reviewFiles = false }
+                        }
+                        Text(verbatim: runner.copies[i]).font(.body.monospaced()).textSelection(.enabled)
+                        Divider()
+                    }
+                }
+            }
+            Button("Done") { reviewFiles = false }.keyboardShortcut(.defaultAction)
+        }.padding(20).frame(width: 560, height: 430)
+    }
     func attachText() {
+        guard !runner.active else { return }
         let panel = NSOpenPanel()
         panel.resolvesAliases = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        panel.allowsMultipleSelection = true
+        panel.message = "Select up to eight UTF-8 text or source files. 64 KiB per file, 192 KiB total including formatting. Images and PDFs are unavailable."
+        guard panel.runModal() == .OK else { return }
         network = false
-        runner.run(["attachment", url.deletingLastPathComponent().path, url.lastPathComponent])
+        runner.stage(panel.urls)
     }
     var projectControls: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -2123,7 +2246,7 @@ struct Workspace: View {
         if section != "Chat" { section = "Chat" }
     }
     func toggleSidebar() {
-        columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+        collapsed.toggle()
     }
     func sendMessage(_ approved: String?) {
         guard !runner.active, canSend, local.contains(provider) || remote.contains(provider) else { return }

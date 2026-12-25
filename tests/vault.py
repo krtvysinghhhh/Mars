@@ -52,6 +52,24 @@ class Vault(unittest.TestCase):
                 conn.execute("INSERT INTO draft(session_id,body) VALUES('s',?)", (MARK,))
         conn.close()
 
+    def test_duplicate_and_move_are_scoped(self):
+        self.invoke("init", self.path)
+        self.db("create", "initial")
+        self.db("append", "initial", "user", data="findme")
+        self.db("flags", "initial", "true", "false")
+        self.invoke("db", self.path, "q", "open-project")
+        self.invoke("db", self.path, "q", "duplicate", "initial", "bad", fail=True)
+        self.assertTrue(self.db("duplicate", "initial", "copy"))
+        self.db("duplicate", "initial", "copy", fail=True)
+        self.assertEqual(self.db("history", "copy")[0][2], "findme")
+        self.assertFalse(self.db("move", "copy", "missing"))
+        self.assertFalse(self.invoke("db", self.path, "q", "move", "copy", "p"))
+        self.assertTrue(self.db("move", "copy", "q"))
+        self.assertFalse(self.db("history", "copy"))
+        self.assertEqual([x[1] for x in self.db("find", "findme")], ["initial"])
+        self.assertEqual(self.invoke("db", self.path, "q", "find", "findme")[0][1], "copy")
+        self.assertTrue(self.db("sessions")[0][2])
+
     def test_empty_projects_and_recent_tasks(self):
         self.invoke("init", self.path)
         self.assertTrue(self.db("open-project"))

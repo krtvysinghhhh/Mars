@@ -118,8 +118,8 @@ fn run() -> Result<(), String> {
             Some("db" | "chat" | "init" | "backup" | "restore" | "verify" | "migrate")
                 if private => {}
             Some(
-                "models" | "ask" | "download" | "preview" | "attachment" | "gguf-select"
-                | "local-catalog" | "gguf-plan",
+                "models" | "ask" | "download" | "preview" | "attachments" | "attachment"
+                | "gguf-select" | "local-catalog" | "gguf-plan",
             ) if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
@@ -285,6 +285,22 @@ fn run() -> Result<(), String> {
                 writeln!(out).map_err(|e| e.to_string())?;
             }
         }
+        ["attachments", files @ ..] => {
+            if files.is_empty() || files.len()>8 {return Err("Select one to eight files.".into());}
+            let mut copies=Vec::new();
+            let mut total=0;
+            for file in files {
+                let path=std::path::Path::new(file);
+                if !path.is_absolute() {return Err("Invalid selection".into());}
+                let parent=path.parent().ok_or("Invalid selection")?;
+                let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid name")?;
+                let copy=mars_core::policy::attachment(parent,name).map_err(|_|"Attachment refused. Use a regular UTF-8 text or source file up to 64 KiB.")?;
+                total+=copy.len();
+                if total>196608 {return Err("Combined attachment data exceeds 192 KiB.".into());}
+                copies.push(copy);
+            }
+            println!("{}",json!(copies));
+        }
         ["attachment", root, file] => println!("{}", serde_json::json!(mars_core::policy::attachment(root.as_ref(),file).map_err(|_| "Attachment refused")?)),
         ["preview", root, file] => println!(
             "{}",
@@ -301,6 +317,8 @@ fn run() -> Result<(), String> {
                 }
                 ("read", [id]) => db.message(p, number(id)?).map(|x| json!(x)),
                 ("edit", [id]) => db.edit(p, number(id)?, &input()?).map(|x| json!(x)),
+                ("duplicate",[s,target]) => db.duplicate(p,s,target).map(|_|json!(true)),
+                ("move",[s,dest]) => db.move_session(p,s,dest).map(|ok|json!(ok)),
                 ("fork-before", [s,new,id]) => db.fork_before(p,s,new,number(id)?).map(|_|json!(true)),
                 ("branch", [s, new, id]) => db.branch(p, s, new, number(id)?).map(|_| json!(true)),
                 ("flags", [s, pin, archive]) => db

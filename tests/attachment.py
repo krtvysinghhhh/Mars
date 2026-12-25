@@ -35,6 +35,28 @@ class Attachment(unittest.TestCase):
         self.assertEqual(json.loads(snapshot.split("\n", 1)[1]), {"name": file.name, "text": content})
         self.assertNotIn("changed after review", snapshot)
 
+    def test_atomic_batch_limit_and_source_text(self):
+        def batch(*files, reject=False):
+            header = json.dumps(["attachments", *map(str, files)]).encode()
+            run = subprocess.run([BIN, "--native"], input=len(header).to_bytes(4, "big") + header,
+                                 capture_output=True, timeout=5)
+            self.assertNotIn(str(self.root).encode(), run.stdout + run.stderr)
+            if reject:
+                self.assertNotEqual(run.returncode, 0)
+                self.assertFalse(run.stdout)
+                return
+            self.assertEqual(run.returncode, 0)
+            return json.loads(run.stdout)
+        a, b = self.root / "one.rs", self.root / "two.swift"
+        a.write_text("fn main() {}")
+        b.write_text("let x = 2")
+        self.assertEqual(batch(a, b), [self.load(a.name), self.load(b.name)])
+        batch(a, self.root / "missing.txt", reject=True)
+        batch(*([a] * 9), reject=True)
+        b.write_text("x" * 65536)
+        batch(b, b, b, reject=True)
+        batch("one.rs", reject=True)
+
     def test_denied_sources(self):
         for name, content in [("binary.txt", b"a\0b"), ("encoded.txt", b"\xff"),
                               ("bad.txt", b"a"*65537), (".env.txt", b"private"),

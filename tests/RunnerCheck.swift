@@ -8,6 +8,9 @@ struct RunnerCheck {
     static func main() async throws {
         signal(SIGPIPE, SIG_IGN)
         let runner = Runner()
+        precondition(Workspace.width(90, available: 940) == 200)
+        precondition(Workspace.width(400, available: 760) == 300)
+        precondition(Workspace.width(800, available: 1200) == 420)
         precondition(Credentials.valid("fixture-key"))
         precondition(!Credentials.valid("fixture\nsecret") && !Credentials.valid(String(repeating: "A", count: 8193)))
         precondition(Credentials.get("fixture") == nil && Credentials.put("fixture", "fake") != 0)
@@ -97,6 +100,19 @@ struct RunnerCheck {
         runner.run(db + ["discard", "session"])
         try await finish(runner)
         let notes = URL(fileURLWithPath: file).deletingLastPathComponent().appendingPathComponent("notes.md")
+        let codeFile = notes.deletingLastPathComponent().appendingPathComponent("example.swift")
+        try "let count = 2".write(to: codeFile, atomically: true, encoding: .utf8)
+        runner.stage([notes, codeFile])
+        try await finish(runner)
+        precondition(runner.copies.count == 2 && runner.copies[1].contains("example.swift"))
+        let before = runner.attachment
+        runner.removeCopy(1)
+        runner.sendChat(["ask", provider, "fixture"], prompt: "stale", approved: before)
+        precondition(!runner.active && runner.copies.count == 1)
+        runner.stage([codeFile.appendingPathExtension("missing")])
+        try await finish(runner)
+        precondition(runner.copies.count == 1 && !runner.errorText.isEmpty)
+        runner.clearAttachment()
         runner.run(["attachment", notes.deletingLastPathComponent().path, notes.lastPathComponent])
         try await finish(runner)
         guard let copy = runner.attachment else { fatalError("No preview") }
@@ -181,6 +197,18 @@ struct RunnerCheck {
         runner.run(db + ["sessions"])
         try await finish(runner)
         precondition(runner.sessions.first(where: { $0.id == "session" })?.title == "Renamed probe")
+        runner.run(db + ["duplicate", "session", "second"])
+        try await finish(runner)
+        precondition(runner.openedBranch == "second")
+        runner.openedBranch = nil
+        let otherDB = ["db", file, "other"]
+        runner.run(otherDB + ["open-project"])
+        try await finish(runner)
+        runner.run(db + ["move", "second", "other"])
+        try await finish(runner)
+        runner.run(otherDB + ["sessions"])
+        try await finish(runner)
+        precondition(runner.sessions.first?.id == "second")
         // A dead loopback provider fails the turn and surfaces the error
         // instead of leaving the conversation silently unchanged.
         guard let dead = ModelRoute.loopback("1") else { fatalError("Dead route") }
