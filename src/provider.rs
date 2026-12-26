@@ -190,6 +190,9 @@ impl Endpoint {
             "huggingface" => "https://router.huggingface.co/v1/chat/completions".into(),
             "cerebras" => "https://api.cerebras.ai/v1/chat/completions".into(),
             "nvidia" => "https://integrate.api.nvidia.com/v1/chat/completions".into(),
+            "perplexity-orchestrator" => {
+                "https://api.perplexity.ai/orchestrator/v1/chat/completions".into()
+            }
             "perplexity" => "https://api.perplexity.ai/chat/completions".into(),
             _ => return Err(Error::Invalid),
         };
@@ -530,7 +533,9 @@ fn dispatch(
         Format::Chat => {
             let delta = &v["choices"][0]["delta"];
             !delta["function_call"].is_null()
-                || delta["tool_calls"].as_array().is_some_and(|a| !a.is_empty())
+                || delta["tool_calls"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
         }
         Format::Claude => matches!(
             v["content_block"]["type"].as_str(),
@@ -690,6 +695,10 @@ fn named_openai_compatible_providers_route() {
             "https://integrate.api.nvidia.com/v1/chat/completions",
         ),
         ("perplexity", "https://api.perplexity.ai/chat/completions"),
+        (
+            "perplexity-orchestrator",
+            "https://api.perplexity.ai/orchestrator/v1/chat/completions",
+        ),
     ] {
         let ep = Endpoint::named(provider, "model-x").unwrap();
         assert_eq!(ep.url, url, "{provider}");

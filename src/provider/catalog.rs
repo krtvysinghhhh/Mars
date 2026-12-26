@@ -171,6 +171,15 @@ fn records(format: Format, body: &Value) -> Result<BTreeMap<String, Value>, Erro
     }
     let mut ids = BTreeMap::new();
     for row in rows {
+        // Ignore explicitly incompatible models. Absence of metadata does
+        // not imply that inference access has been granted.
+        if row["capabilities"]["completion_chat"].as_bool() == Some(false)
+            || row["architecture"]["output_modalities"]
+                .as_array()
+                .is_some_and(|outputs| !outputs.iter().any(|v| v == "text"))
+        {
+            continue;
+        }
         let id = if gemini {
             let methods = row["supportedGenerationMethods"]
                 .as_array()
@@ -236,6 +245,19 @@ fn records(format: Format, body: &Value) -> Result<BTreeMap<String, Value>, Erro
 }
 
 #[test]
+fn incompatible_models_are_filtered_before_publication() {
+    let body = serde_json::json!({"data":[
+        {"id":"embed","capabilities":{"completion_chat":false}},
+        {"id":"video","architecture":{"output_modalities":["video"]}},
+        {"id":"text-plus","architecture":{"output_modalities":["text","image"]}},
+        {"id":"unknown"}
+    ]});
+    let result = records(Format::Chat, &body).unwrap();
+    let ids: Vec<_> = result.into_keys().collect();
+    assert_eq!(ids, ["text-plus", "unknown"]);
+}
+
+#[test]
 fn catalog_routes_and_formats() {
     for (provider, url) in [
         (
@@ -247,6 +269,10 @@ fn catalog_routes_and_formats() {
         ("cerebras", "https://api.cerebras.ai/v1/models"),
         ("nvidia", "https://integrate.api.nvidia.com/v1/models"),
         ("perplexity", "https://api.perplexity.ai/models"),
+        (
+            "perplexity-orchestrator",
+            "https://api.perplexity.ai/orchestrator/v1/models",
+        ),
         (
             "https://models.example.com/v1",
             "https://models.example.com/v1/models",

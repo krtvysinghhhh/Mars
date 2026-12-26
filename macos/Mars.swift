@@ -160,11 +160,12 @@ struct ProviderAccount: Equatable, Hashable {
 }
 
 enum CredentialKind: Equatable {
-    case invalid, ambiguous, suggested(String)
+    case invalid, ambiguous, sharedGoogle, perplexity, suggested(String)
     static func classify(_ key: String) -> Self {
         guard Credentials.valid(key), key.utf8.count >= 12,
               !key.hasPrefix("sk-ant-oat"), !key.hasPrefix("sk-admin-"),
               !key.hasPrefix("eyJ"), !key.contains("://") else { return .invalid }
+        if key.hasPrefix("AIza") { return .sharedGoogle }
         let formats = [("sk-ant-api", "anthropic"), ("sk-proj-", "openai"), ("sk-or-v1-", "openrouter"),
                        ("gsk_", "groq"), ("xai-", "xai"), ("hf_", "huggingface"), ("csk-", "cerebras"),
                        ("nvapi-", "nvidia"), ("pplx-", "perplexity")]
@@ -172,22 +173,24 @@ enum CredentialKind: Equatable {
             let tail = key.utf8.dropFirst(prefix.utf8.count)
             guard tail.count >= 8, tail.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
                 || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { return .invalid }
-            return .suggested(name)
+            return name == "perplexity" ? .perplexity : .suggested(name)
         }
-        // Shared sk- formats and Google Cloud keys cannot identify a service.
+        // Shared sk- formats cannot identify a service.
         return .ambiguous
     }
     func permits(_ destination: String) -> Bool {
         switch self {
         case .invalid: return false
         case .ambiguous: return true
+        case .sharedGoogle: return destination == "gemini"
+        case .perplexity: return destination == "perplexity" || destination == "perplexity-orchestrator"
         case .suggested(let name): return name == destination
         }
     }
 }
 
 enum ModelRoute {
-    static let cloud = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface","cerebras","nvidia","perplexity"]
+    static let cloud = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface","cerebras","nvidia","perplexity","perplexity-orchestrator"]
     static func hint(_ secret: String) -> String? {
         if case .suggested(let provider) = CredentialKind.classify(secret) { return provider }
         return nil
@@ -708,6 +711,10 @@ final class Runner: ObservableObject {
             guard let account, let token = candidate ?? Credentials.get(account.address), Credentials.valid(token) else {
                 errorText = "Save a valid provider key first."
                 output = errorText
+                return
+            }
+            guard CredentialKind.classify(token).permits(account.provider) else {
+                errorText = "This key format does not match the account. Check the saved API key."
                 return
             }
             if !discovering && consent?.permits(account, token: token) != true {
@@ -1354,6 +1361,15 @@ struct ProviderEditor: View {
                 }
             if !secret.isEmpty && CredentialKind.classify(secret) == .invalid {
                 Text("Use an API key without whitespace or a URL. Session and admin tokens are unsupported.").font(.caption)
+            } else if CredentialKind.classify(secret) == .sharedGoogle {
+                Text("Google key format. Confirm it was issued for Gemini before connecting.").font(.caption)
+                if provider != "gemini" { Button("Choose Gemini") { change("gemini") } }
+            } else if CredentialKind.classify(secret) == .perplexity {
+                Text("Select your Perplexity API. Each route uses a separate saved key.").font(.caption)
+                HStack {
+                    Button("Sonar") { change("perplexity") }
+                    Button("Orchestrator") { change("perplexity-orchestrator") }
+                }
             } else if let hint = ModelRoute.hint(secret), hint != provider {
                 Button("Use suggested provider · \(hint)") { change(hint) }
             } else if !secret.isEmpty && ModelRoute.hint(secret) == nil {
@@ -1405,6 +1421,11 @@ struct ProviderEditor: View {
                 }
                 Text("Only \(provider) receives the key. A public catalog alone cannot verify credentials or chat access.")
                     .font(.caption).foregroundColor(.secondary)
+            }
+            if provider == "perplexity" {
+                Text("Sonar uses the original chat endpoint. If listing is unavailable, save offline and enter the exact Sonar model ID.").font(.caption)
+            } else if provider == "perplexity-orchestrator" {
+                Text("Orchestrator routes requests through Perplexity to the selected model provider. Choose a text chat model.").font(.caption)
             }
             if !status.isEmpty { Text(status).font(.callout) }
             if revealModels {
@@ -1459,7 +1480,8 @@ struct ProviderEditor: View {
         }
         .onChange(of: provider) { name in
             if !secret.isEmpty {
-                if let hint = ModelRoute.hint(secret), hint == name { secretDestination = name }
+                let kind = CredentialKind.classify(secret)
+                if kind != .ambiguous && kind.permits(name) { secretDestination = name }
                 else if let bound = secretDestination, bound != name { secret = "" }
                 else if providers.contains(name) { secretDestination = name }
             }
