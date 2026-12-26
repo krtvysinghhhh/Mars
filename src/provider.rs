@@ -81,6 +81,7 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Format {
     Chat,
+    Responses,
     Claude,
     Gemini,
 }
@@ -93,6 +94,7 @@ pub struct Endpoint {
 }
 static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 mod catalog;
+mod responses;
 
 impl Endpoint {
     fn runtime() -> Result<&'static tokio::runtime::Runtime, Error> {
@@ -124,7 +126,7 @@ impl Endpoint {
         if key.len() > 8192 || !key.as_bytes().iter().all(u8::is_ascii_graphic) {
             return Err(Error::Invalid);
         }
-        let header = if self.format == Format::Chat {
+        let header = if matches!(self.format, Format::Chat | Format::Responses) {
             reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
         } else {
             reqwest::header::HeaderValue::from_str(key)
@@ -136,7 +138,7 @@ impl Endpoint {
                 .header("x-api-key", secret)
                 .header("anthropic-version", "2023-06-01"),
             Format::Gemini => req.header("x-goog-api-key", secret),
-            Format::Chat => req.header("authorization", secret),
+            Format::Chat | Format::Responses => req.header("authorization", secret),
         })
     }
 
@@ -175,6 +177,10 @@ impl Endpoint {
             "gemini" if !model.contains(['/', ':']) => {
                 format = Format::Gemini;
                 format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse")
+            }
+            "openai-responses" => {
+                format = Format::Responses;
+                "https://api.openai.com/v1/responses".into()
             }
             "openai" => "https://api.openai.com/v1/chat/completions".into(),
             "xai" => "https://api.x.ai/v1/chat/completions".into(),
@@ -385,6 +391,13 @@ impl Usage {
                 "completion_tokens",
                 "total_tokens",
             ),
+            Format::Responses => {
+                let u = &event["response"]["usage"];
+                self.cache_read = u["input_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .or(self.cache_read);
+                (u, "input_tokens", "output_tokens", "total_tokens")
+            }
             Format::Gemini => (
                 &event["usageMetadata"],
                 "promptTokenCount",
@@ -523,13 +536,14 @@ fn dispatch(
         return Ok(true);
     }
     let v: Value = serde_json::from_str(data).map_err(|_| Error::Protocol)?;
-    if v.get("error").is_some() {
+    if !v["error"].is_null() {
         return Err(Error::Provider);
     }
     // Some compatible endpoints omit the terminal finish reason. A tool
     // payload must never be accepted as a successful text answer, even when
     // mixed with text. Never forward names, arguments or tool outputs.
     let tool = match format {
+        Format::Responses => false,
         Format::Chat => {
             let delta = &v["choices"][0]["delta"];
             !delta["function_call"].is_null()
@@ -557,6 +571,7 @@ fn dispatch(
     }
     usage.observe(format, &v);
     let text = match format {
+        Format::Responses => return responses::event(&v, emit),
         Format::Chat => v.pointer("/choices/0/delta/content"),
         Format::Claude if v["type"] == "message_stop" => return Ok(true),
         Format::Claude => v.pointer("/delta/text"),
@@ -594,7 +609,7 @@ fn dispatch(
     let reason = match format {
         Format::Chat => v.pointer("/choices/0/finish_reason"),
         Format::Claude => v.pointer("/delta/stop_reason"),
-        Format::Gemini => None,
+        Format::Gemini | Format::Responses => None,
     };
     match reason.and_then(Value::as_str) {
         Some("length" | "max_tokens" | "model_context_window_exceeded") => Err(Error::Truncated),
@@ -635,6 +650,7 @@ fn payload(
     }
     messages.push(message(false, prompt));
     Ok(match format {
+        Format::Responses => json!({"model":model,"stream":true,"store":false,"input":messages}),
         Format::Gemini => json!({"contents":messages}),
         Format::Claude => {
             json!({"model":model,"stream":true,"messages":messages,"max_tokens":2048})
@@ -813,6 +829,8 @@ fn credentials_are_sensitive_and_bound_to_the_protocol() {
         ("anthropic", "x-api-key"),
         ("gemini", "x-goog-api-key"),
         ("openai", "authorization"),
+        ("openai-responses", "authorization"),
+        ("perplexity-orchestrator", "authorization"),
         ("openrouter", "authorization"),
         ("https://example.org/v1", "authorization"),
     ] {

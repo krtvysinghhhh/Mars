@@ -7,6 +7,7 @@ const MAX_BYTES: usize = 2 * 1024 * 1024;
 impl Endpoint {
     fn catalog_url(&self) -> Result<String, Error> {
         let prefix = match self.format {
+            Format::Responses => self.url.strip_suffix("/responses"),
             Format::Chat => self.url.strip_suffix("/chat/completions"),
             Format::Claude => self.url.strip_suffix("/messages"),
             Format::Gemini => self.url.rsplit_once("/models/").map(|(prefix, _)| prefix),
@@ -104,7 +105,7 @@ impl Pages {
             }
         }
         let (field, token) = match format {
-            Format::Chat => return Ok(None),
+            Format::Chat | Format::Responses => return Ok(None),
             Format::Gemini if body["nextPageToken"].is_null() || body["nextPageToken"] == "" => {
                 return Ok(None);
             }
@@ -265,6 +266,7 @@ fn catalog_routes_and_formats() {
             "https://generativelanguage.googleapis.com/v1beta/models",
         ),
         ("anthropic", "https://api.anthropic.com/v1/models"),
+        ("openai-responses", "https://api.openai.com/v1/models"),
         ("openrouter", "https://openrouter.ai/api/v1/models"),
         ("cerebras", "https://api.cerebras.ai/v1/models"),
         ("nvidia", "https://integrate.api.nvidia.com/v1/models"),

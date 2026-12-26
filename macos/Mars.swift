@@ -184,13 +184,13 @@ enum CredentialKind: Equatable {
         case .ambiguous: return true
         case .sharedGoogle: return destination == "gemini"
         case .perplexity: return destination == "perplexity" || destination == "perplexity-orchestrator"
-        case .suggested(let name): return name == destination
+        case .suggested(let name): return name == destination || (name == "openai" && destination == "openai-responses")
         }
     }
 }
 
 enum ModelRoute {
-    static let cloud = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface","cerebras","nvidia","perplexity","perplexity-orchestrator"]
+    static let cloud = ["anthropic","openai","openai-responses","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface","cerebras","nvidia","perplexity","perplexity-orchestrator"]
     static func hint(_ secret: String) -> String? {
         if case .suggested(let provider) = CredentialKind.classify(secret) { return provider }
         return nil
@@ -1388,6 +1388,11 @@ struct ProviderEditor: View {
                     Button("Sonar") { change("perplexity") }
                     Button("Orchestrator") { change("perplexity-orchestrator") }
                 }
+            } else if ModelRoute.hint(secret) == "openai" {
+                HStack {
+                    Button("Chat Completions") { change("openai") }
+                    Button("Responses") { change("openai-responses") }
+                }
             } else if let hint = ModelRoute.hint(secret), hint != provider {
                 Button("Use suggested provider · \(hint)") { change(hint) }
             } else if !secret.isEmpty && ModelRoute.hint(secret) == nil {
@@ -1440,7 +1445,9 @@ struct ProviderEditor: View {
                 Text("Only \(provider) receives the key. A public catalog alone cannot verify credentials or chat access.")
                     .font(.caption).foregroundColor(.secondary)
             }
-            if provider == "perplexity" {
+            if provider == "openai-responses" {
+                Text("OpenAI Responses · Text only. Requests disable response storage. Provider retention rules still apply.").font(.caption)
+            } else if provider == "perplexity" {
                 Text("Sonar uses the original chat endpoint. If listing is unavailable, save offline and enter the exact Sonar model ID.").font(.caption)
             } else if provider == "perplexity-orchestrator" {
                 Text("Orchestrator routes requests through Perplexity to the selected model provider. Choose a text chat model.").font(.caption)
@@ -3175,6 +3182,7 @@ struct Workspace: View {
     var canSend: Bool {
         !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && input.utf8.count <= 262144 && ModelRoute.validModel(model) && (vaultExists || mode == .temporary)
+            && (mode == .temporary || !runner.draftAvailable)
             && (!remote.contains(provider) || consent != nil)
     }
     @ViewBuilder var toolsMenuContent: some View {

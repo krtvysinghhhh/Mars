@@ -64,8 +64,8 @@ fn credential_env(provider: &str, endpoint: &Endpoint) -> Result<String, String>
     Ok(if endpoint.is_local() {
         String::new()
     } else {
-        env::var(format!("MARS_{}_KEY", provider.to_ascii_uppercase()))
-            .map_err(|_| "Missing provider-specific key")?
+        let route = provider.to_ascii_uppercase().replace('-', "_");
+        env::var(format!("MARS_{route}_KEY")).map_err(|_| "Missing provider-specific key")?
     })
 }
 fn output(out: &mut impl Write, s: &str) -> bool {
