@@ -1514,7 +1514,7 @@ struct MessageRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         BrandMark(width: 16)
-                        Text("MARS").font(.system(size: 12, weight: .semibold))
+                        Text("Mars").font(.system(size: 12, weight: .semibold))
                     }.padding(.bottom, 6)
                     MessageContent(source: message.body).equatable().font(DesignTokens.prose).lineSpacing(4)
                         .textSelection(.enabled)
@@ -2161,7 +2161,7 @@ struct ChatComposer<ToolsContent: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 if text.isEmpty {
-                    Text("Ask MARS anything, type / for commands or @ for context")
+                    Text("Ask Mars anything, type / for commands or @ for context")
                         .font(.system(size: 15))
                         .foregroundColor(DesignTokens.mutedText)
                         .padding(.top, 1)
@@ -2768,7 +2768,7 @@ struct Workspace: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 BrandMark(width: 48)
-                Text("Welcome to MARS").font(DesignTokens.display)
+                Text("Welcome to Mars").font(DesignTokens.display)
                 Text("Start locally or connect a provider. You control what leaves this Mac.")
                     .foregroundColor(DesignTokens.secondaryText)
                 Spacer()
@@ -2797,7 +2797,7 @@ struct Workspace: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 BrandMark(width: 24)
-                Text("MARS").font(.system(size: 15, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
+                Text("Mars").font(.system(size: 15, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
                 Spacer()
             }
             .padding(.bottom, 4)

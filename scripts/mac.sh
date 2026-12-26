@@ -5,8 +5,11 @@ test "$(uname -s)" = Darwin
 logo=assets/brand/mars-logo-master.png
 test -s "$logo"
 dimensions=$(sips -g pixelWidth -g pixelHeight "$logo" | awk '/pixelWidth/ {w=$2} /pixelHeight/ {h=$2} END {print w, h}')
-set -- $dimensions
-test "$#" -eq 2 && test "$1" -eq "$2" && test "$1" -ge 1024
+read -r width height <<EOF
+$dimensions
+EOF
+test "$width" -eq "$height"
+test "$width" -ge 1024
 cargo build --release --locked
 app=target/Mars.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -29,6 +32,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIdentifier</key><string>dev.mars.workspace</string>
 <key>CFBundleName</key><string>Mars</string>
+<key>CFBundleDisplayName</key><string>Mars</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>

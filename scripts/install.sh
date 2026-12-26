@@ -1,36 +1,46 @@
 #!/bin/bash
 # Build, verify, and install the latest Mars.app into ~/Applications.
 # User data, settings, models, and credentials are never touched: only the
-# application bundle is replaced, with a rollback copy kept alongside.
+# application bundle is replaced. Keep backups out of application discovery.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/target/Mars.app"
 DEST_PARENT="$HOME/Applications"
-DEST="$DEST_PARENT/MARS.app"
-PREVIOUS="$DEST_PARENT/.mars-previous.app"
+DEST="$DEST_PARENT/Mars.app"
+LEGACY="$DEST_PARENT/.mars-previous.app"
+BACKUPS="$HOME/Library/Application Support/Mars/Backups.noindex"
+PREVIOUS="$BACKUPS/Mars.app"
+LSREGISTER="${MARS_LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
 BINARIES=("Mars" "mars-core" "mars-extract")
 
 cd "$ROOT"
-mkdir -p "$DEST_PARENT"
-WORK="$(mktemp -d "$DEST_PARENT/.mars-install.XXXXXX")"
+mkdir -p "$DEST_PARENT" "$BACKUPS"
+WORK="$(mktemp -d "$BACKUPS/.mars-install.XXXXXX")"
 STAGE="$WORK/staged.app"
 DEST_PREV_TMP="$WORK/rollback.app"
 OLDER="$WORK/older.app"
+COPY="$WORK/copy/Mars.app"
+original=""
+register_original=false
 installing=false
 cleanup() {
     # Keep both original bundles until the new copy and rollback are in
     # place. If recovery itself fails, retain the work directory.
     if [ "$installing" = true ] && [ ! -e "$STAGE" ] && [ -e "$DEST" ]; then
+        "$LSREGISTER" -u "$DEST" || true
         mv "$DEST" "$STAGE"
     fi
-    if [ -e "$DEST_PREV_TMP" ] && [ ! -e "$DEST" ]; then
-        mv "$DEST_PREV_TMP" "$DEST"
+    if [ -e "$DEST_PREV_TMP" ] && [ ! -e "$original" ]; then
+        mv "$DEST_PREV_TMP" "$original"
+    fi
+    if [ "$register_original" = true ] && [ -d "$original" ]; then
+        "$LSREGISTER" -f "$original" || true
     fi
     if [ -e "$OLDER" ] && [ ! -e "$PREVIOUS" ]; then
         mv "$OLDER" "$PREVIOUS"
     fi
-    rm -rf "$STAGE"
+    rm -rf "$STAGE" "$WORK/copy"
     rmdir "$WORK" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -44,6 +54,11 @@ verify_bundle() {
     local bundle="$1"
     [ -d "$bundle/Contents/MacOS" ] || return 1
     plutil -lint "$bundle/Contents/Info.plist" >/dev/null || return 1
+    local key
+    for key in CFBundleName CFBundleDisplayName CFBundleExecutable; do
+        [ "$(plutil -extract "$key" raw "$bundle/Contents/Info.plist")" = Mars ] || return 1
+    done
+    [ "$(plutil -extract CFBundleIdentifier raw "$bundle/Contents/Info.plist")" = dev.mars.workspace ] || return 1
     cmp -s "$ROOT/assets/brand/mars-logo-master.png" "$bundle/Contents/Resources/BrandMark.png" || return 1
     local iconset_parent iconset
     mkdir -p "$HOME/Library/Caches" || return 1
@@ -90,24 +105,36 @@ ditto "$APP" "$STAGE"
 verify_bundle "$STAGE" || fail "staged application failed integrity checks"
 [ "$(checksums "$STAGE")" = "$(checksums "$APP")" ] || fail "staged application checksum mismatch"
 
-# Never terminate a user's session or rotate a bundle out from under it.
-[ ! -L "$DEST" ] && [ ! -L "$PREVIOUS" ] || fail "refusing to replace a symbolic link"
+# Enumerate actual spellings: on default APFS an existence check alone
+# cannot distinguish the old MARS.app from Mars.app.
+for path in "$DEST_PARENT"/[Mm][Aa][Rr][Ss].app; do
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    [ -z "$original" ] || fail "multiple Mars installations in $DEST_PARENT"
+    original="$path"
+done
+for path in "$original" "$PREVIOUS" "$LEGACY"; do
+    [ ! -L "$path" ] || fail "refusing to replace a symbolic link"
+    [ -e "$path" ] || continue
+    [ "$(plutil -extract CFBundleIdentifier raw "$path/Contents/Info.plist")" = dev.mars.workspace ] ||
+        fail "refusing to replace an unrelated application: $path"
+done
+[ -x "$LSREGISTER" ] || fail "LaunchServices registration unavailable"
 running=$(ps -axww -o comm=) || fail "cannot check running applications"
-if grep -Fxq "$DEST/Contents/MacOS/Mars" <<<"$running"; then
-    fail "quit MARS before installing"
+if grep -Fxiq "$DEST/Contents/MacOS/Mars" <<<"$running" ||
+    grep -Fxiq "$original/Contents/MacOS/Mars" <<<"$running" ||
+    grep -Fxiq "$PREVIOUS/Contents/MacOS/Mars" <<<"$running"; then
+    fail "quit Mars before installing"
 fi
-keep_previous=false
-if grep -Fxq "$PREVIOUS/Contents/MacOS/Mars" <<<"$running"; then
-    # A previous install may already have moved a live copy here. Reuse
-    # it only if it is an intact, identical rollback for this update.
-    if ! codesign --verify --strict --deep "$PREVIOUS" || ! diff -qr "$DEST" "$PREVIOUS" >/dev/null; then
-        fail "quit the running rollback copy before installing"
-    fi
-    keep_previous=true
-fi
-
-if [ -e "$DEST" ]; then
-    mv "$DEST" "$DEST_PREV_TMP"
+if [ -n "$original" ]; then
+    # Copy rather than move into the backup path: Dock bookmarks must
+    # never follow the original bundle's file ID into the rollback.
+    mkdir "$WORK/copy"
+    ditto "$original" "$COPY"
+    codesign --verify --strict --deep "$COPY" || fail "rollback signature invalid"
+    diff -qr "$original" "$COPY" >/dev/null || fail "rollback copy mismatch"
+    register_original=true
+    "$LSREGISTER" -u "$original" || true
+    mv "$original" "$DEST_PREV_TMP"
 fi
 
 installing=true
@@ -115,15 +142,29 @@ mv "$STAGE" "$DEST"
 verify_bundle "$DEST" || fail "installed application failed integrity checks"
 [ "$(checksums "$DEST")" = "$(checksums "$APP")" ] || fail "installed application checksum mismatch"
 
-# Keep exactly one rollback copy of the previously installed bundle.
-if [ -e "$DEST_PREV_TMP" ] && [ "$keep_previous" = false ]; then
+if [ -d "$LEGACY" ]; then
+    "$LSREGISTER" -u "$LEGACY" || true
+fi
+"$LSREGISTER" -f "$DEST" || fail "cannot register Mars"
+if [ -d "$COPY" ]; then
     if [ -e "$PREVIOUS" ]; then
         mv "$PREVIOUS" "$OLDER"
     fi
-    mv "$DEST_PREV_TMP" "$PREVIOUS"
+    mv "$COPY" "$PREVIOUS"
 fi
 installing=false
+register_original=false
 rm -rf "$DEST_PREV_TMP" "$OLDER"
 
+# Never rename the executable bundle of a live pre-migration session.
+if [ -d "$LEGACY" ]; then
+    if grep -Fxiq "$LEGACY/Contents/MacOS/Mars" <<<"$running"; then
+        echo "Live legacy session preserved; migrate its bundle after quitting Mars."
+    elif [ ! -e "$BACKUPS/Legacy" ]; then
+        mkdir "$BACKUPS/Legacy"
+        mv "$LEGACY" "$BACKUPS/Legacy/Mars.app"
+    fi
+fi
+
 echo "Installed: $DEST"
-echo "Rollback copy: $PREVIOUS"
+if [ -d "$PREVIOUS" ]; then echo "Rollback copy: $PREVIOUS"; fi
