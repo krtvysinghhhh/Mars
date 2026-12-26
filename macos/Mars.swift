@@ -875,6 +875,11 @@ final class Runner: ObservableObject {
 
     func run(_ args: [String], input: String = "", cloud: String? = nil, candidate: String? = nil, consent: CloudConsent? = nil, images: [StagedImage] = []) {
         guard !active, input.utf8.count <= 262144 else { return }
+        let publicCatalog = args == ["models", "openrouter", "public"]
+        if publicCatalog && (cloud != nil || candidate != nil || !input.isEmpty || !images.isEmpty) {
+            errorText = "Public discovery accepts no credentials or content."
+            return
+        }
         let auxiliary = args.first == "db" && ["timeline", "sessions", "draft-state"].contains(args.dropFirst(3).first ?? "")
         if !auxiliary { errorText = ""; usage = ""; contextEstimate = ""; providerFailure = nil }
         let discovering = args.first == "models"
@@ -1304,9 +1309,12 @@ final class Runner: ObservableObject {
                     }
                     acceptCatalog(data, account: account, candidate: candidate, binding: binding)
                 } else if let names = try? JSONDecoder().decode([String].self, from: data) {
-                    models = names
-                    output = names.isEmpty ? "No usable model IDs returned. Enter an ID manually." :
-                        "Found \(names.count) model IDs. Type part of an ID to filter. Chat support varies."
+                    models = names.filter(ModelRoute.validModel)
+                    if publicCatalog {
+                        catalogStatus = "Public OpenRouter IDs only · no key sent · access and tools unverified."
+                    }
+                    output = models.isEmpty ? "No usable model IDs returned. Enter an ID manually." :
+                        "Found \(models.count) model IDs. Type part of an ID to filter. Chat support varies."
                 } else { output = "Unable to read the model list." }
             }
 
@@ -3216,6 +3224,12 @@ struct Workspace: View {
                 }
                 Spacer()
                 TextField("Custom model ID", text: $model).frame(width: 140)
+            }
+            if provider == "openrouter" {
+                Button("Browse public IDs without a key") {
+                    consent = nil
+                    runner.run(["models", "openrouter", "public"])
+                }
             }
             if !model.isEmpty && !ModelRoute.validModel(model) {
                 Text("Invalid model ID. Paste credentials only in API key & connection.").foregroundColor(.red).font(.caption)

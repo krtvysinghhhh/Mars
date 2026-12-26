@@ -170,6 +170,24 @@ fn framed_prompt(image_count: usize) -> Result<(String, Vec<ImageInput>), String
     }
     Ok((prompt, images))
 }
+// A helper serves exactly one request. Install only after input is complete,
+// so a blocked pipe can still be terminated normally. Unwind the agent to
+// release child process groups and record the interrupted provider turn.
+fn agent_cancel_flag(native: bool) -> Result<&'static AtomicBool, String> {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    extern "C" fn stop(_: libc::c_int) {
+        STOP.store(true, std::sync::atomic::Ordering::Release);
+    }
+    // SAFETY: the handler has C signal ABI and only performs a lock-free store.
+    if native
+        && unsafe { libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t) }
+            == libc::SIG_ERR
+    {
+        return Err("Cannot configure agent cancellation.".into());
+    }
+    Ok(&STOP)
+}
+
 fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
     let mut versioned = false;
     let mut args: Vec<String> = env::args().skip(1).collect();
@@ -479,6 +497,10 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             mars_core::local::complete(binary.as_ref(), model.as_ref(), prompt.as_ref())
                 .map_err(|e| e.to_string())?
         }
+        ["models","openrouter","public"] if !piped=>{
+            let ids=Endpoint::public_openrouter_ids().map_err(|e|failure(e,"models",false))?;
+            println!("{}",json!(ids));
+        }
         ["models",provider,"details"]=>{
             let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
             let key=credential(provider,&endpoint,piped)?;
@@ -541,7 +563,6 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                     .map(|ep| ep.with_limits(limits.clone()))
                     .map_err(|_| "Unknown destination or reasoning option".to_string())
             };
-            let cancel = AtomicBool::new(false);
             if *sub == "runs" && rest.is_empty() {
                 let db = storage(path, private)?;
                 let rows = db
@@ -586,25 +607,26 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                                 limits: limits.as_ref(),
                                 endpoint: &endpoint,
                                 key: &key,
-                                cancel: &cancel,
+                                cancel: agent_cancel_flag(native)?,
                             },
                         )
                     }),
                     ("resume", [run]) => build().and_then(|endpoint| {
                         let key = credential(provider, &endpoint, piped)?;
                         let mut db = storage(path, private)?;
-                        mars_core::agent::advance(&mut db, p, s, run, &endpoint, &key, &cancel)
+                        mars_core::agent::advance(&mut db, p, s, run, &endpoint, &key, agent_cancel_flag(native)?)
                     }),
                     ("approve", [run, call_id]) | ("deny", [run, call_id]) => {
                         let allow = *sub == "approve";
                         build().and_then(|endpoint| {
                             let key = credential(provider, &endpoint, piped)?;
                             let mut db = storage(path, private)?;
+                            let cancel = agent_cancel_flag(native)?;
                             mars_core::agent::approve(
-                                &mut db, p, s, run, call_id, allow, &cancel,
+                                &mut db, p, s, run, call_id, allow, cancel,
                             )?;
                             mars_core::agent::advance(
-                                &mut db, p, s, run, &endpoint, &key, &cancel,
+                                &mut db, p, s, run, &endpoint, &key, cancel,
                             )
                         })
                     }

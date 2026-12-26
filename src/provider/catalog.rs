@@ -3,6 +3,7 @@ use super::{client, network, retry_after, Endpoint, Error, Format, Value, LIMIT}
 use std::{collections::BTreeMap, time::Duration};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
+const OPENROUTER_MODELS: &str = "https://openrouter.ai/api/v1/models";
 
 impl Endpoint {
     fn catalog_url(&self) -> Result<String, Error> {
@@ -21,12 +22,25 @@ impl Endpoint {
     }
 
     pub fn model_info(&self, key: &str) -> Result<BTreeMap<String, Value>, Error> {
+        self.discover(Some(key))
+    }
+
+    /// Public discovery never receives a key or grants verified capabilities.
+    pub fn public_openrouter_ids() -> Result<Vec<String>, Error> {
+        let endpoint = Self::named("openrouter", "catalog")?;
+        Ok(endpoint.discover(None)?.into_keys().collect())
+    }
+
+    fn discover(&self, key: Option<&str>) -> Result<BTreeMap<String, Value>, Error> {
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         Self::runtime()?.block_on(async {
             let url = self.catalog_url()?;
+            if key.is_none() && url != OPENROUTER_MODELS {
+                return Err(Error::Invalid);
+            }
             // OpenRouter's model list is public. Check the selected key at the
             // same origin first and never return account metadata to the UI.
-            if url == "https://openrouter.ai/api/v1/models" {
+            if url == OPENROUTER_MODELS && key.is_some() {
                 let mut bytes = self
                     .catalog_get("https://openrouter.ai/api/v1/key", key)
                     .await?;
@@ -49,9 +63,25 @@ impl Endpoint {
         })
     }
 
-    async fn catalog_get(&self, url: &str, key: &str) -> Result<Vec<u8>, Error> {
+    fn catalog_request(
+        &self,
+        url: &str,
+        key: Option<&str>,
+    ) -> Result<reqwest::RequestBuilder, Error> {
         let req = client()?.get(url).timeout(Duration::from_secs(15));
-        let mut res = self.authenticate(req, key)?.send().await.map_err(network)?;
+        match key {
+            Some(key) => self.authenticate(req, key),
+            None if url.split('?').next() == Some(OPENROUTER_MODELS) => Ok(req),
+            None => Err(Error::Invalid),
+        }
+    }
+
+    async fn catalog_get(&self, url: &str, key: Option<&str>) -> Result<Vec<u8>, Error> {
+        let mut res = self
+            .catalog_request(url, key)?
+            .send()
+            .await
+            .map_err(network)?;
         if !res.status().is_success() {
             let status = res.status().as_u16();
             let retry = retry_after(res.headers());
@@ -69,6 +99,28 @@ impl Endpoint {
         }
         Ok(data)
     }
+}
+
+#[test]
+fn public_catalog_is_fixed_keyless_and_separate_from_account_checks() {
+    let endpoint = Endpoint::named("openrouter", "catalog").unwrap();
+    let req = endpoint
+        .catalog_request(OPENROUTER_MODELS, None)
+        .unwrap()
+        .build()
+        .unwrap();
+    assert!(req.headers().get("authorization").is_none());
+    assert!(req.body().is_none());
+    assert!(endpoint
+        .catalog_request("https://openrouter.ai/api/v1/key", None)
+        .is_err());
+    assert!(endpoint
+        .catalog_request(OPENROUTER_MODELS, Some(""))
+        .is_err());
+    assert_eq!(
+        Endpoint::named("openai", "catalog").unwrap().discover(None),
+        Err(Error::Invalid)
+    );
 }
 
 fn valid_router_key(data: &[u8]) -> bool {

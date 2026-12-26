@@ -3,7 +3,9 @@ import base64
 import json
 import subprocess
 import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Event, Thread
 
 _, path, provider = sys.argv
 binary = Path(__file__).resolve().parents[1] / "target/release/mars-core"
@@ -140,13 +142,17 @@ with subprocess.Popen([binary, "gguf-stdin", root / "llama-cli", root / "probe.g
         if worker.poll() is None:
             worker.kill()
 # Agent flow over the same loopback fixture: read, approved write, deny, cancel.
-def run_agent(args, data=""):
+def agent_packet(args, data=""):
     header = json.dumps(["mars.v2", "", '--limits={"context":128000,"output":1024,"tools":true}', "--vault", *args]).encode()
     frame = len(header).to_bytes(4, "big") + header + b"#" * 32
     if data:
         prompt = data.encode()
         frame += len(prompt).to_bytes(4, "big") + prompt
-    return subprocess.run([binary, "--native"], input=frame, capture_output=True, timeout=15, check=False)
+    return frame
+
+
+def run_agent(args, data=""):
+    return subprocess.run([binary, "--native"], input=agent_packet(args, data), capture_output=True, timeout=15, check=False)
 
 
 workspace = root / "agent-ws"
@@ -219,4 +225,42 @@ assert json.loads(run(db + ["agent-settings"]))["servers"][0]["enabled"]
 assert json.loads(run(db + ["mcp-check", "probe"])) == ["mcp__probe__lookup", "mcp__probe__second"]
 assert run(db + ["mcp-set", "probe", "false"]) == "true"
 assert run(db + ["mcp-remove", "probe"]) == "true"
+
+# Stop the native worker during an open MCP discovery request, not between
+# turns. Verify that this releases both the socket and the active-run slot.
+connected = Event()
+closed = Event()
+
+
+class Stalled(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.connection.settimeout(4)
+        self.rfile.read(int(self.headers["Content-Length"]))
+        connected.set()
+        if not self.connection.recv(1):
+            closed.set()
+
+
+with HTTPServer(("127.0.0.1", 0), Stalled) as stalled:
+    stalled.timeout = 4
+    thread = Thread(target=stalled.handle_request, daemon=True)
+    thread.start()
+    endpoint = f"http://127.0.0.1:{stalled.server_port}/mcp"
+    assert run(db + ["mcp-add", "stall", "stall", "http", endpoint, "[]"]) == "true"
+    assert run(db + ["create", "stop-session"]) == "true"
+    stop_args = ["agent", path, "demo", "stop-session", provider, "fixture"]
+    with subprocess.Popen([binary, "--native"], stdin=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+        worker.stdin.write(agent_packet(stop_args + ["start", str(workspace.resolve())], "stop now"))
+        worker.stdin.close()
+        try:
+            assert connected.wait(3)
+            worker.terminate()
+            assert worker.wait(timeout=3) == 1
+            assert closed.wait(1)
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+    thread.join(timeout=1)
+    assert json.loads(run_agent(stop_args + ["latest"]).stdout)["state"] == "interrupted"
+    assert run(db + ["mcp-remove", "stall"]) == "true"
 run(["verify", path])

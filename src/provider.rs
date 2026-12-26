@@ -147,7 +147,7 @@ mod catalog;
 mod responses;
 
 impl Endpoint {
-    fn runtime() -> Result<&'static tokio::runtime::Runtime, Error> {
+    pub(crate) fn runtime() -> Result<&'static tokio::runtime::Runtime, Error> {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(Error::Invalid);
         }
@@ -538,7 +538,7 @@ impl Endpoint {
         }
     }
 }
-async fn cancelled(flag: &AtomicBool) {
+pub(crate) async fn cancelled(flag: &AtomicBool) {
     while !flag.load(Ordering::Acquire) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

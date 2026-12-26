@@ -3,7 +3,7 @@ import Darwin
 import SwiftUI
 import AppKit
 
-// Built separately from the app. Only a disposable database and loopback are used.
+// The default suite uses only a disposable database and loopback.
 @main
 struct RunnerCheck {
     @MainActor
@@ -18,6 +18,18 @@ struct RunnerCheck {
             return
         }
         let runner = Runner()
+        if CommandLine.arguments.dropFirst() == ["--public-openrouter"] {
+            runner.run(["models", "openrouter", "public"])
+            try await finish(runner)
+            precondition(!runner.models.isEmpty && runner.errorText.isEmpty, runner.errorText)
+            precondition(runner.catalogAccount == nil && runner.modelInfo.isEmpty)
+            precondition(runner.catalogStatus.contains("unverified"))
+            print("Public OpenRouter: \(runner.models.count) IDs; no account or capabilities attached.")
+            return
+        }
+        runner.run(["models", "openrouter", "public"], cloud: "openrouter")
+        precondition(!runner.active && runner.errorText.contains("no credentials"))
+        runner.errorText = ""
         let sample = String(repeating: "Z", count: 28)
         precondition(CredentialKind.classify("sk-" + sample) == .ambiguous)
         let google = CredentialKind.classify("AIza" + sample)

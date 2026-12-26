@@ -41,6 +41,19 @@ class Fixture(BaseHTTPRequestHandler):
                 else:
                     assert message["params"] == {"cursor": "next"}
                     result["tools"][0]["name"] = "second"
+            if message["method"] == "tools/list" and message["params"]:
+                # The matching response must finish discovery even when the
+                # stream stays open. Split one JSON event across data fields.
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(b': ping\r\ndata: {"jsonrpc":"2.0","id":99}\r\n\r\n')
+                self.wfile.write(b'data: {"jsonrpc":"2.0",\r\ndata: "id":')
+                self.wfile.write(str(message["id"]).encode() + b',"result":' + json.dumps(result).encode() + b'}\r\n\r\n')
+                self.wfile.flush()
+                self.connection.settimeout(5)
+                assert not self.connection.recv(1)
+                return
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Mcp-Session-Id", "fixture-session")

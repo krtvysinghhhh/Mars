@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -40,15 +41,34 @@ fn parse_args(args: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-struct StdioClient {
+#[derive(Clone, Copy)]
+struct Exchange<'a> {
+    deadline: Instant,
+    cancel: &'a AtomicBool,
+}
+
+impl Exchange<'_> {
+    fn remaining(self) -> Result<Duration, String> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(invalid(
+                "MCP request interrupted. Verify any external effects.",
+            ));
+        }
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(|| invalid("MCP server timed out."))
+    }
+}
+
+struct StdioClient<'a> {
     child: Child,
     to_child: Option<SyncSender<Vec<u8>>>,
     from_child: Receiver<Result<Vec<u8>, String>>,
     next_id: u64,
-    deadline: Instant,
+    exchange: Exchange<'a>,
 }
 
-impl Drop for StdioClient {
+impl Drop for StdioClient<'_> {
     fn drop(&mut self) {
         self.to_child.take();
         let pid = self.child.id() as i32;
@@ -61,8 +81,14 @@ impl Drop for StdioClient {
     }
 }
 
-impl StdioClient {
-    fn spawn(root: &Path, program: &str, args: &[String]) -> Result<Self, String> {
+impl<'a> StdioClient<'a> {
+    fn spawn(
+        root: &Path,
+        program: &str,
+        args: &[String],
+        exchange: Exchange<'a>,
+    ) -> Result<Self, String> {
+        exchange.remaining()?;
         if !Path::new(program).is_absolute() {
             return Err(invalid("MCP program must be an absolute path."));
         }
@@ -177,11 +203,12 @@ impl StdioClient {
             to_child: Some(to_write),
             from_child: line_rx,
             next_id: 0,
-            deadline: Instant::now() + REQUEST_TIMEOUT,
+            exchange,
         })
     }
 
     fn send(&self, value: &Value) -> Result<(), String> {
+        self.exchange.remaining()?;
         let mut bytes = serde_json::to_vec(value).map_err(|_| invalid("Invalid MCP message."))?;
         if bytes.len() > MAX_LINE_BYTES {
             return Err(invalid("MCP request is too large."));
@@ -199,15 +226,15 @@ impl StdioClient {
         let id = self.next_id;
         self.send(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
         loop {
-            let remaining = self
-                .deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(|| invalid("MCP server timed out."))?;
-            let line = self
+            let remaining = self.exchange.remaining()?;
+            let line = match self
                 .from_child
-                .recv_timeout(remaining)
-                .map_err(|_| invalid("MCP server timed out."))?
-                .map_err(|_| invalid("MCP server closed the connection."))?;
+                .recv_timeout(remaining.min(Duration::from_millis(20)))
+            {
+                Ok(Ok(line)) => line,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                _ => return Err(invalid("MCP server closed the connection.")),
+            };
             let text = std::str::from_utf8(&line)
                 .map_err(|_| invalid("MCP response is not UTF-8."))?
                 .trim();
@@ -317,30 +344,70 @@ fn http_target(target: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+// A Streamable HTTP server can leave the connection open after the result.
+// Dispatch complete events, including multi-line data, without waiting for EOF.
+#[derive(Default)]
+struct Events {
+    line: Vec<u8>,
+    data: Vec<u8>,
+    cr: bool,
+}
+
+impl Events {
+    fn push(&mut self, chunk: &[u8], expected_id: u64) -> Result<Option<Value>, String> {
+        for &byte in chunk {
+            let after_cr = self.cr;
+            self.cr = byte == b'\r';
+            if byte == b'\n' && after_cr {
+                continue;
+            }
+            if !matches!(byte, b'\r' | b'\n') {
+                self.line.push(byte);
+                continue;
+            }
+            if let Some(field) = self.line.strip_prefix(b"data:") {
+                self.data
+                    .extend_from_slice(field.strip_prefix(b" ").unwrap_or(field));
+                self.data.push(b'\n');
+            } else if self.line.is_empty() && !self.data.is_empty() {
+                let value: Value = serde_json::from_slice(&self.data)
+                    .map_err(|_| invalid("Malformed MCP event."))?;
+                self.data.clear();
+                if value["jsonrpc"] == "2.0"
+                    && value["method"].is_null()
+                    && value["id"].as_u64() == Some(expected_id)
+                {
+                    if !value["error"].is_null() {
+                        return Err(invalid("MCP server reported an error."));
+                    }
+                    return Ok(Some(value["result"].clone()));
+                }
+            }
+            self.line.clear();
+        }
+        Ok(None)
+    }
+}
+
 fn http_post(
     target: &str,
     session: &mut Option<reqwest::header::HeaderValue>,
     payload: &Value,
     expected_id: u64,
-    deadline: Instant,
+    exchange: Exchange<'_>,
 ) -> Result<Value, String> {
     let client = crate::provider::client().map_err(|_| invalid("MCP client unavailable."))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| invalid("MCP runtime unavailable."))?;
+    let runtime =
+        crate::provider::Endpoint::runtime().map_err(|_| invalid("MCP runtime unavailable."))?;
     let body = serde_json::to_vec(payload).map_err(|_| invalid("Invalid MCP message."))?;
     if body.len() > 1024 * 1024 {
         return Err(invalid("MCP request is too large."));
     }
-    let target = target.to_owned();
-    let deadline_remaining = deadline
-        .checked_duration_since(Instant::now())
-        .ok_or_else(|| invalid("MCP server timed out."))?;
+    let deadline_remaining = exchange.remaining()?;
     runtime.block_on(async move {
         let send = async {
             let mut request = client
-                .post(&target)
+                .post(target)
                 .header("content-type", "application/json")
                 .header("accept", "application/json, text/event-stream");
             if let Some(id) = session.as_ref() {
@@ -376,40 +443,29 @@ fn http_post(
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.contains("text/event-stream"));
             let mut bytes = Vec::new();
+            let mut events = Events::default();
+            let mut remaining = MAX_RESPONSE_BYTES;
             while let Some(chunk) = res
                 .chunk()
                 .await
                 .map_err(|_| invalid("MCP response failed."))?
             {
-                if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                    return Err(invalid("MCP response is too large."));
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            let text =
-                String::from_utf8(bytes).map_err(|_| invalid("MCP response is not UTF-8."))?;
-            if sse {
-                for line in text.lines() {
-                    let Some(data) = line.strip_prefix("data:") else {
-                        continue;
-                    };
-                    let Ok(value) = serde_json::from_str::<Value>(data.trim()) else {
-                        continue;
-                    };
-                    if value["jsonrpc"] == "2.0"
-                        && value["method"].is_null()
-                        && value["id"].as_u64() == Some(expected_id)
-                    {
-                        if !value["error"].is_null() {
-                            return Err("MCP server reported an error.".into());
-                        }
-                        return Ok(value["result"].clone());
+                remaining = remaining
+                    .checked_sub(chunk.len())
+                    .ok_or("MCP response is too large.")?;
+                if sse {
+                    if let Some(result) = events.push(&chunk, expected_id)? {
+                        return Ok(result);
                     }
+                } else {
+                    bytes.extend_from_slice(&chunk);
                 }
+            }
+            if sse {
                 Err("MCP stream ended without a result.".into())
             } else {
-                let value: Value =
-                    serde_json::from_str(&text).map_err(|_| invalid("Malformed MCP response."))?;
+                let value: Value = serde_json::from_slice(&bytes)
+                    .map_err(|_| invalid("Malformed MCP response."))?;
                 if !value["error"].is_null() {
                     return Err("MCP server reported an error.".into());
                 }
@@ -422,9 +478,13 @@ fn http_post(
                 Ok(value["result"].clone())
             }
         };
-        tokio::time::timeout(deadline_remaining, send)
-            .await
-            .map_err(|_| invalid("MCP server timed out."))?
+        tokio::select! {
+            biased;
+            _ = crate::provider::cancelled(exchange.cancel) =>
+                Err(invalid("MCP request interrupted. Verify any external effects.")),
+            result = tokio::time::timeout(deadline_remaining, send) =>
+                result.map_err(|_| invalid("MCP server timed out."))?,
+        }
     })
 }
 
@@ -443,7 +503,7 @@ fn negotiate(result: &Value) -> Result<(), String> {
 
 fn http_initialize(
     target: &str,
-    deadline: Instant,
+    exchange: Exchange<'_>,
 ) -> Result<Option<reqwest::header::HeaderValue>, String> {
     let mut session = None;
     let result = http_post(
@@ -457,7 +517,7 @@ fn http_initialize(
             }
         }),
         1,
-        deadline,
+        exchange,
     )?;
     negotiate(&result)?;
     http_post(
@@ -465,7 +525,7 @@ fn http_initialize(
         &mut session,
         &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         0,
-        deadline,
+        exchange,
     )?;
     Ok(session)
 }
@@ -476,24 +536,24 @@ fn http_request(
     id: u64,
     method: &str,
     params: Value,
-    deadline: Instant,
+    exchange: Exchange<'_>,
 ) -> Result<Value, String> {
     http_post(
         target,
         session,
         &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
         id,
-        deadline,
+        exchange,
     )
 }
 
-fn http_tools(target: &str, deadline: Instant) -> Result<Vec<Value>, String> {
+fn http_tools(target: &str, exchange: Exchange<'_>) -> Result<Vec<Value>, String> {
     let target = http_target(target)?;
-    let mut session = http_initialize(&target, deadline)?;
+    let mut session = http_initialize(&target, exchange)?;
     let mut params = json!({});
     let mut tools = Vec::new();
     for id in 3..7 {
-        let page = http_request(&target, &mut session, id, "tools/list", params, deadline)?;
+        let page = http_request(&target, &mut session, id, "tools/list", params, exchange)?;
         let list = page["tools"].as_array().ok_or("Malformed MCP tool list.")?;
         tools.extend(
             list.iter()
@@ -519,7 +579,11 @@ pub fn check_http(store: &Store, project: &str, id: &str) -> Result<Vec<String>,
         .into_iter()
         .find(|row| row.0 == id && row.2 == "http")
         .ok_or("Enable this HTTP server before checking it.")?;
-    Ok(http_tools(&target, Instant::now() + REQUEST_TIMEOUT)?
+    let exchange = Exchange {
+        deadline: Instant::now() + REQUEST_TIMEOUT,
+        cancel: &AtomicBool::new(false),
+    };
+    Ok(http_tools(&target, exchange)?
         .iter()
         .filter_map(|tool| definition(&name, tool).map(|item| item.name))
         .collect())
@@ -583,7 +647,12 @@ fn definition(server: &str, tool: &Value) -> Option<ToolDefinition> {
 /// Discover tools exposed by enabled MCP servers. Unreachable or malformed
 /// servers contribute no tools; their failures never expose partial schemas.
 /// The whole discovery pass shares one bounded deadline.
-pub fn definitions(store: &Store, project: &str, root: &Path) -> Vec<ToolDefinition> {
+pub fn definitions(
+    store: &Store,
+    project: &str,
+    root: &Path,
+    cancel: &AtomicBool,
+) -> Vec<ToolDefinition> {
     let mut out = Vec::new();
     let Ok(servers) = configs(store, project) else {
         return out;
@@ -592,20 +661,23 @@ pub fn definitions(store: &Store, project: &str, root: &Path) -> Vec<ToolDefinit
     let limit = 32 - tools::definitions().len();
     for server in servers {
         let now = Instant::now();
-        if now >= overall || out.len() >= limit {
+        if now >= overall || out.len() >= limit || cancel.load(Ordering::Acquire) {
             break;
         }
         let mut found = Vec::new();
-        let deadline = (now + REQUEST_TIMEOUT).min(overall);
+        let exchange = Exchange {
+            deadline: (now + REQUEST_TIMEOUT).min(overall),
+            cancel,
+        };
         match server.transport.as_str() {
             "stdio" => {
                 let Ok(args) = parse_args(&server.args) else {
                     continue;
                 };
-                let Ok(mut client) = StdioClient::spawn(root, &server.target, &args) else {
+                let Ok(mut client) = StdioClient::spawn(root, &server.target, &args, exchange)
+                else {
                     continue;
                 };
-                client.deadline = deadline;
                 if client.initialize().is_err() {
                     continue;
                 }
@@ -614,7 +686,7 @@ pub fn definitions(store: &Store, project: &str, root: &Path) -> Vec<ToolDefinit
                 }
             }
             "http" => {
-                if let Ok(tools) = http_tools(&server.target, deadline) {
+                if let Ok(tools) = http_tools(&server.target, exchange) {
                     found = tools;
                 }
             }
@@ -702,6 +774,7 @@ pub fn call_tool(
     root: &Path,
     tool: &str,
     arguments: &Value,
+    cancel: &AtomicBool,
 ) -> Result<String, String> {
     if !arguments.is_object() {
         return Err("MCP arguments must be a JSON object.".into());
@@ -710,25 +783,27 @@ pub fn call_tool(
     let raw_tool = tool
         .strip_prefix(&format!("mcp__{name}__"))
         .ok_or_else(|| "MCP tool is not available.".to_string())?;
-    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let exchange = Exchange {
+        deadline: Instant::now() + REQUEST_TIMEOUT,
+        cancel,
+    };
     let result = match transport.as_str() {
         "stdio" => {
             let args = parse_args(&args)?;
-            let mut client = StdioClient::spawn(root, &target, &args)?;
-            client.deadline = deadline;
+            let mut client = StdioClient::spawn(root, &target, &args, exchange)?;
             client.initialize()?;
             client.call_tool(raw_tool, arguments.clone())?
         }
         "http" => {
             let target = http_target(&target)?;
-            let mut session = http_initialize(&target, deadline)?;
+            let mut session = http_initialize(&target, exchange)?;
             http_request(
                 &target,
                 &mut session,
                 3,
                 "tools/call",
                 json!({"name": raw_tool, "arguments": arguments}),
-                deadline,
+                exchange,
             )?
         }
         _ => return Err("Unsupported MCP transport.".into()),
@@ -771,6 +846,19 @@ pub fn validate_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_result_handles_partial_utf8_and_matching_errors() {
+        let mut events = Events::default();
+        let frame = "data: {\"jsonrpc\":\"2.0\",\r\ndata: \"id\":3,\"result\":\"🌙\"}\r\n\r";
+        for byte in &frame.as_bytes()[..frame.len() - 1] {
+            assert!(events.push(&[*byte], 3).unwrap().is_none());
+        }
+        assert_eq!(events.push(b"\r", 3).unwrap(), Some(json!("🌙")));
+        let error = b"data: {\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-1}}\n\n";
+        assert!(Events::default().push(error, 3).is_err());
+    }
+
     #[test]
     fn requires_tools_and_supported_version() {
         let mut response = json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}}});
