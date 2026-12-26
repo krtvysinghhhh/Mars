@@ -68,7 +68,7 @@ impl Model<'_> {
                 }
                 let mut content = run_read(root, &action.name, &action.validate()?)?;
                 if content.len() > 4096 {
-                    content.truncate(content.floor_char_boundary(4096));
+                    tools::truncate_utf8(&mut content, 4096);
                     content.push_str("\n[excerpt]");
                 }
                 results.push(ToolResult {

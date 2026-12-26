@@ -111,11 +111,18 @@ impl ToolCall {
     }
 }
 
+pub(crate) fn truncate_utf8(text: &mut String, limit: usize) {
+    let mut end = limit.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+}
+
 impl ToolResult {
     pub fn bounded(mut self) -> Self {
         if self.content.len() > MAX_TOOL_RESULT_BYTES {
-            self.content
-                .truncate(self.content.floor_char_boundary(MAX_TOOL_RESULT_BYTES));
+            truncate_utf8(&mut self.content, MAX_TOOL_RESULT_BYTES);
             self.content.push_str("\n[result truncated]");
             self.is_error = true;
         }

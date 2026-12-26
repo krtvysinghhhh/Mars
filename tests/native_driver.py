@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Replay the native request protocol on hosts without SwiftUI."""
 import base64
 import json
@@ -9,6 +8,7 @@ from pathlib import Path
 _, path, provider = sys.argv
 binary = Path(__file__).resolve().parents[1] / "target/release/mars-core"
 db = ["db", path, "demo"]
+usage = {"input": 5, "output": 3, "total": 8, "cache_read": None, "cache_write": None}
 chat = ["chat", path, "demo", "session", provider, "fixture"]
 
 
@@ -27,7 +27,7 @@ def run(args, data="", interrupt=False):
     else:
         result = subprocess.run(command, input=frame, capture_output=True, check=True, timeout=8)
         if args[0] in ("chat", "ask"):
-            assert json.loads(result.stderr) == dict(input=5, output=3, total=8, cache_read=None, cache_write=None)
+            assert json.loads(result.stderr) == usage
             return result.stdout.decode()  # Native chat is a byte stream, not a line protocol.
         return result.stdout.decode().strip()
 
@@ -39,7 +39,7 @@ def run_v2(args, options, data="", images=()):
     frame += len(prompt).to_bytes(4, "big") + prompt
     for code, image in images:
         frame += bytes([code]) + len(image).to_bytes(4, "big") + image
-    return subprocess.run([binary, "--native"], input=frame, capture_output=True, timeout=8)
+    return subprocess.run([binary, "--native"], input=frame, capture_output=True, timeout=8, check=False)
 
 
 run(["init", path])
@@ -56,7 +56,7 @@ assert run(["ask", provider, "fixture"], "review\n\n" + copy) == "reply 🌙"
 assert run(["ask", provider, "fixture"], "whitespace") == "  indented 🌙\n\n"
 header = json.dumps(["mars.v1", "", "ask", provider, "fixture"]).encode()
 frame = len(header).to_bytes(4, "big") + header + b"tool block"
-blocked = subprocess.run([binary, "--native"], input=frame, capture_output=True, timeout=8)
+blocked = subprocess.run([binary, "--native"], input=frame, capture_output=True, timeout=8, check=False)
 assert blocked.returncode == 1 and blocked.stdout.decode() == "reply 🌙"
 assert json.loads(blocked.stderr) == {
     "version": "mars.v1", "kind": "tool_blocked",
@@ -67,7 +67,7 @@ assert json.loads(blocked.stderr) == {
 bounded = run_v2(["ask", provider, "fixture"], ['--limits={"context":8,"output":4}'], "hello")
 assert bounded.returncode == 0 and bounded.stdout.decode() == "reply 🌙"
 report = json.loads(bounded.stderr)
-assert dict(input=5, output=3, total=8, cache_read=None, cache_write=None) == {
+assert usage == {
     key: report[key] for key in ("input", "output", "total", "cache_read", "cache_write")
 }
 assert report["estimate"] == {
@@ -115,7 +115,7 @@ staged = json.loads(run(["image", str(root), "pixel.png"]))
 assert staged["mime"] == "image/png" and staged["bytes"] == len(pixel)
 assert base64.b64decode(staged["base64"]) == pixel
 bad_header = json.dumps(["image", str(root), "../pixel.png"]).encode()
-bad = subprocess.run([binary, "--native"],
+bad = subprocess.run([binary, "--native"], check=False,
                      input=len(bad_header).to_bytes(4, "big") + bad_header,
                      capture_output=True, timeout=8)
 assert bad.returncode == 1 and bad.stdout == b""
@@ -146,7 +146,7 @@ def run_agent(args, data=""):
     if data:
         prompt = data.encode()
         frame += len(prompt).to_bytes(4, "big") + prompt
-    return subprocess.run([binary, "--native"], input=frame, capture_output=True, timeout=15)
+    return subprocess.run([binary, "--native"], input=frame, capture_output=True, timeout=15, check=False)
 
 
 workspace = root / "agent-ws"

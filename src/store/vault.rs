@@ -525,6 +525,22 @@ fn live_journal_is_private_and_uncommitted_writes_roll_back() {
     let marker = "sensitive-journal-record";
     store.create("p", "s", "test").unwrap();
     store.append("p", "s", "user", marker).unwrap();
+    // Reproduce a v5 vault before first unlock by the new client.
+    store
+        .0
+        .execute_batch(
+            "ALTER TABLE agent_call DROP COLUMN restored;
+        ALTER TABLE agent_call DROP COLUMN checkpoint;
+        ALTER TABLE agent_run DROP COLUMN compacted;
+        ALTER TABLE agent_run DROP COLUMN estimated;
+        ALTER TABLE agent_run DROP COLUMN instructions;
+        PRAGMA user_version=5;",
+        )
+        .unwrap();
+    drop(store);
+    let mut store = Store::unlock(&path, &key).unwrap();
+    assert_eq!(validate(&store.0).unwrap(), 6);
+    assert_eq!(store.message("p", 1).unwrap(), marker);
     {
         let tx = store.0.transaction().unwrap();
         tx.execute("UPDATE message SET body='uncommitted'", [])

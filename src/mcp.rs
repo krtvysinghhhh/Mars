@@ -600,7 +600,7 @@ fn format_result(result: &Value) -> Result<String, String> {
     let mut text = parts.join("\n");
     let mut truncated = false;
     if text.len() > tools::MAX_TOOL_RESULT_BYTES {
-        text.truncate(text.floor_char_boundary(tools::MAX_TOOL_RESULT_BYTES));
+        tools::truncate_utf8(&mut text, tools::MAX_TOOL_RESULT_BYTES);
         text.push_str("\n[result truncated]");
         truncated = true;
     }
