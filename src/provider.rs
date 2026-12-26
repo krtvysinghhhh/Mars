@@ -78,8 +78,11 @@ pub enum Format {
     Claude,
     Gemini,
 }
+const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 pub struct Endpoint {
     url: String,
+    effort: Option<String>,
     format: Format,
 }
 static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
@@ -172,7 +175,11 @@ impl Endpoint {
             "perplexity" => "https://api.perplexity.ai/chat/completions".into(),
             _ => return Err(Error::Invalid),
         };
-        Ok(Self { url, format })
+        Ok(Self {
+            url,
+            format,
+            effort: None,
+        })
     }
     pub fn local(port: u16) -> Result<Self, Error> {
         if port == 0 {
@@ -181,6 +188,7 @@ impl Endpoint {
         Ok(Self {
             url: format!("http://127.0.0.1:{port}/v1/chat/completions"),
             format: Format::Chat,
+            effort: None,
         })
     }
     pub fn custom(url: &str) -> Result<Self, Error> {
@@ -191,7 +199,20 @@ impl Endpoint {
         Ok(Self {
             url: uri.to_string(),
             format: Format::Chat,
+            effort: None,
         })
+    }
+    pub fn with_effort(mut self, effort: Option<&str>) -> Result<Self, Error> {
+        if let Some(value) = effort {
+            if self.url != "https://openrouter.ai/api/v1/chat/completions" {
+                return Err(Error::Invalid);
+            }
+            if !EFFORTS.contains(&value) {
+                return Err(Error::Invalid);
+            }
+            self.effort = Some(value.to_owned());
+        }
+        Ok(self)
     }
     pub fn is_local(&self) -> bool {
         self.url.starts_with("http://127.0.0.1:")
@@ -259,6 +280,9 @@ impl Endpoint {
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         let req = self.authenticate(client()?.post(&self.url), key)?;
         let mut body = payload(self.format, model, prompt, history)?;
+        if let Some(effort) = &self.effort {
+            body["reasoning"] = json!({"effort":effort});
+        }
         if self.url == "https://api.openai.com/v1/chat/completions" {
             body["stream_options"] = json!({"include_usage":true});
         }
@@ -641,4 +665,18 @@ fn reported_usage_is_cumulative_and_separate_from_text() {
         (chat.input, chat.output, chat.total),
         (Some(10), Some(4), Some(14))
     );
+}
+
+#[test]
+fn effort_stays_on_selected_protocol() {
+    for provider in ["openrouter", "gemini", "local:8080", "anthropic"] {
+        let endpoint = Endpoint::named(provider, "model").unwrap();
+        assert!(endpoint.effort.is_none());
+        let configured = endpoint.with_effort(Some("medium"));
+        assert_eq!(configured.is_ok(), provider == "openrouter");
+    }
+    assert!(Endpoint::named("openrouter", "model")
+        .unwrap()
+        .with_effort(Some("invalid"))
+        .is_err());
 }

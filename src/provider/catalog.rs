@@ -124,6 +124,15 @@ fn parse(format: Format, data: &[u8]) -> Result<BTreeMap<String, Value>, Error> 
                     }
                 }
             }
+            if let Some(levels) = row["reasoning"]["supported_efforts"].as_array() {
+                let allowed: Vec<_> = super::EFFORTS
+                    .iter()
+                    .filter(|level| levels.iter().any(|v| v.as_str() == Some(**level)))
+                    .collect();
+                if !allowed.is_empty() {
+                    metadata.insert("efforts".into(), serde_json::json!(allowed));
+                }
+            }
             if let Some(inputs) = row["architecture"]["input_modalities"].as_array() {
                 for field in ["image", "file"] {
                     if inputs.iter().any(|v| v == field) {
@@ -183,4 +192,12 @@ fn only_expose_explicit_catalog_metadata() {
         serde_json::json!({"context":8192,"tools":true,"reasoning":true,"image":true})
     );
     assert_eq!(rows["bare"], serde_json::json!({}));
+}
+
+#[test]
+fn only_list_explicit_known_efforts() {
+    let input = br#"{"data":[{"id":"a","reasoning":{"supported_efforts":["high","bad","high"]}},{"id":"b"}]}"#;
+    let rows = parse(Format::Chat, input).unwrap();
+    assert_eq!(rows["a"]["efforts"], serde_json::json!(["high"]));
+    assert!(rows["b"].get("efforts").is_none());
 }

@@ -300,12 +300,24 @@ class Vault(unittest.TestCase):
         self.assertNotEqual(failure.returncode, 0)
         self.assertNotIn(MARK.encode(), failure.stderr)
         self.assertNotEqual(send(["--token", "models", "local"], b"\x00\x04test").returncode, 0)
-        # A malformed header is rejected locally before any network traffic.
+        # A malformed token must be rejected before a new prompt or draft is stored.
+        self.db("append", "s", "user", data=MARK)
+        before = self.db("history", "s")
         command = ["--vault", "--token", "chat", str(self.path), "p", "s", "openai", "fixture"]
         response = send(command, self.key + b"\x00\x03x\ny" + MARK.encode())
         self.assertNotEqual(response.returncode, 0)
         self.assertEqual(self.db("history", "s")[0][2], MARK)
+        self.assertEqual(self.db("history", "s"), before)
+        self.assertIsNone(self.db("draft", "s"))
+        self.assertIn(b"Invalid credential", response.stderr)
         self.assertNotIn(MARK.encode(), response.stderr)
+        for level, target in [("high", "openai"), ("invalid", "openrouter")]:
+            header = ["mars.v1", target, "--effort="+level, *command[:-2], target, "fixture"]
+            response = send(header, self.key + b"\x00\x03key" + MARK.encode())
+            self.assertNotEqual(response.returncode, 0)
+            self.assertIn(b"reasoning", response.stderr)
+            self.assertEqual(self.db("history", "s"), before)
+            self.assertIsNone(self.db("draft", "s"))
 
     def test_foreign_table_is_not_silently_dropped(self):
         self.legacy()

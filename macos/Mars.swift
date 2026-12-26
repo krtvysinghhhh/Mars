@@ -369,6 +369,7 @@ final class Runner: ObservableObject {
     struct ModelInfo: Codable {
         let context, input, output: Int?
         let tools, structured, reasoning, image, file: Bool?
+        let efforts: [String]?
         var description: String {
             var labels = [String]()
             if let context { labels.append("Context \(context)") }
@@ -406,6 +407,7 @@ final class Runner: ObservableObject {
     }
     @Published var slot: ProviderAccount.Slot = ModelRoute.defaultSlot
     @Published var catalogStatus = ""
+    @Published var reasoningEffort = ""
     @Published var catalogAccount: ProviderAccount?
     func restoreModels(_ provider: String) {
         guard !active else { return }
@@ -458,6 +460,7 @@ final class Runner: ObservableObject {
     @Published var models: [String] = []
     func clearCatalog() {
         catalogStatus = ""
+        reasoningEffort = ""
         catalogAccount = nil
         models = []
         modelInfo = [:]
@@ -632,7 +635,16 @@ final class Runner: ObservableObject {
             withUnsafeBytes(of: &length) { secrets.append(contentsOf: $0) }
             secrets.append(contentsOf: token.utf8)
         }
-        guard let header = try? JSONEncoder().encode(["mars.v1", cloud ?? ""] + flags + args), header.count <= 65536 else {
+        var envelope = ["mars.v1", cloud ?? ""]
+        if cloud == "openrouter", op == "chat" || op == "ask", !reasoningEffort.isEmpty {
+            guard catalogAccount == account, args.count > (op == "chat" ? 5 : 2),
+                  modelInfo[args[op == "chat" ? 5 : 2]]?.efforts?.contains(reasoningEffort) == true else {
+                errorText = "Refresh the model list and select a supported reasoning effort."
+                return
+            }
+            envelope.append("--effort=" + reasoningEffort)
+        }
+        guard let header = try? JSONEncoder().encode(envelope + flags + args), header.count <= 65536 else {
             output = "Request metadata too large."
             return
         }
@@ -2099,6 +2111,7 @@ struct Workspace: View {
             if section == "Chat" && !runner.active { loadConversation() }
         }
         .onChange(of: [provider, model, project, session, section]) { _ in
+            runner.reasoningEffort = ""
             runner.clearAttachment()
             runner.usage = ""
             if mode == .history { mode = .prompt }
@@ -2875,6 +2888,13 @@ struct Workspace: View {
                 .padding(10)
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 .frame(maxWidth: DesignTokens.composerWidth)
+            }
+            if provider == "openrouter", let efforts = runner.modelInfo[model]?.efforts, !efforts.isEmpty {
+                Picker("Reasoning effort", selection: $runner.reasoningEffort) {
+                    Text("Provider default").tag("")
+                    ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
+                }.frame(maxWidth: DesignTokens.composerWidth)
+                    .disabled(runner.active).onChange(of: runner.reasoningEffort) { _ in network = false }
             }
             if remote.contains(provider) {
                 HStack {

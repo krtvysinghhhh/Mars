@@ -105,6 +105,7 @@ fn usage_report(usage: mars_core::provider::Usage) {
 fn run() -> Result<(), String> {
     let mut args: Vec<String> = env::args().skip(1).collect();
     let native = args == ["--native"];
+    let mut effort = None;
     if native {
         let n = u32::from_be_bytes(*secret::<4>()?) as usize;
         if !(1..=65536).contains(&n) {
@@ -118,6 +119,9 @@ fn run() -> Result<(), String> {
         // Legacy local callers use an unversioned array. New clients bind the
         // credential destination to the operation before we read any secret.
         if args.first().is_some_and(|s| s.starts_with("mars.")) {
+            if args.get(2).is_some_and(|s| s.starts_with("--effort=")) {
+                effort = Some(args.remove(2).split_off(9));
+            }
             let [version, destination, rest @ ..] = args.as_slice() else {
                 return Err("Incomplete native envelope".into());
             };
@@ -130,6 +134,11 @@ fn run() -> Result<(), String> {
                 rest
             };
             if rest.first().is_some_and(|s| s == "--token") {
+                if effort.is_some()
+                    && (destination != "openrouter" || rest.get(1).is_some_and(|s| s == "models"))
+                {
+                    return Err("Unsupported reasoning option".into());
+                }
                 let route = match rest.get(1).map(String::as_str) {
                     Some("chat") => rest.get(5),
                     Some("ask" | "models") => rest.get(2),
@@ -138,7 +147,7 @@ fn run() -> Result<(), String> {
                 if destination.is_empty() || route != Some(destination) {
                     return Err("Credential destination mismatch".into());
                 }
-            } else if !destination.is_empty() {
+            } else if !destination.is_empty() || effort.is_some() {
                 return Err("Missing route credential".into());
             }
             args.drain(..2);
@@ -217,7 +226,9 @@ fn run() -> Result<(), String> {
         }
         ["chat", path, p, s, provider, model]
         | ["chat", path, p, s, provider, model, "--history"] => {
-            let endpoint = Endpoint::named(provider, model).map_err(|_| "Unknown destination")?;
+            let endpoint = Endpoint::named(provider, model)
+                .and_then(|ep| ep.with_effort(effort.as_deref()))
+                .map_err(|_| "Unknown destination or reasoning option")?;
             let key = credential(provider, &endpoint, piped)?;
             let request = input()?;
             let mut db = storage(path, private)?;
@@ -307,8 +318,9 @@ fn run() -> Result<(), String> {
             println!("{}",json!(ids));
         }
         ["ask", provider, model] => {
-            let endpoint =
-                Endpoint::named(provider, model).map_err(|_| "Invalid provider or model")?;
+            let endpoint = Endpoint::named(provider, model)
+                .and_then(|ep| ep.with_effort(effort.as_deref()))
+                .map_err(|_| "Invalid provider or model")?;
             let key = credential(provider, &endpoint,piped)?;
             let cancel = AtomicBool::new(false);
             let mut out = io::stdout().lock();
@@ -460,6 +472,9 @@ fn main() {
         if native
             && !e.starts_with("Request failed: ")
             && !e.starts_with("Model discovery failed: ")
+            && e != "Invalid credential"
+            && e != "Unsupported reasoning option"
+            && e != "Unknown destination or reasoning option"
             && e != VAULT_FAILURE
         {
             eprintln!("Operation failed. Check storage, permissions and input.");

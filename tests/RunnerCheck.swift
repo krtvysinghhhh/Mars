@@ -2,8 +2,6 @@ import Foundation
 import Darwin
 import SwiftUI
 import AppKit
-import SwiftUI
-import AppKit
 
 // Built separately from the app. Only a disposable database and loopback are used.
 @main
@@ -11,6 +9,10 @@ struct RunnerCheck {
     @MainActor
     static func main() async throws {
         signal(SIGPIPE, SIG_IGN)
+        if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--bonsai" {
+            try await bonsai(port: CommandLine.arguments[2], model: CommandLine.arguments[3])
+            return
+        }
         if CommandLine.arguments.contains("--snapshots") {
             try await snapshots()
             return
@@ -380,5 +382,52 @@ extension RunnerCheck {
             print("Native capture", name, bitmap.pixelsWide, bitmap.pixelsHigh, data.count)
             window.close()
         }
+    }
+}
+
+// Explicit physical regression against the user's already running loopback
+// server. Test-only vault key, fresh directory, no discovery outside this port.
+extension RunnerCheck {
+    @MainActor static func bonsai(port: String, model: String) async throws {
+        guard let route = ModelRoute.loopback(port), ModelRoute.validModel(model),
+              model.lowercased().contains("bonsai") else { throw CocoaError(.fileReadInvalidFileName) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.resolvingSymlinksInPath().appendingPathComponent("test.mars").path
+        let probe = Runner()
+        probe.run(["models", route, "details"])
+        try await finish(probe)
+        guard probe.models.contains(model) else { throw CocoaError(.fileNoSuchFile) }
+        probe.run(["init", file])
+        try await finish(probe)
+        precondition(probe.output == "Encrypted storage created.")
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let prompt = "Write one short haiku about Mars. Only return the poem."
+        Workspace.composerProbe = (prompt, route, model, file, "personal", "first")
+        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 1000, height: 700),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Workspace(home: root))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        for _ in 0..<1200 {
+            if let submitted = Workspace.composerProbeRunner, !submitted.active,
+               [.completed, .failed, .cancelled].contains(submitted.generation) { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard let submitted = Workspace.composerProbeRunner, submitted.generation == .completed,
+              Workspace.composerProbeInputAfterSend == "" else {
+            Workspace.composerProbeRunner?.stop()
+            throw CocoaError(.fileReadUnknown)
+        }
+        let reopened = Runner()
+        reopened.run(["db", file, "personal", "timeline", "first", String(Int64.max)])
+        try await finish(reopened)
+        let rows = reopened.timeline
+        precondition(rows.count == 2 && rows[0].role == "user" && rows[0].body == prompt &&
+                     rows[1].role == "assistant" && !rows[1].body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        print("Bonsai composer regression passed. Confirm the serving model separately on the physical Mac.")
     }
 }
