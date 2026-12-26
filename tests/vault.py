@@ -282,6 +282,17 @@ class Vault(unittest.TestCase):
                                   input=len(raw).to_bytes(4, "big") + raw + body)
         db = ["db", str(self.path), "p", "create", "s"]
         self.assertNotEqual(send(db).returncode, 0)
+        for header in [
+            ["mars.v2", "", "--vault", "init", str(self.path)],
+            ["mars.v1", "openai", "--token", "models", "anthropic"],
+            ["mars.v1", "openai", "--vault", "--token", "chat", str(self.path), "p", "s", "groq", "x"],
+            ["mars.v1", "openai", "models", "openai"],
+            ["mars.v1", "", "--token", "ask", "openai", "x"],
+        ]:
+            result = send(header, MARK.encode())
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(MARK.encode(), result.stderr + result.stdout)
+        self.assertEqual(send(["mars.v1", "", "--vault", "init", str(self.path)+".v1"], self.key).returncode, 0)
         self.assertFalse(self.path.exists())
         self.assertEqual(send(["--vault", "init", str(self.path)], self.key).returncode, 0)
         self.assertEqual(send(["--vault", *db], self.key + MARK.encode()).returncode, 0)

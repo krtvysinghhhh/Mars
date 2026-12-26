@@ -22,27 +22,56 @@ impl Endpoint {
     pub fn model_info(&self, key: &str) -> Result<BTreeMap<String, Value>, Error> {
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         Self::runtime()?.block_on(async {
-            let req = client()?
-                .get(self.catalog_url()?)
-                .timeout(Duration::from_secs(15));
-            let mut res = self.authenticate(req, key)?.send().await.map_err(network)?;
-            if !res.status().is_success() {
-                let status = res.status().as_u16();
-                let retry = retry_after(res.headers());
-                return Err(Error::Http(status, retry));
-            }
-            if res.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
-                return Err(Error::Oversize);
-            }
-            let mut data = Vec::new();
-            while let Some(chunk) = res.chunk().await.map_err(network)? {
-                if chunk.len() > MAX_BYTES - data.len() {
-                    return Err(Error::Oversize);
+            let url = self.catalog_url()?;
+            // OpenRouter's model list is public. Check the selected key at the
+            // same origin first and never return account metadata to the UI.
+            if url == "https://openrouter.ai/api/v1/models" {
+                let mut bytes = self
+                    .catalog_get("https://openrouter.ai/api/v1/key", key)
+                    .await?;
+                let valid = valid_router_key(&bytes);
+                zeroize::Zeroize::zeroize(&mut bytes);
+                if !valid {
+                    return Err(Error::Protocol);
                 }
-                data.extend_from_slice(&chunk);
             }
+            let data = self.catalog_get(&url, key).await?;
             parse(self.format, &data)
         })
+    }
+
+    async fn catalog_get(&self, url: &str, key: &str) -> Result<Vec<u8>, Error> {
+        let req = client()?.get(url).timeout(Duration::from_secs(15));
+        let mut res = self.authenticate(req, key)?.send().await.map_err(network)?;
+        if !res.status().is_success() {
+            let status = res.status().as_u16();
+            let retry = retry_after(res.headers());
+            return Err(Error::Http(status, retry));
+        }
+        if res.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
+            return Err(Error::Oversize);
+        }
+        let mut data = Vec::new();
+        while let Some(chunk) = res.chunk().await.map_err(network)? {
+            if chunk.len() > MAX_BYTES - data.len() {
+                return Err(Error::Oversize);
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Ok(data)
+    }
+}
+
+fn valid_router_key(data: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(data)
+        .is_ok_and(|body| body["data"]["label"].is_string())
+}
+
+#[test]
+fn router_key_response_requires_account_data() {
+    assert!(valid_router_key(br#"{"data":{"label":"fixture"}}"#));
+    for bad in ["", "{}", "null", r#"{"data":[]}"#, r#"{"error":"x"}"#] {
+        assert!(!valid_router_key(bad.as_bytes()));
     }
 }
 

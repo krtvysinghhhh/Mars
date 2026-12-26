@@ -480,7 +480,7 @@ final class Runner: ObservableObject {
             withUnsafeBytes(of: &length) { secrets.append(contentsOf: $0) }
             secrets.append(contentsOf: token.utf8)
         }
-        guard let header = try? JSONEncoder().encode(flags + args), header.count <= 65536 else {
+        guard let header = try? JSONEncoder().encode(["mars.v1", cloud ?? ""] + flags + args), header.count <= 65536 else {
             output = "Request metadata too large."
             return
         }

@@ -43,6 +43,9 @@ fn credential(
         io::stdin()
             .read_exact(&mut token)
             .map_err(|_| "Missing credential")?;
+        if !token.iter().all(u8::is_ascii_graphic) {
+            return Err("Invalid credential".into());
+        }
         return Ok(Zeroizing::new(
             std::str::from_utf8(&token)
                 .map_err(|_| "Invalid credential")?
@@ -112,6 +115,34 @@ fn run() -> Result<(), String> {
             .read_exact(&mut header)
             .map_err(|_| "Incomplete request")?;
         args = serde_json::from_slice(&header).map_err(|_| "Invalid request")?;
+        // Legacy local callers use an unversioned array. New clients bind the
+        // credential destination to the operation before we read any secret.
+        if args.first().is_some_and(|s| s.starts_with("mars.")) {
+            let [version, destination, rest @ ..] = args.as_slice() else {
+                return Err("Incomplete native envelope".into());
+            };
+            if version != "mars.v1" {
+                return Err("Unsupported native protocol".into());
+            }
+            let rest = if rest.first().is_some_and(|s| s == "--vault") {
+                &rest[1..]
+            } else {
+                rest
+            };
+            if rest.first().is_some_and(|s| s == "--token") {
+                let route = match rest.get(1).map(String::as_str) {
+                    Some("chat") => rest.get(5),
+                    Some("ask" | "models") => rest.get(2),
+                    _ => None,
+                };
+                if destination.is_empty() || route != Some(destination) {
+                    return Err("Credential destination mismatch".into());
+                }
+            } else if !destination.is_empty() {
+                return Err("Missing route credential".into());
+            }
+            args.drain(..2);
+        }
         let private = args.first().is_some_and(|s| s == "--vault");
         let operation = args
             .iter()
