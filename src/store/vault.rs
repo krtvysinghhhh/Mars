@@ -108,7 +108,7 @@ fn connect(path: &Path, key: Option<&Key>, write: bool) -> Result<Connection> {
 
 // Validation and copy use the same versioned record layout. During the
 // post-copy digest comparison a newer destination uses the older projection.
-fn layout(version: i64) -> [(i64, &'static str, &'static str, &'static str); 9] {
+fn layout(version: i64) -> [(i64, &'static str, &'static str, &'static str); 15] {
     [
         (1, "project", "id,name", "id=?1"),
         (
@@ -147,12 +147,48 @@ fn layout(version: i64) -> [(i64, &'static str, &'static str, &'static str); 9] 
             "",
         ),
         (1, "sqlite_sequence", "name,seq", ""),
+        (
+            5,
+            "agent_run",
+            "id,project_id,session_id,workspace,provider,model,prompt,limits,error,state,step,turn_id,created,updated",
+            "project_id=?1 AND session_id=?2",
+        ),
+        (
+            5,
+            "agent_step",
+            "run_id,step,role,body,calls",
+            "EXISTS(SELECT 1 FROM agent_run r WHERE r.id=run_id AND r.project_id=?1 AND r.session_id=?2)",
+        ),
+        (
+            5,
+            "agent_call",
+            "run_id,step,call_id,name,arguments,digest,state,diff,precondition,result,is_error",
+            "EXISTS(SELECT 1 FROM agent_run r WHERE r.id=run_id AND r.project_id=?1 AND r.session_id=?2)",
+        ),
+        (
+            5,
+            "policy",
+            "project_id,action,target,decision",
+            "project_id=?1 AND ?2 IS NOT NULL",
+        ),
+        (
+            5,
+            "automation",
+            "id,project_id,name,prompt,interval_seconds,next_due,enabled,created",
+            "project_id=?1 AND ?2 IS NOT NULL",
+        ),
+        (
+            5,
+            "mcp_server",
+            "id,project_id,name,transport,target,args,enabled",
+            "project_id=?1 AND ?2 IS NOT NULL",
+        ),
     ]
 }
 
 fn validate(db: &Connection) -> Result<i64> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if !(1..=4).contains(&version) {
+    if !(1..=5).contains(&version) {
         return Err("unsupported schema".into());
     }
     // Reject future or foreign tables rather than silently omit user data.
@@ -164,6 +200,8 @@ fn validate(db: &Connection) -> Result<i64> {
             | "sqlite_stat4" => (),
             "memory" | "source" | "task" if version >= 2 => (),
             "draft" | "task_event" if version >= 3 => (),
+            "agent_run" | "agent_step" | "agent_call" | "policy" | "automation" | "mcp_server"
+                if version >= 5 => {}
             _ => return Err("unknown table".into()),
         }
     }
@@ -211,10 +249,10 @@ fn transfer(
             sql.push_str(" WHERE ");
             sql.push_str(filter)
         }
-        sql.push_str(if table == "memory" {
-            " ORDER BY 1,2"
-        } else {
-            " ORDER BY 1"
+        sql.push_str(match table {
+            "memory" | "policy" => " ORDER BY 1,2",
+            "agent_step" | "agent_call" => " ORDER BY 1,2,3",
+            _ => " ORDER BY 1",
         });
         let mut query = src.prepare(&sql)?;
         let n = query.column_count();
@@ -404,7 +442,7 @@ fn write_snapshot(
     db.execute_batch("INSERT INTO search(search,rank) VALUES('integrity-check',1);")?;
     db.close().map_err(|(_, e)| e)?;
     let check = connect(&tmp, Some(key), false)?;
-    if validate(&check)? != 4 {
+    if validate(&check)? != 5 {
         return Err("invalid schema".into());
     }
     if let Some((version, digest)) = expected {
@@ -444,7 +482,7 @@ impl Store {
     fn open_once(path: &Path, key: &Key) -> Result<Self> {
         let db = connect(path, Some(key), true)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version != 4 {
+        if version != 5 {
             return Err("invalid vault version".into());
         }
         Ok(Self(db))

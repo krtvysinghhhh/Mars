@@ -1,0 +1,645 @@
+//! Workspace-scoped filesystem tools. Every operation is rooted at an
+//! explicitly canonicalized directory and pins parents with openat chains so
+//! links cannot redirect it outside that directory.
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+pub const MAX_READ_BYTES: usize = 262144;
+pub const MAX_WRITE_BYTES: usize = 131072;
+pub const MAX_DIFF_BYTES: usize = 262144;
+pub const MAX_LIST_ENTRIES: usize = 200;
+pub const MAX_SEARCH_FILES: usize = 500;
+pub const MAX_SEARCH_DEPTH: usize = 8;
+const MAX_SEARCH_FILE_BYTES: u64 = 65536;
+
+fn deny() -> io::Error {
+    io::Error::from(io::ErrorKind::PermissionDenied)
+}
+
+fn invalid() -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidInput)
+}
+
+/// Resolve and pin the explicitly chosen workspace directory.
+pub fn canonical_root(input: &str) -> io::Result<PathBuf> {
+    let path = Path::new(input);
+    if !path.is_absolute() || input.len() > 4096 || input.contains('\0') {
+        return Err(deny());
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(deny());
+    }
+    let canonical = path.canonicalize()?;
+    if canonical == Path::new("/") {
+        return Err(deny());
+    }
+    Ok(canonical)
+}
+
+fn sensitive(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with('.')
+        || ["id_rsa", "id_ed25519", "credentials", "credentials.json"].contains(&lower.as_str())
+        || [".pem", ".p12", ".key", ".pfx"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+}
+
+fn parts(relative: &str, allow_empty: bool) -> io::Result<Vec<String>> {
+    if relative.is_empty() {
+        return if allow_empty {
+            Ok(Vec::new())
+        } else {
+            Err(invalid())
+        };
+    }
+    if relative.len() > 2048 || relative.contains('\0') || relative.starts_with('/') {
+        return Err(invalid());
+    }
+    let mut out = Vec::new();
+    for component in relative.split('/') {
+        if component.is_empty()
+            || component == "."
+            || component == ".."
+            || component.len() > 255
+            || component.chars().any(|c| {
+                c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+            || sensitive(component)
+        {
+            return Err(deny());
+        }
+        out.push(component.to_owned());
+    }
+    Ok(out)
+}
+
+#[cfg(unix)]
+fn cstring(name: &str) -> io::Result<std::ffi::CString> {
+    std::ffi::CString::new(name).map_err(|_| invalid())
+}
+
+#[cfg(unix)]
+fn open_root_path(root: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let meta = std::fs::symlink_metadata(root)?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(deny());
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(root)
+}
+
+#[cfg(unix)]
+fn open_child(dir: &File, name: &str, flags: i32, mode: u32) -> io::Result<File> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let name = cstring(name)?;
+    // SAFETY: dir remains open during openat and name is NUL terminated.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, mode) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a new owned descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+#[cfg(unix)]
+fn pin_parent(root: &Path, relative: &str) -> io::Result<(File, String)> {
+    let mut components = parts(relative, false)?;
+    let leaf = components.pop().ok_or_else(invalid)?;
+    let mut dir = open_root_path(root)?;
+    for part in components {
+        dir = open_child(
+            &dir,
+            &part,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0,
+        )?;
+    }
+    Ok((dir, leaf))
+}
+
+#[cfg(unix)]
+fn pin_dir(root: &Path, relative: &str) -> io::Result<File> {
+    let mut dir = open_root_path(root)?;
+    for part in parts(relative, true)? {
+        dir = open_child(
+            &dir,
+            &part,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0,
+        )?;
+    }
+    Ok(dir)
+}
+
+#[cfg(unix)]
+fn read_open(file: File, limit: usize) -> io::Result<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > limit as u64 {
+        return Err(deny());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn exact(root: &Path, relative: &str) -> Result<Vec<u8>, String> {
+    let (parent, leaf) =
+        pin_parent(root, relative).map_err(|_| "Path is not permitted.".to_string())?;
+    let file = open_child(
+        &parent,
+        &leaf,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        0,
+    )
+    .map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            "File not found.".to_string()
+        } else {
+            "File is not readable.".to_string()
+        }
+    })?;
+    read_open(file, MAX_READ_BYTES)
+        .map_err(|_| "File exceeds the workspace limit or is not a regular file.".to_string())
+}
+
+/// Read a bounded UTF-8 file inside the workspace root.
+pub fn read_file(root: &Path, relative: &str) -> Result<String, String> {
+    let bytes = exact(root, relative)?;
+    if bytes.contains(&0) {
+        return Err("Binary files are not returned as text.".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "File is not valid UTF-8 text.".into())
+}
+
+#[cfg(unix)]
+fn dir_entries(dir: &File) -> io::Result<Vec<(String, bool, bool)>> {
+    use std::ffi::CStr;
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: dir is live; fdopendir takes ownership of the duplicate only.
+    let dup = unsafe { libc::dup(dir.as_raw_fd()) };
+    if dup < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: dup is an owned descriptor from dup().
+    let stream = unsafe { libc::fdopendir(dup) };
+    if stream.is_null() {
+        // SAFETY: dup was not consumed by fdopendir on failure.
+        unsafe { libc::close(dup) };
+        return Err(io::Error::last_os_error());
+    }
+    let mut out = Vec::new();
+    loop {
+        // SAFETY: stream is a valid DIR* until closedir.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: d_name is NUL terminated within the dirent.
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        let bytes = name.to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        let Ok(name) = std::str::from_utf8(bytes) else {
+            continue;
+        };
+        let kind = unsafe { (*entry).d_type };
+        let (is_dir, is_file) = if kind == libc::DT_DIR {
+            (true, false)
+        } else if kind == libc::DT_REG {
+            (false, true)
+        } else if kind == libc::DT_UNKNOWN {
+            // Fall back to opening the entry without following links.
+            match open_child(
+                dir,
+                name,
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                0,
+            ) {
+                Ok(file) => {
+                    let meta = file.metadata()?;
+                    (meta.is_dir(), meta.is_file())
+                }
+                Err(_) => (false, false),
+            }
+        } else {
+            (false, false)
+        };
+        out.push((name.to_owned(), is_dir, is_file));
+    }
+    // SAFETY: stream is valid and closed exactly once here.
+    unsafe { libc::closedir(stream) };
+    Ok(out)
+}
+
+/// List non-hidden, non-sensitive entries in a workspace directory.
+pub fn list_dir(root: &Path, relative: &str) -> Result<Vec<String>, String> {
+    #[cfg(unix)]
+    {
+        let dir = pin_dir(root, relative).map_err(|_| "Directory is not permitted.".to_string())?;
+        let mut entries: Vec<String> = dir_entries(&dir)
+            .map_err(|_| "Directory is not readable.".to_string())?
+            .into_iter()
+            .filter(|(name, _, _)| !sensitive(name))
+            .map(|(name, is_dir, _)| if is_dir { format!("{name}/") } else { name })
+            .collect();
+        entries.sort();
+        entries.truncate(MAX_LIST_ENTRIES);
+        Ok(entries)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (root, relative);
+        Err("Unsupported platform.".into())
+    }
+}
+
+pub fn search_text(
+    root: &Path,
+    relative: &str,
+    query: &str,
+    max_results: usize,
+) -> Result<Vec<String>, String> {
+    if query.is_empty() || query.len() > 256 || query.contains(['\n', '\r', '\0']) {
+        return Err("Search text must be 1-256 characters on one line.".into());
+    }
+    if !(1..=100).contains(&max_results) {
+        return Err("Search limit must be between 1 and 100.".into());
+    }
+    #[cfg(unix)]
+    {
+        let dir = pin_dir(root, relative).map_err(|_| "Directory is not permitted.".to_string())?;
+        let mut results = Vec::new();
+        let mut files = 0usize;
+        let mut total = 0usize;
+        walk_search(
+            &dir,
+            "",
+            query,
+            max_results,
+            &mut files,
+            &mut total,
+            &mut results,
+        )?;
+        Ok(results)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (root, relative, query, max_results);
+        Err("Unsupported platform.".into())
+    }
+}
+
+#[cfg(unix)]
+fn walk_search(
+    dir: &File,
+    prefix: &str,
+    query: &str,
+    max_results: usize,
+    files: &mut usize,
+    total: &mut usize,
+    results: &mut Vec<String>,
+) -> Result<(), String> {
+    if prefix.split('/').filter(|p| !p.is_empty()).count() > MAX_SEARCH_DEPTH {
+        return Ok(());
+    }
+    let mut entries = dir_entries(dir).map_err(|_| "Directory is not readable.".to_string())?;
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, is_dir, is_file) in entries {
+        if results.len() >= max_results || *files >= MAX_SEARCH_FILES || *total >= 131072 {
+            break;
+        }
+        if sensitive(&name) {
+            continue;
+        }
+        let relative = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if is_dir {
+            if let Ok(child) = open_child(
+                dir,
+                &name,
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0,
+            ) {
+                walk_search(&child, &relative, query, max_results, files, total, results)?;
+            }
+        } else if is_file {
+            *files += 1;
+            let Ok(file) = open_child(
+                dir,
+                &name,
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                0,
+            ) else {
+                continue;
+            };
+            if let Ok(bytes) = read_open(file, MAX_SEARCH_FILE_BYTES as usize) {
+                if bytes.contains(&0) {
+                    continue;
+                }
+                let Ok(text) = std::str::from_utf8(&bytes) else {
+                    continue;
+                };
+                for (number, line) in text.lines().enumerate() {
+                    if line.contains(query) {
+                        let hit = format!(
+                            "{relative}:{}:{}",
+                            number + 1,
+                            line.chars().take(240).collect::<String>()
+                        );
+                        *total += hit.len();
+                        results.push(hit);
+                        if results.len() >= max_results || *total >= 131072 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn precondition(bytes: Option<&[u8]>) -> String {
+    match bytes {
+        None => "absent".into(),
+        Some(bytes) => {
+            let mut hash = Sha256::new();
+            hash.update(b"present\0");
+            hash.update(bytes);
+            crate::policy::hex(&hash.finalize())
+        }
+    }
+}
+
+/// Produce a native reviewable diff and content precondition for a write.
+pub struct WritePreview {
+    pub diff: String,
+    pub precondition: String,
+}
+
+pub fn preview_write(root: &Path, relative: &str, content: &str) -> Result<WritePreview, String> {
+    let bytes = content.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_WRITE_BYTES || bytes.contains(&0) {
+        return Err(
+            "Write content must be non-empty UTF-8 text within the workspace limit.".into(),
+        );
+    }
+    parts(relative, false).map_err(|_| "Path is not permitted.".to_string())?;
+    let existing = match exact(root, relative) {
+        Ok(bytes) => Some(bytes),
+        Err(message) if message == "File not found." => None,
+        Err(message) => return Err(message),
+    };
+    if existing.as_deref() == Some(bytes) {
+        return Ok(WritePreview {
+            diff: String::new(),
+            precondition: precondition(existing.as_deref()),
+        });
+    }
+    let old = match &existing {
+        Some(old) => {
+            std::str::from_utf8(old).map_err(|_| "Existing file is not UTF-8 text.".to_string())?
+        }
+        None => "",
+    };
+    let diff = line_diff(relative, old, content)?;
+    if diff.len() > MAX_DIFF_BYTES {
+        return Err("Diff exceeds the review limit.".into());
+    }
+    Ok(WritePreview {
+        diff,
+        precondition: precondition(existing.as_deref()),
+    })
+}
+
+fn line_diff(path: &str, old: &str, new: &str) -> Result<String, String> {
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+    let mut prefix = 0;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < old_lines.len() - prefix
+        && suffix < new_lines.len() - prefix
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let old_end = old_lines.len() - suffix;
+    let new_end = new_lines.len() - suffix;
+    let mut out = String::new();
+    out.push_str(&format!("--- {path} (current)\n+++ {path} (proposed)\n"));
+    out.push_str(&format!(
+        "@@ -{},{} +{},{} @@\n",
+        if old_lines.is_empty() { 0 } else { prefix + 1 },
+        old_end.saturating_sub(prefix),
+        if new_lines.is_empty() { 0 } else { prefix + 1 },
+        new_end.saturating_sub(prefix)
+    ));
+    for line in &old_lines[prefix..old_end] {
+        out.push('-');
+        out.push_str(line);
+        if !line.ends_with('\n') {
+            out.push_str("\n\\ No newline at end of file\n");
+        }
+    }
+    for line in &new_lines[prefix..new_end] {
+        out.push('+');
+        out.push_str(line);
+        if !line.ends_with('\n') {
+            out.push_str("\n\\ No newline at end of file\n");
+        }
+    }
+    if out.len() > MAX_DIFF_BYTES {
+        return Err("Diff exceeds the review limit.".into());
+    }
+    Ok(out)
+}
+
+/// Apply a previously reviewed write only when the file still matches the
+/// approved precondition. Existing files are updated through one pinned
+/// descriptor; new files use exclusive creation.
+pub fn execute_write(
+    root: &Path,
+    relative: &str,
+    content: &str,
+    expected: &str,
+) -> Result<String, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let bytes = content.as_bytes();
+        if bytes.is_empty() || bytes.len() > MAX_WRITE_BYTES || bytes.contains(&0) {
+            return Err("Write content is not permitted.".into());
+        }
+        let (parent, leaf) =
+            pin_parent(root, relative).map_err(|_| "Path is not permitted.".to_string())?;
+        let open_existing = open_child(
+            &parent,
+            &leaf,
+            libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            0,
+        );
+        match open_existing {
+            Ok(mut file) => {
+                let meta = file
+                    .metadata()
+                    .map_err(|_| "File is not writable.".to_string())?;
+                if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_WRITE_BYTES as u64 {
+                    return Err("File is not a writable regular file.".into());
+                }
+                let mut old = Vec::with_capacity(meta.len() as usize);
+                file.read_to_end(&mut old)
+                    .map_err(|_| "File is not readable.".to_string())?;
+                if old.len() > MAX_WRITE_BYTES {
+                    return Err("File is larger than the edit limit.".into());
+                }
+                if precondition(Some(&old)) != expected {
+                    return Err(
+                        "The file changed after the diff was prepared. Review the new diff.".into(),
+                    );
+                }
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|_| "File is not writable.".to_string())?;
+                file.set_len(0)
+                    .map_err(|_| "File is not writable.".to_string())?;
+                if file.write_all(bytes).is_err() || file.sync_all().is_err() {
+                    let _ = file.set_len(0);
+                    return Err("Could not write the file completely.".into());
+                }
+                Ok(format!("Updated {relative} ({} bytes).", bytes.len()))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if expected != "absent" {
+                    return Err(
+                        "The file changed after the diff was prepared. Review the new diff.".into(),
+                    );
+                }
+                let mut file = open_child(
+                    &parent,
+                    &leaf,
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o600,
+                )
+                .map_err(|_| "Could not create the file. It may already exist.".to_string())?;
+                if file.write_all(bytes).is_err() || file.sync_all().is_err() {
+                    use std::os::unix::io::AsRawFd;
+                    if let Ok(name) = cstring(&leaf) {
+                        // SAFETY: parent and name live through unlinkat; only the new leaf is removed.
+                        unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) };
+                    }
+                    return Err("Could not write the new file completely.".into());
+                }
+                Ok(format!("Created {relative} ({} bytes).", bytes.len()))
+            }
+            Err(_) => Err("Path is not writable.".into()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (root, relative, content, expected);
+        Err("Unsupported platform.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mars-workspace-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn reads_lists_and_writes_only_inside_root() {
+        let dir = temp();
+        let root = canonical_root(dir.to_str().unwrap()).unwrap();
+        std::fs::write(dir.join("note.txt"), "one\ntwo\n").unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/other.rs"), "fn two() {}\n").unwrap();
+        let quoted = dir.join("quo'te.txt");
+        std::fs::write(&quoted, "quoted").unwrap();
+        assert_eq!(read_file(&root, "note.txt").unwrap(), "one\ntwo\n");
+        assert_eq!(read_file(&root, "quo'te.txt").unwrap(), "quoted");
+        assert!(read_file(&root, "../note.txt").is_err());
+        assert!(read_file(&root, "/etc/passwd").is_err());
+        assert!(list_dir(&root, "").unwrap().contains(&"sub/".to_string()));
+        assert_eq!(search_text(&root, "", "two", 10).unwrap().len(), 2);
+        let preview = preview_write(&root, "new.txt", "hello\n").unwrap();
+        assert!(preview.diff.contains("+hello"));
+        assert_eq!(preview.precondition, "absent");
+        assert!(execute_write(&root, "new.txt", "hello\n", "changed").is_err());
+        assert!(!dir.join("new.txt").exists());
+        assert!(execute_write(&root, "new.txt", "hello\n", &preview.precondition).is_ok());
+        assert_eq!(read_file(&root, "new.txt").unwrap(), "hello\n");
+        let second = preview_write(&root, "new.txt", "changed\n").unwrap();
+        assert!(execute_write(&root, "new.txt", "changed\n", "absent").is_err());
+        assert!(execute_write(&root, "new.txt", "changed\n", &second.precondition).is_ok());
+        assert_eq!(read_file(&root, "new.txt").unwrap(), "changed\n");
+        let same = preview_write(&root, "new.txt", "changed\n").unwrap();
+        assert!(same.diff.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_and_sensitive_names() {
+        use std::os::unix::fs::symlink;
+        let dir = temp();
+        let root = canonical_root(dir.to_str().unwrap()).unwrap();
+        let outside = temp();
+        std::fs::write(outside.join("secret.txt"), "private").unwrap();
+        symlink(outside.join("secret.txt"), dir.join("link.txt")).unwrap();
+        symlink(&outside, dir.join("escape")).unwrap();
+        assert!(read_file(&root, "link.txt").is_err());
+        assert!(read_file(&root, "escape/secret.txt").is_err());
+        assert!(list_dir(&root, "escape").is_err());
+        std::fs::write(dir.join(".env"), "secret").unwrap();
+        std::fs::write(dir.join("id_rsa"), "secret").unwrap();
+        assert!(read_file(&root, ".env").is_err());
+        assert!(read_file(&root, "id_rsa").is_err());
+        assert!(!list_dir(&root, "")
+            .unwrap()
+            .iter()
+            .any(|n| n == ".env" || n == "id_rsa"));
+        assert!(preview_write(&root, "escape/new.txt", "x").is_err());
+        assert!(preview_write(&root, "../outside.txt", "x").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+}

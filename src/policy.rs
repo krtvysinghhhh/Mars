@@ -52,6 +52,17 @@ pub fn fits(
         .try_fold(0u64, u64::checked_add)
         .is_some_and(|n| n <= available)
 }
+/// Lowercase hexadecimal encoding for local content digests.
+pub fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 15) as usize] as char);
+    }
+    out
+}
+
 /// Walk from an explicitly selected directory, pinning every component.
 #[cfg(unix)]
 pub fn preview(root: &Path, relative: &Path) -> io::Result<String> {

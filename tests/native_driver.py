@@ -139,4 +139,51 @@ with subprocess.Popen([binary, "gguf-stdin", root / "llama-cli", root / "probe.g
     finally:
         if worker.poll() is None:
             worker.kill()
+# Agent flow over the same loopback fixture: read, approved write, deny, cancel.
+def run_agent(args, data=""):
+    header = json.dumps(["mars.v2", "", '--limits={"context":128000,"output":1024,"tools":true}', "--vault", *args]).encode()
+    frame = len(header).to_bytes(4, "big") + header + b"#" * 32
+    if data:
+        prompt = data.encode()
+        frame += len(prompt).to_bytes(4, "big") + prompt
+    return subprocess.run([binary, "--native"], input=frame, capture_output=True, timeout=15)
+
+
+workspace = root / "agent-ws"
+workspace.mkdir(exist_ok=True)
+(workspace / "note.txt").write_text("agent note\n")
+assert run(db + ["create", "agent-session"]) == "true"
+agent_args = ["agent", path, "demo", "agent-session", provider, "fixture"]
+started = run_agent(agent_args + ["start", str(workspace.resolve())], "agent-write please")
+assert started.returncode == 0, started.stderr
+report = json.loads(started.stdout)
+assert report["state"] == "awaiting_approval" and len(report["pending"]) == 1, (report, started.stderr)
+assert report["pending"][0]["name"] == "write_file" and "+hello agent" in report["pending"][0]["diff"]
+assert not (workspace / "out.txt").exists()
+approved = run_agent(agent_args + ["approve", report["run"], report["pending"][0]["call_id"]])
+assert approved.returncode == 0, approved.stderr
+report = json.loads(approved.stdout)
+assert report["state"] == "completed" and "agent done" in report["text"], report
+assert (workspace / "out.txt").read_text() == "hello agent\n"
+denied_start = run_agent(agent_args + ["start", str(workspace.resolve())], "agent-deny please")
+assert denied_start.returncode == 0, denied_start.stderr
+denied = json.loads(denied_start.stdout)
+assert denied["state"] == "awaiting_approval", denied
+refused = run_agent(agent_args + ["deny", denied["run"], denied["pending"][0]["call_id"]])
+assert refused.returncode == 0, refused.stderr
+report = json.loads(refused.stdout)
+assert report["state"] == "completed" and "denied ok" in report["text"], report
+assert not (workspace / "denied.txt").exists()
+cancel_start = run_agent(agent_args + ["start", str(workspace.resolve())], "agent-cancel-run please")
+assert cancel_start.returncode == 0, cancel_start.stderr
+cancelled_run = json.loads(cancel_start.stdout)
+assert cancelled_run["state"] == "awaiting_approval", cancelled_run
+cancelled = run_agent(agent_args + ["cancel", cancelled_run["run"]])
+assert cancelled.returncode == 0, cancelled.stderr
+assert json.loads(cancelled.stdout)["state"] == "cancelled"
+assert not (workspace / "never.txt").exists()
+runs = run_agent(agent_args + ["runs"])
+assert runs.returncode == 0, runs.stderr
+assert {row["state"] for row in json.loads(runs.stdout)} == {"completed", "cancelled"}
+
 run(["verify", path])

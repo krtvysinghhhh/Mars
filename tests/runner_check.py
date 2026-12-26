@@ -23,7 +23,46 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         assert self.path == "/v1/chat/completions" and not self.headers.get("Authorization")
         messages = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
-        requests.append([message["content"] for message in messages])
+        requests.append([message.get("content") for message in messages])
+        joined = json.dumps(messages)
+        current = next((m.get("content") for m in reversed(messages) if m.get("role") == "user"), "")
+        joined = current if isinstance(current, str) else joined
+        tool_results = sum(message.get("role") == "tool" for message in messages)
+        tool = None
+        if "agent-cancel-run" in joined:
+            tool = ("write_file", {"path": "never.txt", "content": "no\n"})
+        elif "agent-write" in joined:
+            if tool_results == 0:
+                tool = ("read_file", {"path": "note.txt"})
+            elif tool_results == 1:
+                tool = ("write_file", {"path": "out.txt", "content": "hello agent\n"})
+        elif "agent-deny" in joined and tool_results == 0:
+            tool = ("write_file", {"path": "denied.txt", "content": "no\n"})
+        if tool:
+            name, call_args = tool
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            call = {"index": 0, "id": "call_agent", "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(call_args)}}
+            self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [call]}}]})}\n\n".encode())
+            self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n')
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
+        if "agent-write" in joined and tool_results >= 2:
+            text = "agent done"
+        elif "agent-deny" in joined and tool_results >= 1:
+            text = "denied ok"
+        else:
+            text = None
+        if text:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(f'data: {{"choices":[{{"delta":{{"content":"{text}"}}}}]}}\n\n'.encode())
+            self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
         complete = len(requests) != 2
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -85,7 +124,7 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 
         assert requests[:2] == [["one"], ["one", "reply 🌙", "two"]]
         # The native driver adds bounded and image requests; the Swift probe
         # adds the hosted composer request instead.
-        assert len(requests) == (6 if native else 7), requests
+        assert len(requests) == (12 if native else 13), requests
         assert len(requests[2]) == 1 and requests[3] == ["whitespace"], requests
         if native:
             assert requests[5] == ["composer probe"], requests

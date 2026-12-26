@@ -1,9 +1,14 @@
+pub mod agent;
 pub mod context;
+pub mod exec;
 pub mod image;
+pub mod mcp;
 pub mod policy;
 pub mod provider;
 mod routing;
 pub mod store;
+pub mod tools;
+pub mod workspace;
 
 #[no_mangle]
 pub extern "C" fn mars_abi_version() -> u32 {

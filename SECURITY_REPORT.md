@@ -90,3 +90,24 @@ Keychain items were created locally; test builds inject a synthetic key. The new
 `rename` operation is project-scoped, strips control/bidi characters, caps titles at
 64 characters and refuses empty results. No network listeners are added by the app;
 loopback endpoints are user-selected. Sandbox/signing gates remain open.
+
+## Agent runtime checkpoint 2026-12-26
+
+Agent runs persist on schema v5 before any side effect. Tool calls are claimed
+with a single conditional update, one active run per session is enforced by
+database index, and approved-but-unexecuted calls become `interrupted` on
+recovery rather than replaying. Workspace reads/writes pin parents with
+openat chains, reject symlinks, hidden/sensitive names, and hardlinked files,
+and re-check write preconditions on the pinned descriptor. Command execution
+is direct-argv only (no shell), with a sanitized environment, workspace cwd,
+bounded output, and process-group termination; approval previews bind the
+program's SHA-256 so a replaced binary fails closed. Write, execute, and
+external MCP calls require approval unless an exact project policy allows
+them. MCP results are labelled untrusted data for the model; repository and
+tool content can still contain instructions, so approval previews remain the
+control point. Command execution is approval-gated, not OS-sandboxed: an
+approved program runs with the user's permissions. The independent reviewer
+subagent was unavailable during this checkpoint (provider usage limit, two
+attempts); a systematic local review and the regression tests above were used
+instead. Live MCP servers and live tool-capable cloud models were not
+exercised; loopback fixtures only.

@@ -71,6 +71,34 @@ impl Limits {
     pub fn permits_image(&self) -> bool {
         self.image == Some(true)
     }
+
+    pub fn permits_tools(&self) -> bool {
+        self.tools == Some(true)
+    }
+
+    /// Serialize only explicitly advertised fields so later resumption keeps
+    /// the same fail-closed capability set.
+    pub fn to_json(&self) -> String {
+        let mut object = serde_json::Map::new();
+        if let Some(value) = self.context {
+            object.insert("context".into(), value.into());
+        }
+        if let Some(value) = self.output {
+            object.insert("output".into(), value.into());
+        }
+        for (name, value) in [
+            ("image", self.image),
+            ("file", self.file),
+            ("tools", self.tools),
+            ("structured", self.structured),
+            ("reasoning", self.reasoning),
+        ] {
+            if let Some(value) = value {
+                object.insert(name.into(), value.into());
+            }
+        }
+        Value::Object(object).to_string()
+    }
 }
 
 fn size(value: &Value) -> Result<u64, &'static str> {

@@ -369,6 +369,7 @@ final class Runner: ObservableObject {
         usage = ""
         contextEstimate = ""
         errorText = ""
+        agent = nil
         resetDraft()
         clearAttachment()
         stagedImages = []
@@ -535,6 +536,24 @@ final class Runner: ObservableObject {
         let draft: Bool
     }
     @Published private(set) var providerFailure: ProviderFailure?
+    struct PendingApproval: Decodable, Identifiable {
+        let step: Int64
+        let call_id: String
+        let name: String
+        let diff: String
+        var id: String { "\(step)-\(call_id)" }
+    }
+    struct AgentReport: Decodable {
+        let run: String
+        let state: String
+        let step: Int64
+        let text: String
+        let error: String
+        let pending: [PendingApproval]
+    }
+    @Published private(set) var agent: AgentReport?
+    func clearAgent() { agent = nil }
+    static func supportsAgent(_ info: ModelInfo?) -> Bool { info?.tools == true }
     enum Generation: Equatable {
         case idle, starting, streaming, cancelling, cancelled, failed, completed
     }
@@ -727,15 +746,21 @@ final class Runner: ObservableObject {
         }
     }
 
+    private func op_isAgent(_ args: [String]) -> Bool { args.first == "agent" }
+
     func run(_ args: [String], input: String = "", cloud: String? = nil, candidate: String? = nil, consent: CloudConsent? = nil, images: [StagedImage] = []) {
         guard !active, input.utf8.count <= 262144 else { return }
         let auxiliary = args.first == "db" && ["timeline", "sessions", "draft-state"].contains(args.dropFirst(3).first ?? "")
         if !auxiliary { errorText = ""; usage = ""; contextEstimate = ""; providerFailure = nil }
         let discovering = args.first == "models"
-        let protocolV2 = ["chat", "ask"].contains(args.first ?? "")
+        let protocolV2 = ["chat", "ask", "agent"].contains(args.first ?? "")
         if args.first == "preview" { codePreview = nil }
         if args.first == "attachment" { clearAttachment() }
         if discovering { clearCatalog() }
+        if op_isAgent(args), !images.isEmpty {
+            errorText = "Images are not sent to agent runs."
+            return
+        }
         if !images.isEmpty {
             guard protocolV2, images.count <= 4,
                   images.allSatisfy({ !$0.data.isEmpty && $0.data.count <= 8 * 1024 * 1024 && Self.imageCode($0.mime) != nil }),
@@ -744,7 +769,7 @@ final class Runner: ObservableObject {
                 return
             }
         }
-        let modelIndex = args.first == "chat" ? 5 : 2
+        let modelIndex = (args.first == "chat" || args.first == "agent") ? 5 : 2
         let selectedModel = args.indices.contains(modelIndex) ? args[modelIndex] : ""
         let advertised = protocolV2 ? modelInfo[selectedModel] : nil
         if !images.isEmpty, advertised?.image != true {
@@ -777,7 +802,7 @@ final class Runner: ObservableObject {
             let index: Int
             switch op {
             case "models", "ask": index = 1
-            case "chat": index = 4
+            case "chat", "agent": index = 4
             default: output = "Unexpected provider credential."; return
             }
             guard args.indices.contains(index), args[index] == provider else {
@@ -785,7 +810,7 @@ final class Runner: ObservableObject {
                 return
             }
         }
-        let stored = ["db", "chat", "init", "migrate", "backup", "verify", "restore"].contains(op)
+        let stored = ["db", "chat", "agent", "init", "migrate", "backup", "verify", "restore"].contains(op)
         var flags = [String]()
         var secrets = Data()
         defer { secrets.resetBytes(in: 0..<secrets.count) }
@@ -836,7 +861,7 @@ final class Runner: ObservableObject {
             secrets.append(contentsOf: token.utf8)
         }
         var envelope = [protocolV2 ? "mars.v2" : "mars.v1", cloud ?? ""]
-        if cloud == "openrouter", op == "chat" || op == "ask", !reasoningEffort.isEmpty {
+        if cloud == "openrouter", op == "chat" || op == "ask" || op == "agent", !reasoningEffort.isEmpty {
             guard catalogAccount == account, args.indices.contains(modelIndex),
                   modelInfo[selectedModel]?.efforts?.contains(reasoningEffort) == true else {
                 errorText = "Refresh the model list and select a supported reasoning effort."
@@ -895,7 +920,7 @@ final class Runner: ObservableObject {
         worker = process
         output = ""
         active = true
-        if streamText { generation = .starting }
+        if streamText || op == "agent" { generation = .starting }
         let writer = send.fileHandleForWriting
         let reader = receive.fileHandleForReading
         let diagnosticReader = diagnostics.fileHandleForReading
@@ -930,7 +955,8 @@ final class Runner: ObservableObject {
                 var last = Date.distantPast
                 // Read chunks off the UI thread. Await each refresh to bound queued work.
                 let limit = args.first == "db" ? 6 * 1048576 + 1024 :
-                    (args.first == "image" ? 12 * 1048576 + 4096 : 1048576 + 1)
+                    (args.first == "image" ? 12 * 1048576 + 4096 :
+                    (args.first == "agent" ? 8 * 1048576 + 4096 : 1048576 + 1))
                 while true {
                     let chunk = reader.availableData
                     if chunk.isEmpty { break }
@@ -962,7 +988,7 @@ final class Runner: ObservableObject {
                 return data
             }.value
             let status = await metadata.value
-            if streamText {
+            if streamText || op == "agent" {
                 if process.terminationStatus == 0 { generation = .completed }
                 else { generation = generation == .cancelling ? .cancelled : .failed }
             }
@@ -973,7 +999,7 @@ final class Runner: ObservableObject {
                 runSerial += 1
             }
             guard scopeRevision == scope else { return }
-            let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || op == "image"
+            let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || op == "image" || op == "agent"
                 || (op == "db" && args.dropFirst(3).first == "find")
             output = structured ? "" : String(decoding: data, as: UTF8.self)
             if selecting && process.terminationStatus != 0 {
@@ -982,7 +1008,7 @@ final class Runner: ObservableObject {
                 let detail: String
                 if extracting {
                     detail = "Unable to extract safe text. Check the file format, permissions and limits."
-                } else if (op == "chat" || op == "ask" || discovering),
+                } else if (op == "chat" || op == "ask" || op == "agent" || discovering),
                           let issue = try? JSONDecoder().decode(ProviderFailure.self, from: status),
                           issue.version == "mars.v1" {
                     providerFailure = issue
@@ -995,9 +1021,19 @@ final class Runner: ObservableObject {
                     errorText = "Could not update this draft. It may have changed in another window. Review it again."
                     resetDraft()
                     chatRevision += 1
-                } else if op == "chat" || op == "ask" || discovering || op == "attachments" || op == "attachment" || op == "image" || op == "db" {
+                } else if op == "chat" || op == "ask" || op == "agent" || discovering || op == "attachments" || op == "attachment" || op == "image" || op == "db" {
                     errorText = detail.isEmpty ? "The request did not complete." : detail
                     if op == "chat" { chatRevision += 1 }
+                }
+            } else if op == "agent" {
+                if let report = try? JSONDecoder().decode(AgentReport.self, from: data) {
+                    agent = report
+                    output = report.text.isEmpty ? "Agent \(report.state) (step \(report.step))." : report.text
+                    if !report.error.isEmpty { errorText = report.error }
+                    if report.state == "completed" { chatRevision += 1 }
+                } else {
+                    errorText = "Unable to read the agent result."
+                    output = errorText
                 }
             } else if op == "attachments" {
                 guard let batch = try? JSONDecoder().decode([String].self, from: data),
@@ -2279,6 +2315,8 @@ struct Workspace: View {
     @State private var bytes = ""
     enum ChatMode: Hashable { case prompt, history, temporary }
     @State private var mode: ChatMode = .prompt
+    @State private var agentMode = false
+    @AppStorage("agentWorkspace") private var agentFolder = ""
     @State private var confirmAttachment = false
     @State private var confirmRemoval = false
     @State private var projectEntry = ""
@@ -2304,6 +2342,7 @@ struct Workspace: View {
         runner.errorText = ""
         provider = name
         model = modelID
+        runner.clearAgent()
         runner.restoreModels(name)
     }
     var providerSelection: Binding<String> {
@@ -3168,7 +3207,7 @@ struct Workspace: View {
     }
     static func suggestions(for text: String) -> [String] {
         if text.first == "/", text.utf8.count <= 32 {
-            return ["/model", "/attach", "/search", "/commands", "/temporary", "/history", "/prompt", "/review", "/sidebar", "/inspector"]
+            return ["/model", "/attach", "/agent", "/search", "/commands", "/temporary", "/history", "/prompt", "/review", "/sidebar", "/inspector"]
                 .filter { $0.hasPrefix(text.lowercased()) }
         }
         if text.first == "@", text.utf8.count <= 8, !text.contains(where: { $0.isWhitespace }) {
@@ -3186,6 +3225,8 @@ struct Workspace: View {
         switch action {
         case "@history", "/history", "/prompt": return vaultExists && runner.attachment == nil
         case "/temporary": return runner.attachment == nil
+        case "/agent": return vaultExists && Runner.supportsAgent(runner.modelInfo[model])
+            && runner.attachment == nil && runner.stagedImages.isEmpty
         case "/review": return runner.attachment != nil
         default: return true
         }
@@ -3200,6 +3241,7 @@ struct Workspace: View {
         input = ""
         switch action {
         case "/model": performCommand("Choose model")
+        case "/agent": agentMode = true
         case "/search": revealSearch()
         case "/commands": showPalette = true
         case "@history", "/history": mode = .history
@@ -3315,6 +3357,16 @@ struct Workspace: View {
                 }
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
+            if agentMode { agentPanel }
+            if let report = runner.agent, !report.pending.isEmpty { approvalPanel(report) }
+            if let report = runner.agent, report.state == "running", report.pending.isEmpty {
+                HStack {
+                    Text("Agent run \(report.run) was interrupted.").font(.system(size: 12))
+                    Spacer()
+                    Button("Resume") { resumeAgent() }.font(.system(size: 12)).disabled(runner.active)
+                    Button("Cancel run") { cancelAgent() }.font(.system(size: 12)).disabled(runner.active)
+                }.frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
+            }
             completions
             ChatComposer(text: $input, isActive: runner.active, canSend: Self.exactAction(input).map { available($0) } ?? canSend, focused: $composerFocused,
                          onSend: sendFromComposer, onStop: { runner.stop() }, onAttach: attachText, onImage: chooseImage, selectedModel: model, openModels: { showModelPopover = true }) {
@@ -3340,7 +3392,8 @@ struct Workspace: View {
                     .font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
                     .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
-            Text(mode == .temporary ? "Temporary chat — nothing is saved on this Mac." :
+            Text(agentMode ? "Agent tools run only in the chosen workspace. Writes, commands and external calls need approval." :
+                 mode == .temporary ? "Temporary chat — nothing is saved on this Mac." :
                  mode == .history ? "History will be shared with \(provider) for this message." :
                  "History stays local. The selected provider receives the current prompt.")
                 .font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
@@ -3350,9 +3403,94 @@ struct Workspace: View {
     }
     var canSend: Bool {
         !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && input.utf8.count <= 262144 && ModelRoute.validModel(model) && (vaultExists || mode == .temporary)
+            && input.utf8.count <= 262144 && ModelRoute.validModel(model)
+            && (vaultExists || (!agentMode && mode == .temporary))
             && (mode == .temporary || !runner.draftAvailable)
+            && (!agentMode || (Runner.supportsAgent(runner.modelInfo[model]) && !agentFolder.isEmpty
+                && runner.attachment == nil && runner.stagedImages.isEmpty && mode != .temporary))
+            && (runner.agent?.pending.isEmpty ?? true)
             && (!remote.contains(provider) || consent != nil)
+    }
+    @ViewBuilder var agentPanel: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "wrench.and.screwdriver").foregroundColor(DesignTokens.secondaryText)
+            if agentFolder.isEmpty {
+                Text("Choose a workspace folder for agent tools.").font(.system(size: 12))
+            } else {
+                Text(agentFolder).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            if runner.modelInfo[model]?.tools != true {
+                Text("Selected model does not advertise tools.").font(.system(size: 12)).foregroundColor(.orange)
+            }
+            Button("Choose folder") { chooseAgentFolder() }.font(.system(size: 12))
+            if !agentFolder.isEmpty {
+                Button("Clear") { agentFolder = ""; consent = nil }.font(.system(size: 12))
+            }
+            Button("Off") { agentMode = false; consent = nil }.font(.system(size: 12))
+        }
+        .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
+    }
+    func approvalPanel(_ report: Runner.AgentReport) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Approval needed · run \(report.run) · step \(report.step)").font(.system(size: 12, weight: .semibold))
+            ForEach(report.pending) { pending in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(pending.name + " · " + pending.call_id).font(DesignTokens.mono)
+                    Text(pending.diff).font(DesignTokens.mono).textSelection(.enabled)
+                        .lineLimit(16).frame(maxWidth: .infinity, alignment: .leading)
+                    HStack {
+                        Button("Approve") { decideAgent(pending, approve: true) }
+                        Button("Deny", role: .destructive) { decideAgent(pending, approve: false) }
+                    }.font(.system(size: 12)).disabled(runner.active)
+                }
+            }
+            Button("Cancel run") { cancelAgent() }.font(.system(size: 12)).disabled(runner.active)
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
+    }
+    func chooseAgentFolder() {
+        guard !runner.active else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.resolvesAliases = false
+        panel.message = "Choose the trusted workspace folder agents may read, and write only after approval. No shell is used."
+        guard panel.runModal() == .OK, let url = panel.url, url.isFileURL,
+              let resolved = Darwin.realpath(url.path, nil) else { return }
+        defer { free(resolved) }
+        guard let path = String(validatingUTF8: resolved), path != "/" else { return }
+        agentFolder = path
+        consent = nil
+    }
+    func agentConsent() -> Bool {
+        guard remote.contains(provider) else { return true }
+        guard let account = ProviderAccount(provider, slot: runner.slot),
+              let approval = Runner.CloudConsent(account) else {
+            runner.errorText = "Save a key for this account or unlock Keychain first."
+            return false
+        }
+        consent = approval
+        return true
+    }
+    func decideAgent(_ pending: Runner.PendingApproval, approve: Bool) {
+        guard !runner.active, let report = runner.agent, agentConsent() else { return }
+        runner.run(["agent", db[1], project, session, provider, model,
+                    approve ? "approve" : "deny", report.run, pending.call_id],
+                   cloud: remote.contains(provider) ? provider : nil, consent: consent)
+        consent = nil
+    }
+    func cancelAgent() {
+        guard !runner.active, let report = runner.agent else { return }
+        runner.run(["agent", db[1], project, session, provider, model, "cancel", report.run])
+    }
+    func resumeAgent() {
+        guard !runner.active, let report = runner.agent, agentConsent() else { return }
+        runner.run(["agent", db[1], project, session, provider, model, "resume", report.run],
+                   cloud: remote.contains(provider) ? provider : nil, consent: consent)
+        consent = nil
     }
     @ViewBuilder var toolsMenuContent: some View {
         Button { mode = mode == .history ? .prompt : .history } label: {
@@ -3361,6 +3499,9 @@ struct Workspace: View {
         Button { mode = mode == .temporary ? .prompt : .temporary } label: {
             Label("Temporary chat", systemImage: mode == .temporary ? "checkmark" : "")
         }
+        Button { agentMode.toggle() } label: {
+            Label("Agent tools (workspace)", systemImage: agentMode ? "checkmark" : "")
+        }.disabled(runner.modelInfo[model]?.tools != true)
         Divider()
         ForEach(sections.filter { $0.name != "Chat" && $0.name != "Settings" }, id: \.name) { item in
             Button(item.name) { section = item.name }
@@ -3729,9 +3870,10 @@ struct Workspace: View {
         }
         if !model.contains(",") { entries.insert(entry, at: 0) }
 
-        let args = mode == .temporary ? ["ask", provider, model] :
-            ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : [])
-        runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent, images: runner.stagedImages)
+        let args = agentMode ? ["agent", db[1], project, session, provider, model, "start", agentFolder] :
+            (mode == .temporary ? ["ask", provider, model] :
+            ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : []))
+        runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent, images: agentMode ? [] : runner.stagedImages)
         consent = nil
         // The message is on its way; clear the composer so the next prompt
         // starts empty (a rejected send leaves the text intact).

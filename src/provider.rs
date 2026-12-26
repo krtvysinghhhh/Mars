@@ -1,6 +1,7 @@
 //! Explicit-destination streaming for text and image input parts.
 use crate::context::{plan_history, BudgetError, Limits, Plan};
 use crate::image::{encode, ImageInput, MAX_IMAGE_BYTES, MAX_IMAGE_TOTAL};
+use crate::tools::{self, ToolCall, ToolDefinition, ToolResult};
 use serde_json::{json, Value};
 use std::{
     io::BufRead,
@@ -22,6 +23,7 @@ pub enum Error {
     ToolRequested,
     Empty,
     UnsupportedImage,
+    UnsupportedTools,
     ContextOverflow,
     Cancelled,
     Provider,
@@ -60,6 +62,10 @@ impl Error {
             Error::Oversize => "Request or response exceeds the size limit. Shorten the prompt.".into(),
             Error::UnsupportedImage => {
                 "This model does not advertise image input. Choose a vision model or extract text locally."
+                    .into()
+            }
+            Error::UnsupportedTools => {
+                "This model does not advertise tool support. Choose a model with explicit tool capability."
                     .into()
             }
             Error::ContextOverflow => {
@@ -111,6 +117,30 @@ pub struct Content<'a> {
     pub prompt: &'a str,
     pub history: &'a [(String, String)],
     pub images: &'a [ImageInput],
+}
+
+/// One bounded turn of a tool-using agent conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TurnMessage {
+    User(String),
+    Assistant { text: String, calls: Vec<ToolCall> },
+    ToolResults(Vec<ToolResult>),
+}
+
+/// Explicit provider inputs for a single agent step. No remote conversation
+/// state or provider-hosted tools are referenced.
+pub struct AgentContent<'a> {
+    pub messages: &'a [TurnMessage],
+    pub history: &'a [(String, String)],
+    pub tools: &'a [ToolDefinition],
+}
+
+/// Bounded text and validated tool calls produced by one agent step.
+pub struct AgentTurn {
+    pub text: String,
+    pub calls: Vec<ToolCall>,
+    pub usage: Usage,
+    pub plan: Option<Plan>,
 }
 static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 mod catalog;
@@ -257,6 +287,15 @@ impl Endpoint {
         self.limits = limits;
         self
     }
+    /// Copy this route with a different explicit capability set.
+    pub fn with_limits_ref(&self, limits: Option<Limits>) -> Self {
+        Self {
+            url: self.url.clone(),
+            format: self.format,
+            effort: self.effort.clone(),
+            limits,
+        }
+    }
     /// Image input is permitted only when the selected model advertises it.
     pub fn supports_images(&self) -> bool {
         self.limits.as_ref().is_some_and(Limits::permits_image)
@@ -331,6 +370,93 @@ impl Endpoint {
         emit: impl FnMut(&str),
     ) -> Result<(Usage, Option<Plan>), Error> {
         Self::runtime()?.block_on(self.send(model, key, content, cancel, emit))
+    }
+    /// Run one tool-enabled step using explicit local history. Fails closed
+    /// when the selected model does not advertise tools.
+    pub fn agent_turn(
+        &self,
+        model: &str,
+        key: &str,
+        content: AgentContent<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<AgentTurn, Error> {
+        Self::runtime()?.block_on(self.send_agent(model, key, content, cancel))
+    }
+    async fn send_agent(
+        &self,
+        model: &str,
+        key: &str,
+        content: AgentContent<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<AgentTurn, Error> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
+        let req = self.authenticate(client()?.post(&self.url), key)?;
+        let (mut body, plan) = payload_agent(
+            self.format,
+            model,
+            content.messages,
+            content.history,
+            content.tools,
+            self.limits.as_ref(),
+        )?;
+        if let Some(effort) = &self.effort {
+            body["reasoning"] = json!({"effort":effort});
+        }
+        if self.url == "https://api.openai.com/v1/chat/completions" {
+            body["stream_options"] = json!({"include_usage":true});
+        }
+        let transfer = async {
+            let mut res = req.json(&body).send().await.map_err(network)?;
+            if !res.status().is_success() {
+                let status = res.status().as_u16();
+                let retry = retry_after(res.headers());
+                return Err(Error::Http(status, retry));
+            }
+            let mut parser = Parser::tooled();
+            let mut text = String::new();
+            let overflow = std::cell::Cell::new(false);
+            let mut forward = |delta: &str| {
+                if text.len() + delta.len() > 262144 {
+                    overflow.set(true);
+                    return;
+                }
+                text.push_str(delta);
+            };
+            let mut done = false;
+            while let Some(chunk) = res.chunk().await.map_err(network)? {
+                if parser.push(&chunk, self.format, cancel, &mut forward)? {
+                    done = true;
+                    break;
+                }
+                if overflow.get() {
+                    return Err(Error::Oversize);
+                }
+            }
+            if !done {
+                parser.finish(self.format, cancel, &mut forward)?;
+            }
+            if overflow.get() {
+                return Err(Error::Oversize);
+            }
+            let calls = parser.tools.take()?;
+            if calls.is_empty() && text.trim().is_empty() {
+                return Err(Error::Empty);
+            }
+            Ok(AgentTurn {
+                text,
+                calls,
+                usage: parser.usage,
+                plan,
+            })
+        };
+        tokio::select! {
+          biased;
+          _=cancelled(cancel)=>Err(Error::Cancelled),
+          r=transfer=>r
+        }
     }
     pub async fn stream_async(
         &self,
@@ -498,8 +624,16 @@ struct Parser {
     total: usize,
     cr: bool,
     started: bool,
+    allow_tools: bool,
+    tools: ToolBucket,
 }
 impl Parser {
+    fn tooled() -> Self {
+        Self {
+            allow_tools: true,
+            ..Self::default()
+        }
+    }
     fn push(
         &mut self,
         bytes: &[u8],
@@ -542,7 +676,14 @@ impl Parser {
             self.started = true
         }
         if line.is_empty() && !self.data.is_empty() {
-            let done = dispatch(format, self.data.trim(), emit, &mut self.usage)?;
+            let done = dispatch_with(
+                format,
+                self.data.trim(),
+                emit,
+                &mut self.usage,
+                self.allow_tools,
+                &mut self.tools,
+            )?;
             self.data.clear();
             return Ok(done);
         }
@@ -569,7 +710,16 @@ impl Parser {
         if !self.line.is_empty() {
             self.line(format, emit)?;
         }
-        if !self.data.is_empty() && dispatch(format, self.data.trim(), emit, &mut self.usage)? {
+        if !self.data.is_empty()
+            && dispatch_with(
+                format,
+                self.data.trim(),
+                emit,
+                &mut self.usage,
+                self.allow_tools,
+                &mut self.tools,
+            )?
+        {
             Ok(())
         } else {
             Err(Error::Interrupted)
@@ -597,11 +747,203 @@ pub fn decode(
         }
     }
 }
+struct ToolSlot {
+    key: String,
+    id: String,
+    name: String,
+    arguments: String,
+    base: Option<Value>,
+}
+
+#[derive(Default)]
+struct ToolBucket {
+    slots: Vec<ToolSlot>,
+}
+
+impl ToolBucket {
+    fn slot(&mut self, key: &str) -> Result<&mut ToolSlot, Error> {
+        if let Some(index) = self.slots.iter().position(|slot| slot.key == key) {
+            return Ok(&mut self.slots[index]);
+        }
+        if self.slots.len() >= tools::MAX_TOOL_CALLS_PER_STEP {
+            return Err(Error::Oversize);
+        }
+        self.slots.push(ToolSlot {
+            key: key.to_owned(),
+            id: String::new(),
+            name: String::new(),
+            arguments: String::new(),
+            base: None,
+        });
+        Ok(self.slots.last_mut().expect("slot"))
+    }
+    fn merge(target: &mut String, value: Option<&str>) -> Result<(), Error> {
+        let Some(value) = value.filter(|value| !value.is_empty()) else {
+            return Ok(());
+        };
+        if target.is_empty() {
+            *target = value.to_owned();
+            Ok(())
+        } else if target == value {
+            Ok(())
+        } else {
+            Err(Error::Protocol)
+        }
+    }
+    fn append(target: &mut String, part: &str) -> Result<(), Error> {
+        if target.len() + part.len() > tools::MAX_TOOL_ARGUMENT_BYTES {
+            return Err(Error::Oversize);
+        }
+        target.push_str(part);
+        Ok(())
+    }
+    fn chat_fragment(
+        &mut self,
+        key: &str,
+        id: Option<&str>,
+        name: Option<&str>,
+        arguments: Option<&str>,
+    ) -> Result<(), Error> {
+        let slot = self.slot(key)?;
+        Self::merge(&mut slot.id, id)?;
+        Self::merge(&mut slot.name, name)?;
+        if let Some(arguments) = arguments {
+            Self::append(&mut slot.arguments, arguments)?;
+        }
+        Ok(())
+    }
+    fn claude_start(
+        &mut self,
+        key: &str,
+        id: Option<&str>,
+        name: Option<&str>,
+        input: Option<&Value>,
+    ) -> Result<(), Error> {
+        let slot = self.slot(key)?;
+        Self::merge(&mut slot.id, id)?;
+        Self::merge(&mut slot.name, name)?;
+        if let Some(value) = input {
+            if value.as_object().is_some_and(|object| !object.is_empty()) {
+                slot.base = Some(value.clone());
+            }
+        }
+        Ok(())
+    }
+    fn claude_delta(&mut self, key: &str, part: &str) -> Result<(), Error> {
+        let slot = self.slot(key)?;
+        Self::append(&mut slot.arguments, part)
+    }
+    fn complete(&mut self, name: &str, args: &Value) -> Result<(), Error> {
+        if self.slots.len() >= tools::MAX_TOOL_CALLS_PER_STEP {
+            return Err(Error::Oversize);
+        }
+        if !args.is_object() {
+            return Err(Error::Protocol);
+        }
+        let arguments = args.to_string();
+        if arguments.len() > tools::MAX_TOOL_ARGUMENT_BYTES {
+            return Err(Error::Oversize);
+        }
+        let index = self.slots.len();
+        self.slots.push(ToolSlot {
+            key: format!("gemini:{index}"),
+            id: format!("call_{index}"),
+            name: name.to_owned(),
+            arguments,
+            base: None,
+        });
+        Ok(())
+    }
+    fn responses_item(
+        &mut self,
+        key: &str,
+        call_id: Option<&str>,
+        name: Option<&str>,
+        arguments: Option<&str>,
+        done: bool,
+    ) -> Result<(), Error> {
+        let slot = self.slot(key)?;
+        Self::merge(&mut slot.id, call_id)?;
+        Self::merge(&mut slot.name, name)?;
+        if let Some(arguments) = arguments.filter(|arguments| !arguments.is_empty()) {
+            if done || slot.arguments.is_empty() {
+                if arguments.len() > tools::MAX_TOOL_ARGUMENT_BYTES {
+                    return Err(Error::Oversize);
+                }
+                slot.arguments = arguments.to_owned();
+            }
+        }
+        Ok(())
+    }
+    fn responses_slot(&mut self, item_id: &str) -> Result<&mut ToolSlot, Error> {
+        if let Some(index) = self
+            .slots
+            .iter()
+            .position(|slot| slot.key == item_id || slot.id == item_id)
+        {
+            return Ok(&mut self.slots[index]);
+        }
+        self.slot(item_id)
+    }
+    fn take(&mut self) -> Result<Vec<ToolCall>, Error> {
+        let slots = std::mem::take(&mut self.slots);
+        if slots.len() > tools::MAX_TOOL_CALLS_PER_STEP {
+            return Err(Error::Oversize);
+        }
+        let mut calls = Vec::with_capacity(slots.len());
+        for (index, slot) in slots.into_iter().enumerate() {
+            let id = if slot.id.is_empty() {
+                format!("call_{index}")
+            } else {
+                slot.id
+            };
+            if !tools::valid_call_id(&id) || !tools::valid_name(&slot.name) {
+                return Err(Error::Protocol);
+            }
+            let mut arguments = slot.arguments;
+            if arguments.trim().is_empty() {
+                arguments = match &slot.base {
+                    Some(value) if value.as_object().is_some_and(|object| !object.is_empty()) => {
+                        value.to_string()
+                    }
+                    _ => "{}".into(),
+                };
+            }
+            if arguments.len() > tools::MAX_TOOL_ARGUMENT_BYTES {
+                return Err(Error::Oversize);
+            }
+            let parsed: Value = serde_json::from_str(&arguments).map_err(|_| Error::Protocol)?;
+            if !parsed.is_object() {
+                return Err(Error::Protocol);
+            }
+            calls.push(ToolCall {
+                id,
+                name: slot.name,
+                arguments,
+            });
+        }
+        Ok(calls)
+    }
+}
+
+#[cfg(test)]
 fn dispatch(
     format: Format,
     data: &str,
     emit: &mut impl FnMut(&str),
     usage: &mut Usage,
+) -> Result<bool, Error> {
+    let mut none = ToolBucket::default();
+    dispatch_with(format, data, emit, usage, false, &mut none)
+}
+
+fn dispatch_with(
+    format: Format,
+    data: &str,
+    emit: &mut impl FnMut(&str),
+    usage: &mut Usage,
+    allow_tools: bool,
+    calls: &mut ToolBucket,
 ) -> Result<bool, Error> {
     if data == "[DONE]" && format == Format::Chat {
         return Ok(true);
@@ -610,39 +952,109 @@ fn dispatch(
     if !v["error"].is_null() {
         return Err(Error::Provider);
     }
-    // Some compatible endpoints omit the terminal finish reason. A tool
-    // payload must never be accepted as a successful text answer, even when
-    // mixed with text. Never forward names, arguments or tool outputs.
-    let tool = match format {
-        Format::Responses => false,
+    if format == Format::Responses {
+        usage.observe(format, &v);
+        return responses::event(&v, emit, calls, allow_tools);
+    }
+    // A tool payload must never be accepted as a successful text answer when
+    // tools were not explicitly requested and advertised. In tool mode, only
+    // declared client tools are accumulated; provider-hosted tools fail closed.
+    match format {
         Format::Chat => {
             let delta = &v["choices"][0]["delta"];
-            !delta["function_call"].is_null()
+            let has_tool_delta = !delta["function_call"].is_null()
                 || delta["tool_calls"]
                     .as_array()
-                    .is_some_and(|a| !a.is_empty())
+                    .is_some_and(|list| !list.is_empty());
+            if has_tool_delta {
+                if !allow_tools {
+                    return Err(Error::ToolRequested);
+                }
+                if let Some(list) = delta["tool_calls"].as_array() {
+                    for (position, call) in list.iter().enumerate() {
+                        let index = call["index"].as_u64().unwrap_or(position as u64);
+                        if index > 64 {
+                            return Err(Error::Oversize);
+                        }
+                        let function = &call["function"];
+                        calls.chat_fragment(
+                            &format!("chat:{index}"),
+                            call["id"].as_str(),
+                            function["name"].as_str(),
+                            function["arguments"].as_str(),
+                        )?;
+                    }
+                }
+                if let Some(function) = delta["function_call"].as_object() {
+                    calls.chat_fragment(
+                        "chat:legacy",
+                        None,
+                        function.get("name").and_then(Value::as_str),
+                        function.get("arguments").and_then(Value::as_str),
+                    )?;
+                }
+            }
         }
-        Format::Claude => matches!(
-            v["content_block"]["type"].as_str(),
-            Some("tool_use" | "server_tool_use" | "mcp_tool_use")
-        ),
+        Format::Claude => {
+            let block = &v["content_block"];
+            if let Some(kind) = block["type"].as_str() {
+                if matches!(kind, "tool_use" | "server_tool_use" | "mcp_tool_use") {
+                    if kind != "tool_use" || !allow_tools {
+                        return Err(Error::ToolRequested);
+                    }
+                    let index = v["index"].as_u64().unwrap_or(0);
+                    if index > 64 {
+                        return Err(Error::Oversize);
+                    }
+                    calls.claude_start(
+                        &format!("claude:{index}"),
+                        block["id"].as_str(),
+                        block["name"].as_str(),
+                        block.get("input"),
+                    )?;
+                }
+            }
+            if v["type"] == "content_block_delta" && v["delta"]["type"] == "input_json_delta" {
+                if !allow_tools {
+                    return Err(Error::ToolRequested);
+                }
+                let index = v["index"].as_u64().unwrap_or(0);
+                if index > 64 {
+                    return Err(Error::Oversize);
+                }
+                let partial = v["delta"]["partial_json"].as_str().ok_or(Error::Protocol)?;
+                calls.claude_delta(&format!("claude:{index}"), partial)?;
+            }
+        }
         Format::Gemini => {
-            let content = &v["candidates"][0]["content"];
-            content["parts"].as_array().is_some_and(|parts| {
-                parts.iter().any(|p| {
-                    !p["functionCall"].is_null()
-                        || !p["executableCode"].is_null()
-                        || !p["codeExecutionResult"].is_null()
-                })
-            })
+            let mut tool_parts = Vec::new();
+            let mut code_execution = false;
+            if let Some(parts) = v
+                .pointer("/candidates/0/content/parts")
+                .and_then(Value::as_array)
+            {
+                for part in parts {
+                    if !part["executableCode"].is_null() || !part["codeExecutionResult"].is_null() {
+                        code_execution = true;
+                    }
+                    if let Some(call) = part["functionCall"].as_object() {
+                        tool_parts.push(Value::Object(call.clone()));
+                    }
+                }
+            }
+            if code_execution || (!tool_parts.is_empty() && !allow_tools) {
+                return Err(Error::ToolRequested);
+            }
+            for call in tool_parts {
+                let name = call["name"].as_str().ok_or(Error::Protocol)?;
+                let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
+                calls.complete(name, &args)?;
+            }
         }
-    };
-    if tool {
-        return Err(Error::ToolRequested);
+        Format::Responses => unreachable!(),
     }
     usage.observe(format, &v);
     let text = match format {
-        Format::Responses => return responses::event(&v, emit),
         Format::Chat => v.pointer("/choices/0/delta/content"),
         Format::Claude if v["type"] == "message_stop" => return Ok(true),
         Format::Claude => v.pointer("/delta/text"),
@@ -671,6 +1083,7 @@ fn dispatch(
             }
             None
         }
+        Format::Responses => unreachable!(),
     };
     if let Some(t) = text.and_then(Value::as_str) {
         emit(t)
@@ -684,7 +1097,13 @@ fn dispatch(
     };
     match reason.and_then(Value::as_str) {
         Some("length" | "max_tokens" | "model_context_window_exceeded") => Err(Error::Truncated),
-        Some("tool_calls" | "function_call" | "tool_use") => Err(Error::ToolRequested),
+        Some("tool_calls" | "function_call" | "tool_use") => {
+            if allow_tools {
+                Ok(false)
+            } else {
+                Err(Error::ToolRequested)
+            }
+        }
         Some("content_filter" | "error" | "refusal") => Err(Error::Provider),
         _ => Ok(false),
     }
@@ -813,6 +1232,394 @@ fn payload(
     };
     Ok((body, limits.map(|_| plan)))
 }
+
+fn call_arguments(call: &ToolCall) -> String {
+    if call.arguments.trim().is_empty() {
+        "{}".into()
+    } else {
+        call.arguments.clone()
+    }
+}
+
+fn parsed_arguments(call: &ToolCall) -> Value {
+    serde_json::from_str(&call_arguments(call))
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+fn transcript_bytes(messages: &[TurnMessage]) -> usize {
+    let mut total = 0usize;
+    for message in messages {
+        match message {
+            TurnMessage::User(text) => total = total.saturating_add(text.len()),
+            TurnMessage::Assistant { text, calls } => {
+                total = total.saturating_add(text.len());
+                for call in calls {
+                    total = total
+                        .saturating_add(call.id.len() + call.name.len() + call.arguments.len());
+                }
+            }
+            TurnMessage::ToolResults(results) => {
+                for result in results {
+                    total = total.saturating_add(
+                        result.call_id.len() + result.name.len() + result.content.len() + 16,
+                    );
+                }
+            }
+        }
+    }
+    total
+}
+
+/// Build an explicit, stateless tool-enabled request. Tool schemas and the
+/// current tool transcript both count against the advertised context budget.
+fn payload_agent(
+    format: Format,
+    model: &str,
+    messages: &[TurnMessage],
+    history: &[(String, String)],
+    tools: &[ToolDefinition],
+    limits: Option<&Limits>,
+) -> Result<(Value, Option<Plan>), Error> {
+    if messages.is_empty() || messages.len() > 64 {
+        return Err(Error::Invalid);
+    }
+    if tools.is_empty()
+        || tools.len() > 32
+        || !limits.is_some_and(|value| value.tools == Some(true))
+    {
+        return Err(Error::UnsupportedTools);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for tool in tools {
+        if !tool.validate() || !seen.insert(tool.name.as_str()) {
+            return Err(Error::Invalid);
+        }
+    }
+    for message in messages {
+        match message {
+            TurnMessage::User(text) => {
+                if text.len() > 262144 {
+                    return Err(Error::Oversize);
+                }
+            }
+            TurnMessage::Assistant { text, calls } => {
+                if text.len() > 262144 || calls.len() > tools::MAX_TOOL_CALLS_PER_STEP {
+                    return Err(Error::Oversize);
+                }
+                for call in calls {
+                    call.validate().map_err(|_| Error::Invalid)?;
+                }
+            }
+            TurnMessage::ToolResults(results) => {
+                if results.len() > tools::MAX_TOOL_CALLS_PER_STEP {
+                    return Err(Error::Oversize);
+                }
+                for result in results {
+                    if result.content.len() > tools::MAX_TOOL_RESULT_BYTES + 64 {
+                        return Err(Error::Oversize);
+                    }
+                }
+            }
+        }
+    }
+    let schema_bytes = ToolDefinition::schema_bytes_all(tools);
+    let transcript = transcript_bytes(messages);
+    let (selected, plan) = plan_history(history, transcript, schema_bytes, limits)
+        .map_err(|_| Error::ContextOverflow)?;
+    let items = match format {
+        Format::Chat => {
+            let mut items = chat_history(selected);
+            for message in messages {
+                match message {
+                    TurnMessage::User(text) => {
+                        items.push(json!({"role":"user","content":text}));
+                    }
+                    TurnMessage::Assistant { text, calls } => {
+                        if calls.is_empty() {
+                            items.push(json!({"role":"assistant","content":text}));
+                        } else {
+                            let calls: Vec<Value> = calls
+                                .iter()
+                                .map(|call| {
+                                    json!({
+                                        "id": call.id,
+                                        "type": "function",
+                                        "function": {
+                                            "name": call.name,
+                                            "arguments": call_arguments(call)
+                                        }
+                                    })
+                                })
+                                .collect();
+                            let content = if text.is_empty() {
+                                Value::Null
+                            } else {
+                                json!(text)
+                            };
+                            items.push(json!({
+                                "role": "assistant",
+                                "content": content,
+                                "tool_calls": calls
+                            }));
+                        }
+                    }
+                    TurnMessage::ToolResults(results) => {
+                        for result in results {
+                            items.push(json!({
+                                "role": "tool",
+                                "tool_call_id": result.call_id,
+                                "content": result.content
+                            }));
+                        }
+                    }
+                }
+            }
+            items
+        }
+        Format::Claude => {
+            let mut items = chat_history(selected);
+            for message in messages {
+                match message {
+                    TurnMessage::User(text) => {
+                        items.push(json!({"role":"user","content":text}));
+                    }
+                    TurnMessage::Assistant { text, calls } => {
+                        if calls.is_empty() {
+                            items.push(json!({"role":"assistant","content":text}));
+                        } else {
+                            let mut blocks = Vec::new();
+                            if !text.is_empty() {
+                                blocks.push(json!({"type":"text","text":text}));
+                            }
+                            for call in calls {
+                                blocks.push(json!({
+                                    "type": "tool_use",
+                                    "id": call.id,
+                                    "name": call.name,
+                                    "input": parsed_arguments(call)
+                                }));
+                            }
+                            items.push(json!({"role":"assistant","content":blocks}));
+                        }
+                    }
+                    TurnMessage::ToolResults(results) => {
+                        let blocks: Vec<Value> = results
+                            .iter()
+                            .map(|result| {
+                                let mut block = json!({
+                                    "type": "tool_result",
+                                    "tool_use_id": result.call_id,
+                                    "content": result.content
+                                });
+                                if result.is_error {
+                                    block["is_error"] = json!(true);
+                                }
+                                block
+                            })
+                            .collect();
+                        items.push(json!({"role":"user","content":blocks}));
+                    }
+                }
+            }
+            items
+        }
+        Format::Gemini => {
+            let mut items: Vec<Value> = selected
+                .iter()
+                .flat_map(|(user, assistant)| {
+                    [
+                        json!({"role":"user","parts":[{"text":user}]}),
+                        json!({"role":"model","parts":[{"text":assistant}]}),
+                    ]
+                })
+                .collect();
+            for message in messages {
+                match message {
+                    TurnMessage::User(text) => {
+                        items.push(json!({"role":"user","parts":[{"text":text}]}));
+                    }
+                    TurnMessage::Assistant { text, calls } => {
+                        let mut parts = Vec::new();
+                        if !text.is_empty() {
+                            parts.push(json!({"text":text}));
+                        }
+                        for call in calls {
+                            parts.push(json!({
+                                "functionCall": {
+                                    "name": call.name,
+                                    "args": parsed_arguments(call)
+                                }
+                            }));
+                        }
+                        items.push(json!({"role":"model","parts":parts}));
+                    }
+                    TurnMessage::ToolResults(results) => {
+                        let parts: Vec<Value> = results
+                            .iter()
+                            .map(|result| {
+                                let mut response = serde_json::Map::new();
+                                response.insert("content".into(), json!(result.content));
+                                if result.is_error {
+                                    response.insert("is_error".into(), json!(true));
+                                }
+                                json!({
+                                    "functionResponse": {
+                                        "name": result.name,
+                                        "response": Value::Object(response)
+                                    }
+                                })
+                            })
+                            .collect();
+                        items.push(json!({"role":"user","parts":parts}));
+                    }
+                }
+            }
+            items
+        }
+        Format::Responses => {
+            let mut items: Vec<Value> = Vec::new();
+            for (user, assistant) in selected {
+                items.push(json!({"role":"user","content":user}));
+                items.push(json!({"role":"assistant","content":assistant}));
+            }
+            for message in messages {
+                match message {
+                    TurnMessage::User(text) => {
+                        items.push(json!({"role":"user","content":text}));
+                    }
+                    TurnMessage::Assistant { text, calls } => {
+                        if !text.is_empty() {
+                            items.push(json!({"role":"assistant","content":text}));
+                        }
+                        for call in calls {
+                            items.push(json!({
+                                "type": "function_call",
+                                "call_id": call.id,
+                                "name": call.name,
+                                "arguments": call_arguments(call)
+                            }));
+                        }
+                    }
+                    TurnMessage::ToolResults(results) => {
+                        for result in results {
+                            items.push(json!({
+                                "type": "function_call_output",
+                                "call_id": result.call_id,
+                                "output": result.content
+                            }));
+                        }
+                    }
+                }
+            }
+            items
+        }
+    };
+    let output = limits.and_then(|value| value.output);
+    let body = match format {
+        Format::Chat => {
+            let tools: Vec<Value> = tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "parameters": tool.parameters
+                        }
+                    })
+                })
+                .collect();
+            let mut body = json!({
+                "model": model,
+                "stream": true,
+                "messages": items,
+                "tools": tools
+            });
+            if let Some(limit) = output {
+                body["max_tokens"] = json!(limit);
+            }
+            body
+        }
+        Format::Claude => {
+            let tools: Vec<Value> = tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "name": tool.name,
+                        "description": tool.description,
+                        "input_schema": tool.parameters
+                    })
+                })
+                .collect();
+            let claude_output = limits.map(Limits::output_reserve).unwrap_or(2048);
+            json!({
+                "model": model,
+                "stream": true,
+                "messages": items,
+                "max_tokens": claude_output,
+                "tools": tools
+            })
+        }
+        Format::Gemini => {
+            let declarations: Vec<Value> = tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters
+                    })
+                })
+                .collect();
+            let mut body = json!({
+                "contents": items,
+                "tools": [{"functionDeclarations": declarations}]
+            });
+            if let Some(limit) = output {
+                body["generationConfig"] = json!({"maxOutputTokens": limit});
+            }
+            body
+        }
+        Format::Responses => {
+            let tools: Vec<Value> = tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "type": "function",
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters
+                    })
+                })
+                .collect();
+            let mut body = json!({
+                "model": model,
+                "stream": true,
+                "store": false,
+                "input": items,
+                "tools": tools
+            });
+            if let Some(limit) = output {
+                body["max_output_tokens"] = json!(limit);
+            }
+            body
+        }
+    };
+    Ok((body, limits.map(|_| plan)))
+}
+
+fn chat_history(selected: Vec<&(String, String)>) -> Vec<Value> {
+    let mut items = Vec::with_capacity(selected.len() * 2);
+    for (user, assistant) in selected {
+        items.push(json!({"role":"user","content":user}));
+        items.push(json!({"role":"assistant","content":assistant}));
+    }
+    items
+}
+
 #[test]
 fn provider_history_roles() {
     let history = [("first".into(), "answer".into())];

@@ -251,6 +251,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 let route = match rest.get(1).map(String::as_str) {
                     Some("chat") => rest.get(5),
                     Some("ask" | "models") => rest.get(2),
+                    Some("agent") => rest.get(5),
                     _ => None,
                 };
                 if destination.is_empty() || route != Some(destination) {
@@ -270,12 +271,13 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         if image_count > 0 && !matches!(operation, Some("chat" | "ask")) {
             return Err("Images are only supported for chat and ask".into());
         }
-        if limits.is_some() && !matches!(operation, Some("chat" | "ask")) {
-            return Err("Limits are only supported for chat and ask".into());
+        if limits.is_some() && !matches!(operation, Some("chat" | "ask" | "agent")) {
+            return Err("Limits are only supported for chat, ask and agent".into());
         }
         match operation {
-            Some("db" | "chat" | "init" | "backup" | "restore" | "verify" | "migrate")
-                if private => {}
+            Some(
+                "db" | "chat" | "agent" | "init" | "backup" | "restore" | "verify" | "migrate",
+            ) if private => {}
             Some(
                 "models" | "ask" | "download" | "preview" | "attachments" | "attachment" | "image"
                 | "gguf-select" | "local-catalog" | "gguf-plan",
@@ -325,7 +327,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
     let piped = args.first() == Some(&"--token");
     if piped {
         // Reject a misplaced token before its length and bytes can be read as user content.
-        if !matches!(args.get(1), Some(&("models" | "chat" | "ask"))) {
+        if !matches!(args.get(1), Some(&("models" | "chat" | "ask" | "agent"))) {
             return Err("Unexpected credential".into());
         }
         args = &args[1..];
@@ -349,7 +351,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 k,
                 Some((p, s)),
             )),
-            ["db" | "chat", ..] => None,
+            ["db" | "chat" | "agent", ..] => None,
             _ => return Err("Unknown private operation".into()),
         };
         if let Some(result) = result {
@@ -527,6 +529,85 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 writeln!(out).map_err(|e| e.to_string())?;
             }
         }
+        ["agent", path, p, s, provider, model, sub, rest @ ..] => {
+            let build = || -> Result<Endpoint, String> {
+                Endpoint::named(provider, model)
+                    .and_then(|ep| ep.with_effort(effort.as_deref()))
+                    .map(|ep| ep.with_limits(limits.clone()))
+                    .map_err(|_| "Unknown destination or reasoning option".to_string())
+            };
+            let cancel = AtomicBool::new(false);
+            if *sub == "runs" && rest.is_empty() {
+                let db = storage(path, private)?;
+                let rows = db
+                    .agent_recent(p, s)
+                    .map_err(|_| "Agent state is unavailable.".to_string())?;
+                println!(
+                    "{}",
+                    json!(rows
+                        .iter()
+                        .map(|(run, state, step)| json!({"run": run, "state": state, "step": step}))
+                        .collect::<Vec<_>>())
+                );
+            } else {
+                let outcome: Result<mars_core::agent::Report, String> = match (*sub, rest) {
+                    ("start", [workspace]) => build().and_then(|endpoint| {
+                        let key = credential(provider, &endpoint, piped)?;
+                        let prompt = if framed {
+                            framed_prompt(0)?.0
+                        } else {
+                            input()?
+                        };
+                        let mut db = storage(path, private)?;
+                        mars_core::agent::begin(
+                            &mut db,
+                            &mars_core::agent::Start {
+                                p,
+                                s,
+                                workspace,
+                                provider,
+                                model,
+                                prompt: &prompt,
+                                limits: limits.as_ref(),
+                                endpoint: &endpoint,
+                                key: &key,
+                                cancel: &cancel,
+                            },
+                        )
+                    }),
+                    ("resume", [run]) => build().and_then(|endpoint| {
+                        let key = credential(provider, &endpoint, piped)?;
+                        let mut db = storage(path, private)?;
+                        mars_core::agent::advance(&mut db, p, s, run, &endpoint, &key, &cancel)
+                    }),
+                    ("approve", [run, call_id]) | ("deny", [run, call_id]) => {
+                        let allow = *sub == "approve";
+                        build().and_then(|endpoint| {
+                            let key = credential(provider, &endpoint, piped)?;
+                            let mut db = storage(path, private)?;
+                            mars_core::agent::approve(
+                                &mut db, p, s, run, call_id, allow, &cancel,
+                            )?;
+                            mars_core::agent::advance(
+                                &mut db, p, s, run, &endpoint, &key, &cancel,
+                            )
+                        })
+                    }
+                    ("cancel", [run]) => {
+                        let db = storage(path, private)?;
+                        mars_core::agent::cancel(&db, p, s, run)
+                    }
+                    ("report", [run]) => {
+                        let db = storage(path, private)?;
+                        mars_core::agent::report(&db, p, s, run)
+                    }
+                    _ => Err("Unknown agent operation or arguments".to_string()),
+                };
+                let report =
+                    outcome.map_err(|message| format!("Request failed: {message}"))?;
+                println!("{}", report.to_json());
+            }
+        }
         ["image", root, file] => {
             let (bytes, mime) = image::read(std::path::Path::new(root), file).map_err(|_| {
                 "Image refused. Choose a PNG, JPEG, WebP or GIF up to 8 MiB.".to_string()
@@ -639,6 +720,77 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                     .document(p, title, &input()?)
                     .map(|v| serde_json::json!(v)),
                 ("cite", [term]) => db.excerpts(p, term).map(|v| serde_json::json!(v)),
+                ("policy-list", []) => db.policy_list(p).map(|rows| json!(rows)),
+                ("policy-set", [action, target, decision]) => {
+                    if !["write", "execute", "external"].contains(action)
+                        || !["allow", "deny"].contains(decision)
+                        || target.is_empty()
+                        || target.len() > 4096
+                        || target.chars().any(char::is_control)
+                    {
+                        return Err("Invalid policy action, target or decision".into());
+                    }
+                    db.policy_set(p, action, target, decision)
+                        .map(|_| json!(true))
+                }
+                ("policy-remove", [action, target]) => {
+                    if !["write", "execute", "external"].contains(action) {
+                        return Err("Invalid policy action".into());
+                    }
+                    db.policy_remove(p, action, target).map(|x| json!(x))
+                }
+                ("automation-list", []) => db.automation_list(p).map(|x| json!(x)),
+                ("automation-add", [id, name, interval, due, enabled]) => {
+                    let interval = number(interval)?;
+                    let due = if *due == "-" { now()? } else { number(due)? };
+                    let enabled: bool =
+                        enabled.parse().map_err(|_| "Expected boolean".to_string())?;
+                    db.automation_add(&mars_core::store::agent::AutomationInput {
+                        p,
+                        id,
+                        name,
+                        prompt: &input()?,
+                        interval,
+                        next_due: due,
+                        enabled,
+                    })
+                    .map(|_| json!(true))
+                }
+                ("automation-set", [id, enabled, due]) => {
+                    let enabled = if *enabled == "-" {
+                        None
+                    } else {
+                        Some(enabled.parse::<bool>().map_err(|_| "Expected boolean".to_string())?)
+                    };
+                    let due = if *due == "-" { None } else { Some(number(due)?) };
+                    db.automation_set(p, id, enabled, due).map(|x| json!(x))
+                }
+                ("automation-remove", [id]) => db.automation_remove(p, id).map(|x| json!(x)),
+                ("automation-due", []) => db.automation_due(p, now()?).map(|x| json!(x)),
+                ("automation-advance", [id]) => db
+                    .automation_advance(p, id, now()?)
+                    .map(|x| json!(x)),
+                ("mcp-list", []) => db.mcp_list(p).map(|x| json!(x)),
+                ("mcp-add", [id, name, transport, target, args]) => {
+                    let args = mars_core::mcp::validate_config(name, transport, target, args)
+                        .map_err(|_| "Invalid MCP configuration".to_string())?;
+                    db.mcp_add(&mars_core::store::agent::McpInput {
+                        p,
+                        id,
+                        name,
+                        transport,
+                        target,
+                        args: &args,
+                        enabled: true,
+                    })
+                    .map(|_| json!(true))
+                }
+                ("mcp-set", [id, enabled]) => {
+                    let enabled: bool =
+                        enabled.parse().map_err(|_| "Expected boolean".to_string())?;
+                    db.mcp_set(p, id, enabled).map(|x| json!(x))
+                }
+                ("mcp-remove", [id]) => db.mcp_remove(p, id).map(|x| json!(x)),
                 _ => return Err("Unknown db operation or arguments".into()),
             }
             .map_err(|e| e.to_string())?;

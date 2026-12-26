@@ -359,6 +359,46 @@ struct RunnerCheck {
         runner.run(personalDB + ["timeline", "first", String(Int64.max)])
         try await finish(runner)
         precondition(runner.timeline.count == 2 && runner.timeline.last?.body == "reply 🌙", "count=\(runner.timeline.count) last=\(runner.timeline.last?.body ?? "nil")")
+        // Agent flow through the Swift bridge: read, approved write, deny, cancel.
+        let agentWS = dir.appendingPathComponent("agent-ws")
+        try FileManager.default.createDirectory(at: agentWS, withIntermediateDirectories: true)
+        try "agent note\n".write(to: agentWS.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        runner.modelInfo["fixture"] = Runner.ModelInfo(
+            context: 128000, input: nil, output: 1024, tools: true,
+            structured: nil, reasoning: nil, image: nil, file: nil, efforts: nil)
+        runner.run(db + ["create", "agent-session"])
+        try await finish(runner)
+        let agentArgs = ["agent", file, "demo", "agent-session", provider, "fixture"]
+        runner.run(agentArgs + ["start", agentWS.path], input: "agent-write please")
+        try await finish(runner)
+        guard let startedAgent = runner.agent, let pendingWrite = startedAgent.pending.first else {
+            fatalError("Agent did not pause for approval: " + runner.output + runner.errorText)
+        }
+        precondition(startedAgent.state == "awaiting_approval" && pendingWrite.name == "write_file")
+        precondition(pendingWrite.diff.contains("+hello agent"))
+        precondition(!FileManager.default.fileExists(atPath: agentWS.appendingPathComponent("out.txt").path))
+        runner.run(agentArgs + ["approve", startedAgent.run, pendingWrite.call_id])
+        try await finish(runner)
+        precondition(runner.agent?.state == "completed" && runner.output.contains("agent done"))
+        let written = try String(contentsOf: agentWS.appendingPathComponent("out.txt"), encoding: .utf8)
+        precondition(written == "hello agent\n")
+        runner.run(agentArgs + ["start", agentWS.path], input: "agent-deny please")
+        try await finish(runner)
+        guard let deniedAgent = runner.agent, let pendingDeny = deniedAgent.pending.first else {
+            fatalError("Deny run did not pause: " + runner.output + runner.errorText)
+        }
+        runner.run(agentArgs + ["deny", deniedAgent.run, pendingDeny.call_id])
+        try await finish(runner)
+        precondition(runner.agent?.state == "completed" && runner.output.contains("denied ok"))
+        precondition(!FileManager.default.fileExists(atPath: agentWS.appendingPathComponent("denied.txt").path))
+        runner.run(agentArgs + ["start", agentWS.path], input: "agent-cancel-run please")
+        try await finish(runner)
+        guard let cancelAgent = runner.agent else { fatalError("Cancel run missing: " + runner.output) }
+        precondition(cancelAgent.state == "awaiting_approval")
+        runner.run(agentArgs + ["cancel", cancelAgent.run])
+        try await finish(runner)
+        precondition(runner.agent?.state == "cancelled")
+        precondition(!FileManager.default.fileExists(atPath: agentWS.appendingPathComponent("never.txt").path))
         print("Swift runner integration passed")
     }
 
@@ -478,6 +518,14 @@ extension RunnerCheck {
                                        tools: nil, structured: nil, reasoning: nil,
                                        image: nil, file: nil, efforts: nil)
         precondition(unknown.limitsJSON == nil)
+        precondition(!Runner.supportsAgent(unknown) && !Runner.supportsAgent(nil))
+        let tooling = Runner.ModelInfo(context: nil, input: nil, output: nil,
+                                       tools: true, structured: nil, reasoning: nil,
+                                       image: nil, file: nil, efforts: nil)
+        precondition(Runner.supportsAgent(tooling))
+        let reportJSON = Data("{\"run\":\"run-1\",\"state\":\"awaiting_approval\",\"step\":2,\"text\":\"\",\"error\":\"\",\"pending\":[{\"step\":2,\"call_id\":\"call-1\",\"name\":\"write_file\",\"diff\":\"diff\"}]}".utf8)
+        let report = try JSONDecoder().decode(Runner.AgentReport.self, from: reportJSON)
+        precondition(report.state == "awaiting_approval" && report.pending.first?.call_id == "call-1")
 
         let png = root.appendingPathComponent("direct.png")
         let bytes = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) + Data("sample".utf8)
