@@ -12,7 +12,10 @@ Branch `dev/headless-core`, [draft PR 1](https://github.com/krtvysinghhhh/Mars/p
 
 - Hosted macOS push 51895496479 failed on a concurrent encrypted append. The generic private storage failure does not establish the cause. `65c03008` rechecks a stale zero-link sidecar, gives busy/locked opens a longer retry window and raises the four-process test from 12 to 32 distinct appends. User writes are never retried.
 - `65c03008` also adds mars-extract. Stage one PDF (text layer), PNG or JPEG (Vision OCR) per operation. Inspect the exact staged text and confirm before sending. There is no raw image upload or OCR for scanned PDF pages. Test malformed images and symlink rejection with prior text retained. The helper has a timeout and input bounds but is not a sandbox.
-- `a8aa8f49` adds bounded Claude and Gemini pagination and trailing @file mentions. An explicit file choice is required. /model, /attach, /search, /commands, /temporary, /history, /prompt, /review, /sidebar and /inspector dispatch locally. This revision fixes the pagination test formatting gate and checks the exact Keychain credential against per-send approval before native cloud inference.
+- `a8aa8f49` adds bounded Claude and Gemini pagination and trailing @file mentions. An explicit file choice is required. /model, /attach, /search, /commands, /temporary, /history, /prompt, /review, /sidebar and /inspector dispatch locally. `add68201` fixes the pagination test formatting gate and checks the exact Keychain credential against per-send approval before native cloud inference.
+
+- Both hosted platforms on push 51896050657 and PR 51896056234 passed at `65c03008`, including the expanded encrypted vault test, PDF extraction, OCR, alias rejection and prior-stage preservation.
+- Versioned provider failures now use a JSON object on stderr with version, kind, message and draft. Text deltas stay on stdout. A tool payload fails closed before any arguments in that event reach the UI. The native warning does not offer execution. Check the final branch SHA and run IDs in the PR before relying on this change.
 
 ## Reproduction
 

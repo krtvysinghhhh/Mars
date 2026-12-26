@@ -102,7 +102,8 @@ fn usage_report(usage: mars_core::provider::Usage) {
         );
     }
 }
-fn run() -> Result<(), String> {
+fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
+    let mut versioned = false;
     let mut args: Vec<String> = env::args().skip(1).collect();
     let native = args == ["--native"];
     let mut effort = None;
@@ -150,6 +151,7 @@ fn run() -> Result<(), String> {
             } else if !destination.is_empty() || effort.is_some() {
                 return Err("Missing route credential".into());
             }
+            versioned = true;
             args.drain(..2);
         }
         let private = args.first().is_some_and(|s| s == "--vault");
@@ -167,6 +169,35 @@ fn run() -> Result<(), String> {
             _ => return Err("Unsupported native operation".into()),
         }
     }
+    let mut failure = |error: mars_core::provider::Error, operation: &str| {
+        use mars_core::provider::Error;
+        let message = error.describe();
+        let draft = operation == "chat";
+        if versioned {
+            let kind = match error {
+                Error::ToolRequested => "tool_blocked",
+                Error::Truncated => "truncated",
+                Error::Http(401 | 403, _) => "authentication",
+                Error::Http(429, _) => "rate_limit",
+                Error::Http(_, _) => "http",
+                Error::Network | Error::Connect | Error::Timeout => "connection",
+                Error::Interrupted | Error::Cancelled => "interrupted",
+                Error::Oversize => "size",
+                Error::Empty => "empty",
+                _ => "provider",
+            };
+            *report = Some(json!({
+                "version": "mars.v1", "kind": kind, "message": message, "draft": draft
+            }));
+        }
+        if operation == "models" {
+            format!("Model discovery failed: {message}")
+        } else if draft {
+            format!("Request failed: {message} Inspect draft.")
+        } else {
+            format!("Request failed: {message}")
+        }
+    };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut args = args.as_slice();
     let key = if let Some(rest) = args.strip_prefix(&["--vault"]) {
@@ -269,7 +300,7 @@ fn run() -> Result<(), String> {
             {
                 return Err("Turn interrupted. Inspect draft.".into());
             }
-            let usage=result.map_err(|e| format!("Request failed: {}. Inspect draft.", e.describe()))?;
+            let usage=result.map_err(|e| failure(e, "chat"))?;
             if answer.is_empty() {
                 return Err("Empty response. Inspect draft.".into());
             }
@@ -308,13 +339,13 @@ fn run() -> Result<(), String> {
         ["models",provider,"details"]=>{
             let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
             let key=credential(provider,&endpoint,piped)?;
-            let info=endpoint.model_info(&key).map_err(|e|format!("Model discovery failed: {}", e.describe()))?;
+            let info=endpoint.model_info(&key).map_err(|e|failure(e, "models"))?;
             println!("{}",json!(info));
         }
         ["models",provider]=>{
             let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
             let key=credential(provider,&endpoint,piped)?;
-            let ids=endpoint.models(&key).map_err(|e|format!("Model discovery failed: {}", e.describe()))?;
+            let ids=endpoint.models(&key).map_err(|e|failure(e, "models"))?;
             println!("{}",json!(ids));
         }
         ["ask", provider, model] => {
@@ -330,7 +361,7 @@ fn run() -> Result<(), String> {
                         cancel.store(true, std::sync::atomic::Ordering::Release)
                     }
                 })
-                .map_err(|e| format!("Request failed: {}", e.describe()))?;
+                .map_err(|e| failure(e, "ask"))?;
             usage_report(usage);
             // Only the terminal CLI adds its own line ending. Swift consumes raw deltas.
             if !native {
@@ -468,8 +499,11 @@ fn main() {
             libc::setrlimit(libc::RLIMIT_CORE, &limit);
         }
     }
-    if let Err(e) = run() {
-        if native
+    let mut report = None;
+    if let Err(e) = run(&mut report) {
+        if let Some(failure) = report {
+            eprintln!("{failure}");
+        } else if native
             && !e.starts_with("Request failed: ")
             && !e.starts_with("Model discovery failed: ")
             && e != "Invalid credential"

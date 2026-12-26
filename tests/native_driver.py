@@ -43,6 +43,14 @@ copy = json.loads(run(["attachment", str(Path(path).parent), "notes.md"]))
 Path(path).with_name("notes.md").write_text("mutated")
 assert run(["ask", provider, "fixture"], "review\n\n" + copy) == "reply 🌙"
 assert run(["ask", provider, "fixture"], "whitespace") == "  indented 🌙\n\n"
+header = json.dumps(["mars.v1", "", "ask", provider, "fixture"]).encode()
+frame = len(header).to_bytes(4, "big") + header + b"tool block"
+blocked = subprocess.run([binary, "--native"], input=frame, capture_output=True, timeout=8)
+assert blocked.returncode == 1 and blocked.stdout.decode() == "reply 🌙"
+assert json.loads(blocked.stderr) == {
+    "version": "mars.v1", "kind": "tool_blocked",
+    "message": "Tool call requested. No tool was run.", "draft": False,
+}
 assert run(db + ["export", "session", path + ".mars"]) == "3"
 
 root = Path(path).parent

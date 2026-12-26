@@ -477,6 +477,13 @@ final class Runner: ObservableObject {
         catalogStatus = "Cached " + snapshot.fetched.formatted(date: .abbreviated, time: .shortened) + " · Refresh to check access."
     }
 
+    struct ProviderFailure: Decodable {
+        let version: String
+        let kind: String
+        let message: String
+        let draft: Bool
+    }
+    @Published private(set) var providerFailure: ProviderFailure?
     enum Generation: Equatable {
         case idle, starting, streaming, cancelling, cancelled, failed, completed
     }
@@ -630,7 +637,7 @@ final class Runner: ObservableObject {
     func run(_ args: [String], input: String = "", cloud: String? = nil, candidate: String? = nil, consent: CloudConsent? = nil) {
         guard !active, input.utf8.count <= 262144 else { return }
         let auxiliary = args.first == "db" && ["timeline", "sessions", "draft"].contains(args.dropFirst(3).first ?? "")
-        if !auxiliary { errorText = ""; usage = "" }
+        if !auxiliary { errorText = ""; usage = ""; providerFailure = nil }
         let discovering = args.first == "models"
         if args.first == "preview" { codePreview = nil }
         if args.first == "attachment" { clearAttachment() }
@@ -835,20 +842,20 @@ final class Runner: ObservableObject {
             if selecting && process.terminationStatus != 0 {
                 output = "Selection stopped or no compatible variants fit. Check the files or choose one GGUF."
             } else if process.terminationStatus != 0 {
-                let detail = extracting ? "Unable to extract safe text. Check the file format, permissions and limits." :
-                    String(decoding: status, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let detail: String
+                if extracting {
+                    detail = "Unable to extract safe text. Check the file format, permissions and limits."
+                } else if (op == "chat" || op == "ask" || discovering),
+                          let issue = try? JSONDecoder().decode(ProviderFailure.self, from: status),
+                          issue.version == "mars.v1" {
+                    providerFailure = issue
+                    detail = issue.message + (issue.draft ? " Inspect the recovered draft." : "")
+                } else {
+                    detail = String(decoding: status, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
-                // Keep failures visible even when the conversation already has
-                // messages, which otherwise hide the raw output.
                 if op == "chat" || op == "ask" || discovering || op == "attachments" || op == "attachment" || op == "db" {
                     errorText = detail.isEmpty ? "The request did not complete." : detail
-                    if detail.contains("Http(401)") || detail.contains("Http(403)") {
-                        errorText = "Access denied. Check the provider, saved key and account permissions."
-                    } else if detail.contains("Http(429)") {
-                        errorText = "Rate or quota limit reached. Check your plan before retrying."
-                    } else if detail.contains("Http(503)") {
-                        errorText = "The server is unavailable or still loading. Check the server before retrying."
-                    }
                     if op == "chat" { chatRevision += 1 }
                 }
             } else if op == "attachments" {
@@ -3036,7 +3043,8 @@ struct Workspace: View {
             }
             if !runner.errorText.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
+                    Image(systemName: runner.providerFailure?.kind == "tool_blocked" ? "lock.shield.fill" : "exclamationmark.triangle.fill")
+                        .accessibilityHidden(true)
                         .foregroundColor(.orange)
                         .font(.system(size: 12))
                     Text(runner.errorText)
@@ -3044,6 +3052,10 @@ struct Workspace: View {
                         .textSelection(.enabled)
                         .lineLimit(4)
                     Spacer()
+                    if runner.providerFailure?.kind == "authentication" {
+                        Button("Check account") { showModelPopover = true }
+                            .disabled(runner.active)
+                    }
                     Button { runner.errorText = "" } label: {
                         Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
                     }

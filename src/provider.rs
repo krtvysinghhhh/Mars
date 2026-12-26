@@ -523,6 +523,33 @@ fn dispatch(
     if v.get("error").is_some() {
         return Err(Error::Provider);
     }
+    // Some compatible endpoints omit the terminal finish reason. A tool
+    // payload must never be accepted as a successful text answer, even when
+    // mixed with text. Never forward names, arguments or tool outputs.
+    let tool = match format {
+        Format::Chat => {
+            let delta = &v["choices"][0]["delta"];
+            !delta["function_call"].is_null()
+                || delta["tool_calls"].as_array().is_some_and(|a| !a.is_empty())
+        }
+        Format::Claude => matches!(
+            v["content_block"]["type"].as_str(),
+            Some("tool_use" | "server_tool_use" | "mcp_tool_use")
+        ),
+        Format::Gemini => {
+            let content = &v["candidates"][0]["content"];
+            content["parts"].as_array().is_some_and(|parts| {
+                parts.iter().any(|p| {
+                    !p["functionCall"].is_null()
+                        || !p["executableCode"].is_null()
+                        || !p["codeExecutionResult"].is_null()
+                })
+            })
+        }
+    };
+    if tool {
+        return Err(Error::ToolRequested);
+    }
     usage.observe(format, &v);
     let text = match format {
         Format::Chat => v.pointer("/choices/0/delta/content"),
@@ -714,6 +741,29 @@ fn effort_stays_on_selected_protocol() {
         .unwrap()
         .with_effort(Some("invalid"))
         .is_err());
+}
+
+#[test]
+fn tool_payloads_without_finish_reasons_do_not_emit_or_complete() {
+    let mut usage = Usage::default();
+    for (format, value) in [
+        (
+            Format::Chat,
+            json!({"choices":[{"delta":{"content":"hidden","tool_calls":[{}]}}]}),
+        ),
+        (
+            Format::Claude,
+            json!({"content_block":{"type":"tool_use","name":"private"}}),
+        ),
+        (
+            Format::Gemini,
+            json!({"candidates":[{"content":{"parts":[{"text":"hidden"},{"functionCall":{}}]}}]}),
+        ),
+    ] {
+        let mut emit = |_: &str| panic!("unexpected tool output");
+        let result = dispatch(format, &value.to_string(), &mut emit, &mut usage);
+        assert_eq!(result, Err(Error::ToolRequested));
+    }
 }
 
 #[test]

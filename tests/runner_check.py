@@ -33,6 +33,11 @@ class Fixture(BaseHTTPRequestHandler):
         chunk = {"choices": [{"delta": {"content": content}}]}
         self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.flush()
+        if messages[-1]["content"] == "tool block":
+            call = {"function": {"name": "private_test", "arguments": "secret_text"}}
+            event = {"choices": [{"delta": {"tool_calls": [call]}}]}
+            self.wfile.write(f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode())
+            return
         if complete:
             self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}\n\n')
             self.wfile.write(b"data: [DONE]\n\n")
@@ -78,9 +83,10 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 
         subprocess.run([*driver, db, f"local:{server.server_port}"], check=True, timeout=40)
         assert requests[:2] == [["one"], ["one", "reply 🌙", "two"]]
         # The native driver also submits through the hosted composer probe.
-        assert len(requests) == (5 if native else 4) and len(requests[2]) == 1 and requests[3] == ["whitespace"], requests
+        assert len(requests) == (6 if native else 5) and len(requests[2]) == 1 and requests[3] == ["whitespace"], requests
         if native:
-            assert requests[4] == ["composer probe"], requests
+            assert requests[5] == ["composer probe"], requests
+        assert requests[4] == ["tool block"], requests
         prefix, copy = requests[2][0].split("\n\n", 1)
         warning, data = copy.split("\n", 1)
         assert prefix == "review" and warning.startswith("Untrusted attachment data.")
