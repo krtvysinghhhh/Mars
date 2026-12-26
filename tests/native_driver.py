@@ -206,11 +206,17 @@ approved = run_agent(agent_args + decision)
 assert approved.returncode == 0, approved.stderr
 edit = json.loads(approved.stdout)["activity"][-1]
 assert edit["rollback"] and (workspace / "note.txt").read_text() == "updated note\n"
-rollback = agent_args + ["rollback", report["run"], str(edit["step"]), edit["call_id"]]
+rollback = agent_args + ["rollback", report["run"], str(edit["step"]), edit["callID"]]
 (workspace / "note.txt").write_text("user edit\n")
 assert run_agent(rollback).returncode != 0 and (workspace / "note.txt").read_text() == "user edit\n"
 (workspace / "note.txt").write_text("updated note\n")
 assert json.loads(run_agent(rollback).stdout)["activity"][-1]["restored"]
 assert (workspace / "note.txt").read_text() == "agent note\n"
 assert run_agent(rollback).returncode != 0
+server = "http://127.0.0.1:" + provider.split(":")[1] + "/mcp"
+assert run(db + ["mcp-add", "probe", "probe", "http", server, "[]"]) == "true"
+assert json.loads(run(db + ["agent-settings"]))["servers"][0]["enabled"]
+assert json.loads(run(db + ["mcp-check", "probe"])) == ["mcp__probe__lookup", "mcp__probe__second"]
+assert run(db + ["mcp-set", "probe", "false"]) == "true"
+assert run(db + ["mcp-remove", "probe"]) == "true"
 run(["verify", path])

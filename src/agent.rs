@@ -195,7 +195,7 @@ pub fn report(store: &Store, p: &str, s: &str, run: &str) -> Result<Report, Stri
             } else {
                 args["path"].as_str()
             };
-            activity.push(json!({"step":step, "call_id":call.call_id, "name":call.name, "state":call.state,
+            activity.push(json!({"step":step, "callID":call.call_id, "name":call.name, "state":call.state,
                 "detail":detail.unwrap_or(""), "diff":if call.name=="write_file" && call.state!="pending" {&call.diff} else {""},
                 "restored":call.restored, "rollback":call.state=="executed" && !call.restored && call.checkpoint.is_some() && !matches!(record.state.as_str(),"running"|"awaiting_approval")
             }));

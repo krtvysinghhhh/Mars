@@ -2,6 +2,16 @@
 
 Branch `dev/headless-core`, [draft PR 1](https://github.com/krtvysinghhhh/Mars/pull/1). Keep it open. No merge or release.
 
+## Continuation from `8eda94f`
+
+The command sandbox, per-request approvals, read-only child tasks, selective text restore, context and instructions, MCP settings and MLX adapter are described in [architecture](ARCHITECTURE.md) and [security](SECURITY_REPORT.md). `Load latest run` restores the last report for the session. Select the original model and provider for approval or resume. Only opt in to `AGENTS.md` after reviewing it. Git labels describe HEAD, not repository status. Root instruction snapshots are not copied into ordinary saved user messages.
+
+**Before first use:** keep a verified v5 backup. A v5 vault upgrades transactionally on unlock; the prior app bundle cannot open a v6 vault. Installation alone does not open a vault. Regression tests use disposable keys, projects and folders. Checkpoint restore supports nonempty existing text files, not deletion, empty-file restore or whole-tree revert.
+
+**Real inference:** on the M2, a local cached Qwen3.5-2B-MLX-4bit snapshot returned `Mars` for a short prompt via the installed uv mlx-lm environment. One debug-helper exec sample (`/usr/bin/time -l`) took 4.48 s and reached 1,635,731,280 bytes peak physical footprint for the inference process. A separate release sample measured 3,088.6 ms to first visible output, 144.9 ms for the following nine pipe chunks, and 39.1 ms from SIGTERM to wait returning -15. Chunks are not tokenizer tokens. No 100 MB client claim. No app launch, Bonsai retest, paid provider call or live third-party MCP server.
+
+Next: test authenticated MCP with a user-approved server and Keychain workflow, transport cancellation and native recovery under contention, agent live progress, full Git status and atomic restore. Exercise provider-specific paging against real endpoints (Chat/Responses currently recognize explicit `has_more` + `last_id` only). Run physical UI/footprint gates separately. Do not use the historical tests below as current acceptance.
+
 ## Provider path
 
 - Started at `a91f4517e4dea4680e6559c7bed24afc0ee56d53`. Push 51814768741 and PR 51814775673 passed on Ubuntu and macOS. Preserve the genuine Bonsai UI conversation documented in PHYSICAL_ACCEPTANCE_REPORT.md. Its historical 44 MB post-session footprint is not a peak.
@@ -37,6 +47,5 @@ The native request is a length-prefixed JSON array beginning with mars.v1 or mar
 ## Unfinished work
 
 - Recheck the head's hosted push and PR checks. Keep native integration, cross-process Keychain tests and failure cases green. Run real authorized provider tests only with explicit account and charge approval. Verify hot switching, cancel, history and relaunch on hardware.
-- Agent runs land on schema v5: typed tools (`list_dir`, `read_file`, `search_text`, approved `write_file`, approved direct `run_command`, MCP) with strict argument/result bounds, fail-closed provider tool parsing for Chat/Claude/Gemini/Responses, workspace-pinned file operations, process-group command execution with a sanitized environment, and per-project policy/approval/automation/MCP configuration. Runs persist before side effects, approvals claim calls atomically, and resume after interruption never replays approved calls. The native composer only offers agent mode when the selected model advertises `tools: true`. Loopback protocol replay and the Swift runner check cover read -> approved write, deny and cancel against a local fixture only; no live tool-capable cloud model was exercised.
-- Remaining engineering gaps include pagination outside Claude and Gemini, complete authentication and protocol coverage beyond the existing API key adapters, broader capability negotiation, image-aware token accounting and context compaction, and live visual multimodal verification. The context estimate does not price images, and unknown model capabilities still fail closed. Existing tasks remain manual. Do not infer support from raw catalog flags.
+- Live tool-capable provider acceptance, broader authentication, image-aware token accounting, semantic context summarization and live multimodal verification remain open. Do not infer support from raw catalog flags.
 - Physical access is required for the fresh Bonsai run, the bounded five-minute soak replacement, VoiceOver, sidebar and multi-window interactions, Instruments and aggregate non-inference footprint below 100 MB. Report client, helper and model measurements separately. Qwen 35B is incomplete. Do not fetch another shard without approval.

@@ -169,7 +169,7 @@ fn read_bounded(
 }
 
 // The literal "/" is required by dyld; it is NOT a recursive grant.
-const PROFILE: &str = r#"(version 1)
+pub(crate) const PROFILE: &str = r#"(version 1)
 (deny default)
 (allow process-exec (literal (param "BIN")))
 (allow file-map-executable file-read* (literal "/") (literal (param "BIN"))

@@ -1,5 +1,15 @@
 # Security review
 
+## Continuation · 26 December 2026 (supersedes the v5 checkpoint below)
+
+The independent read-only reviewer found no significant regression in the examined changes through `af68b0f` plus the then-uncommitted MCP and UI changes. This was source review, not a penetration test, release approval or review of all subsequent edits. Additional offline MLX tests cover unsupported/custom metadata, unexpected links, oversized input and tokenizer overflow.
+
+`run_command` is no longer a general process launcher. Only fixed macOS system binaries are accepted. `sandbox-exec` uses deny-default with executable and system runtime reads, no workspace path access, writes, network or forks. Text filters receive a bounded stdin copy from the workspace reader. Approval binds executable SHA-256, argv, timeout and snapshot content. A changed input or missing sandbox cannot trigger unsandboxed execution. This assumes a trusted sealed OS and a functioning, deprecated sandbox utility. Tests exercise allowed input, denied reads/writes and cancellation; network, fork and hostile process containment still need independent physical testing.
+
+Writes, commands and external calls always require one-time approval, even for legacy `allow` rules; deny rules are checked again on approval. Provider/model changes are refused when continuing a run. Stdio discovery is sandboxed on macOS only; HTTP uses no redirects, no proxy, and bounded session IDs. MCP results, model outputs and project guidance remain untrusted. There is no MCP OAuth or credential provisioning. Never embed secrets in server URLs, arguments, prompts or project instructions.
+
+Remaining risks: no cross-process lease for concurrent resume; approved file edits use pinned descriptors but are not crash-atomic and cannot exclude concurrent external writers. Checkpoints are not backups. Local model workers run trusted user-selected runtimes with the user's permissions outside the command sandbox. The v6 vault is not readable by a v5 binary; retain a verified pre-upgrade backup for data rollback.
+
 ## Obsidian Precision · 25 December 2026
 
 The file editor receives a bounded preview through the existing Rust policy. Review compares exact UTF-8 lines and shows one contiguous replacement hunk. Explicit export opens a new regular destination with exclusive creation, no symlink traversal and 0600 permissions. This is a plaintext copy. Choose a trusted directory. A write failure can leave an incomplete new copy. Original files are never opened for writing. No repository-wide permission, shell command, executable plug-in or automatic approval is granted. Reviewed copies and Keychain data are excluded from the synthetic hosted captures.

@@ -404,6 +404,17 @@ struct RunnerCheck {
         runner.run(agentArgs + ["cancel", cancelAgent.run])
         try await finish(runner)
         precondition(runner.agent?.state == "cancelled")
+        let endpoint = "http://127.0.0.1:" + String(provider.dropFirst(6)) + "/mcp"
+        runner.run(db + ["mcp-add", "probe", "probe", "http", endpoint, "[]"])
+        try await finish(runner)
+        runner.run(db + ["agent-settings"])
+        try await finish(runner)
+        precondition(runner.agentSettings?.servers.first?.enabled == true)
+        runner.run(db + ["mcp-check", "probe"])
+        try await finish(runner)
+        precondition(runner.agentStatus.contains("mcp__probe__second"))
+        runner.run(db + ["mcp-remove", "probe"])
+        try await finish(runner)
         precondition(!FileManager.default.fileExists(atPath: agentWS.appendingPathComponent("never.txt").path))
         print("Swift runner integration passed")
     }
@@ -529,7 +540,12 @@ extension RunnerCheck {
                                        tools: true, structured: nil, reasoning: nil,
                                        image: nil, file: nil, efforts: nil)
         precondition(Runner.supportsAgent(tooling))
-        let reportJSON = Data("{\"run\":\"run-1\",\"state\":\"awaiting_approval\",\"step\":2,\"text\":\"\",\"error\":\"\",\"pending\":[{\"step\":2,\"call_id\":\"call-1\",\"name\":\"write_file\",\"diff\":\"diff\"}]}".utf8)
+        let reportJSON = Data("""
+        {"run":"run-1","state":"awaiting_approval","step":2,"text":"","error":"",
+         "activity":[],"workspace":"/fixture","provider":"local","model":"fixture",
+         "estimated":32,"compacted":0,"instructions":"",
+         "pending":[{"step":2,"call_id":"call-1","name":"write_file","diff":"diff"}]}
+        """.utf8)
         let report = try JSONDecoder().decode(Runner.AgentReport.self, from: reportJSON)
         precondition(report.state == "awaiting_approval" && report.pending.first?.call_id == "call-1")
 

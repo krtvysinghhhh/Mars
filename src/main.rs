@@ -796,6 +796,14 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                     .automation_advance(p, id, now()?)
                     .map(|x| json!(x)),
                 ("mcp-list", []) => db.mcp_list(p).map(|x| json!(x)),
+                ("agent-settings", []) => {
+                    let servers = db.mcp_list(p).map_err(|_|"Cannot list MCP servers.")?
+                        .into_iter().map(|(id,name,transport,target,_,enabled)|json!({
+                            "id":id,"name":name,"transport":transport,"target":target,"enabled":enabled
+                        })).collect::<Vec<_>>();
+                    db.policy_list(p).map(|rows|json!({"servers":servers,"rules":rows}))
+                }
+                ("mcp-check", [id]) => Ok(json!(mars_core::mcp::check_http(&db,p,id)?)),
                 ("mcp-add", [id, name, transport, target, args]) => {
                     let args = mars_core::mcp::validate_config(name, transport, target, args)
                         .map_err(|_| "Invalid MCP configuration".to_string())?;

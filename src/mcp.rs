@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
 const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
@@ -42,7 +42,7 @@ fn parse_args(args: &str) -> Result<Vec<String>, String> {
 
 struct StdioClient {
     child: Child,
-    to_child: Option<Sender<Vec<u8>>>,
+    to_child: Option<SyncSender<Vec<u8>>>,
     from_child: Receiver<Result<Vec<u8>, String>>,
     next_id: u64,
     deadline: Instant,
@@ -87,7 +87,19 @@ impl StdioClient {
         ) {
             return Err(invalid("Shell MCP programs are not permitted."));
         }
-        let mut command = Command::new(canonical);
+        if !cfg!(target_os = "macos") {
+            return Err(invalid("Local MCP requires the macOS sandbox."));
+        }
+        // Self-contained stdio servers only. No arbitrary workspace reads,
+        // writes, network access or subprocess grants during discovery.
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command.args([
+            "-D",
+            &format!("BIN={canonical}"),
+            "-p",
+            crate::exec::PROFILE,
+            canonical,
+        ]);
         command
             .args(args)
             .current_dir(root)
@@ -118,7 +130,7 @@ impl StdioClient {
         let mut stdin = child.stdin.take().ok_or("Missing MCP stdin.")?;
         let stdout = child.stdout.take().ok_or("Missing MCP stdout.")?;
         let mut stderr = child.stderr.take().ok_or("Missing MCP stderr.")?;
-        let (to_write, write_rx) = mpsc::channel::<Vec<u8>>();
+        let (to_write, write_rx) = mpsc::sync_channel::<Vec<u8>>(4);
         std::thread::spawn(move || {
             while let Ok(message) = write_rx.recv() {
                 if stdin.write_all(&message).is_err() || stdin.flush().is_err() {
@@ -178,7 +190,7 @@ impl StdioClient {
         self.to_child
             .as_ref()
             .ok_or_else(|| invalid("MCP connection closed."))?
-            .send(bytes)
+            .try_send(bytes)
             .map_err(|_| invalid("MCP connection closed."))
     }
 
@@ -204,7 +216,10 @@ impl StdioClient {
             }
             let value: Value =
                 serde_json::from_str(text).map_err(|_| invalid("Malformed MCP response."))?;
-            if value["id"].as_u64() == Some(id) {
+            if value["jsonrpc"] != "2.0" {
+                return Err(invalid("Invalid MCP protocol."));
+            }
+            if value["method"].is_null() && value["id"].as_u64() == Some(id) {
                 if !value["error"].is_null() {
                     return Err("MCP server reported an error.".into());
                 }
@@ -304,6 +319,7 @@ fn http_target(target: &str) -> Result<String, String> {
 
 fn http_post(
     target: &str,
+    session: &mut Option<reqwest::header::HeaderValue>,
     payload: &Value,
     expected_id: u64,
     deadline: Instant,
@@ -323,16 +339,36 @@ fn http_post(
         .ok_or_else(|| invalid("MCP server timed out."))?;
     runtime.block_on(async move {
         let send = async {
-            let mut res = client
+            let mut request = client
                 .post(&target)
                 .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream")
+                .header("accept", "application/json, text/event-stream");
+            if let Some(id) = session.as_ref() {
+                request = request.header("Mcp-Session-Id", id);
+            }
+            let mut res = request
                 .body(body)
                 .send()
                 .await
                 .map_err(|_| invalid("MCP server is unreachable."))?;
             if !res.status().is_success() {
                 return Err(invalid("MCP server rejected the request."));
+            }
+            if expected_id == 1 {
+                if let Some(value) = res.headers().get("mcp-session-id") {
+                    if value.is_empty()
+                        || value.len() > 512
+                        || !value.as_bytes().iter().all(u8::is_ascii_graphic)
+                    {
+                        return Err(invalid("Invalid MCP session."));
+                    }
+                    let mut value = value.clone();
+                    value.set_sensitive(true);
+                    *session = Some(value);
+                }
+            }
+            if expected_id == 0 {
+                return Ok(Value::Null);
             }
             let sse = res
                 .headers()
@@ -360,7 +396,10 @@ fn http_post(
                     let Ok(value) = serde_json::from_str::<Value>(data.trim()) else {
                         continue;
                     };
-                    if value["id"].as_u64() == Some(expected_id) {
+                    if value["jsonrpc"] == "2.0"
+                        && value["method"].is_null()
+                        && value["id"].as_u64() == Some(expected_id)
+                    {
                         if !value["error"].is_null() {
                             return Err("MCP server reported an error.".into());
                         }
@@ -374,7 +413,10 @@ fn http_post(
                 if !value["error"].is_null() {
                     return Err("MCP server reported an error.".into());
                 }
-                if value["id"].as_u64() != Some(expected_id) {
+                if value["jsonrpc"] != "2.0"
+                    || !value["method"].is_null()
+                    || value["id"].as_u64() != Some(expected_id)
+                {
                     return Err(invalid("MCP response ID mismatch."));
                 }
                 Ok(value["result"].clone())
@@ -387,7 +429,11 @@ fn http_post(
 }
 
 fn negotiate(result: &Value) -> Result<(), String> {
-    if result["protocolVersion"] != "2024-11-05" || !result["capabilities"]["tools"].is_object() {
+    if !matches!(
+        result["protocolVersion"].as_str(),
+        Some("2024-11-05" | "2025-03-26")
+    ) || !result["capabilities"]["tools"].is_object()
+    {
         return Err(invalid(
             "MCP server did not negotiate the supported tools protocol.",
         ));
@@ -395,13 +441,18 @@ fn negotiate(result: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn http_initialize(target: &str, deadline: Instant) -> Result<(), String> {
+fn http_initialize(
+    target: &str,
+    deadline: Instant,
+) -> Result<Option<reqwest::header::HeaderValue>, String> {
+    let mut session = None;
     let result = http_post(
         target,
+        &mut session,
         &json!({
             "jsonrpc":"2.0","id":1,"method":"initialize",
             "params": {
-                "protocolVersion":"2024-11-05","capabilities":{},
+                "protocolVersion":"2025-03-26","capabilities":{},
                 "clientInfo":{"name":"mars","version":"0.1.0"}
             }
         }),
@@ -409,17 +460,19 @@ fn http_initialize(target: &str, deadline: Instant) -> Result<(), String> {
         deadline,
     )?;
     negotiate(&result)?;
-    let _ = http_post(
+    http_post(
         target,
+        &mut session,
         &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        2,
+        0,
         deadline,
-    );
-    Ok(())
+    )?;
+    Ok(session)
 }
 
 fn http_request(
     target: &str,
+    session: &mut Option<reqwest::header::HeaderValue>,
     id: u64,
     method: &str,
     params: Value,
@@ -427,10 +480,49 @@ fn http_request(
 ) -> Result<Value, String> {
     http_post(
         target,
+        session,
         &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
         id,
         deadline,
     )
+}
+
+fn http_tools(target: &str, deadline: Instant) -> Result<Vec<Value>, String> {
+    let target = http_target(target)?;
+    let mut session = http_initialize(&target, deadline)?;
+    let mut params = json!({});
+    let mut tools = Vec::new();
+    for id in 3..7 {
+        let page = http_request(&target, &mut session, id, "tools/list", params, deadline)?;
+        let list = page["tools"].as_array().ok_or("Malformed MCP tool list.")?;
+        tools.extend(
+            list.iter()
+                .take(MAX_TOOLS_PER_SERVER - tools.len())
+                .cloned(),
+        );
+        if tools.len() == MAX_TOOLS_PER_SERVER || page["nextCursor"].is_null() {
+            return Ok(tools);
+        }
+        let cursor = page["nextCursor"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 2048)
+            .ok_or("Invalid MCP cursor.")?;
+        params = json!({"cursor":cursor});
+    }
+    Err(invalid("MCP tool page limit reached."))
+}
+
+pub fn check_http(store: &Store, project: &str, id: &str) -> Result<Vec<String>, String> {
+    let (_, name, _, target, _) = store
+        .mcp_enabled(project)
+        .map_err(|_| "MCP configuration unavailable.")?
+        .into_iter()
+        .find(|row| row.0 == id && row.2 == "http")
+        .ok_or("Enable this HTTP server before checking it.")?;
+    Ok(http_tools(&target, Instant::now() + REQUEST_TIMEOUT)?
+        .iter()
+        .filter_map(|tool| definition(&name, tool).map(|item| item.name))
+        .collect())
 }
 
 struct ServerConfig {
@@ -497,9 +589,10 @@ pub fn definitions(store: &Store, project: &str, root: &Path) -> Vec<ToolDefinit
         return out;
     };
     let overall = Instant::now() + Duration::from_secs(20);
+    let limit = 32 - tools::definitions().len();
     for server in servers {
         let now = Instant::now();
-        if now >= overall {
+        if now >= overall || out.len() >= limit {
             break;
         }
         let mut found = Vec::new();
@@ -521,22 +614,14 @@ pub fn definitions(store: &Store, project: &str, root: &Path) -> Vec<ToolDefinit
                 }
             }
             "http" => {
-                let Ok(target) = http_target(&server.target) else {
-                    continue;
-                };
-                if http_initialize(&target, deadline).is_err() {
-                    continue;
-                }
-                if let Ok(result) = http_request(&target, 3, "tools/list", json!({}), deadline) {
-                    if let Some(tools) = result["tools"].as_array() {
-                        found = tools.clone();
-                    }
+                if let Ok(tools) = http_tools(&server.target, deadline) {
+                    found = tools;
                 }
             }
             _ => continue,
         }
         for tool in found {
-            if out.len() >= 32 - tools::definitions().len() {
+            if out.len() >= limit {
                 break;
             }
             if let Some(definition) = definition(&server.name, &tool) {
@@ -636,9 +721,10 @@ pub fn call_tool(
         }
         "http" => {
             let target = http_target(&target)?;
-            http_initialize(&target, deadline)?;
+            let mut session = http_initialize(&target, deadline)?;
             http_request(
                 &target,
+                &mut session,
                 3,
                 "tools/call",
                 json!({"name": raw_tool, "arguments": arguments}),

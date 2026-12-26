@@ -268,6 +268,8 @@ impl super::Store {
         Ok(true)
     }
 
+    /// The approval protocol identifies a preview by run and provider call
+    /// ID. Never let a stale approval for an earlier step match another edit.
     pub fn agent_call_preview(
         &self,
         scope: &AgentScope<'_>,
@@ -280,6 +282,8 @@ impl super::Store {
         Ok(self.0.execute(
             "UPDATE agent_call SET state='pending',diff=?4,precondition=?5
              WHERE run_id=?1 AND step=?2 AND call_id=?3 AND state='unprocessed'
+             AND NOT EXISTS(SELECT 1 FROM agent_call previous
+                 WHERE previous.run_id=?1 AND previous.step<?2 AND previous.call_id=?3 AND previous.diff!='')
              AND EXISTS(SELECT 1 FROM agent_run r WHERE r.id=agent_call.run_id AND r.project_id=?6 AND r.session_id=?7 AND r.id=?1)",
             params![run, step, call_id, diff, precondition, p, s],
         )? == 1)
@@ -753,6 +757,12 @@ mod tests {
             run: "run1",
         };
         assert!(store.agent_pending(&wrong).unwrap().is_empty());
+        assert!(store
+            .agent_record_assistant(&scope, 2, "", "[]", &[call])
+            .unwrap());
+        assert!(!store
+            .agent_call_preview(&scope, 2, "call1", "different edit", "absent")
+            .unwrap());
         // One active run per session is enforced by the database, even when
         // two processes race to start.
         assert!(store
@@ -769,7 +779,7 @@ mod tests {
             })
             .is_err());
         assert!(store
-            .agent_set_state("p", "s", "run1", "completed", 1)
+            .agent_set_state("p", "s", "run1", "completed", 2)
             .unwrap());
         assert!(store
             .agent_start(&NewAgentRun {

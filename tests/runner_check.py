@@ -22,6 +22,31 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(b'{"data":[{"id":"fixture"}]}')
 
     def do_POST(self):
+        if self.path == "/mcp":
+            assert not self.headers.get("Authorization")
+            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if message["method"] == "initialize":
+                assert not self.headers.get("Mcp-Session-Id")
+                result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}}
+            else:
+                assert self.headers["Mcp-Session-Id"] == "fixture-session"
+                if message["method"] == "notifications/initialized":
+                    self.send_response(202)
+                    self.end_headers()
+                    return
+                assert message["method"] == "tools/list"
+                result = {"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}]}
+                if not message["params"]:
+                    result["nextCursor"] = "next"
+                else:
+                    assert message["params"] == {"cursor": "next"}
+                    result["tools"][0]["name"] = "second"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Mcp-Session-Id", "fixture-session")
+            self.end_headers()
+            self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}).encode())
+            return
         assert self.path == "/v1/chat/completions" and not self.headers.get("Authorization")
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = body["messages"]

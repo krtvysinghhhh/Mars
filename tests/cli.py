@@ -62,7 +62,7 @@ class CLI(unittest.TestCase):
         import runpy
         import sys
         from io import BytesIO, TextIOWrapper
-        from unittest.mock import patch
+        from unittest.mock import Mock, patch
 
         generate = runpy.run_path(str(ROOT / "src/local/mlx_worker.py"))["generate"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -74,6 +74,18 @@ class CLI(unittest.TestCase):
                 self.assertRaises(ValueError, generate, folder)
             config.write_text('{"model_type":"llama","model_file":"unsafe.py"}')
             self.assertRaises(ValueError, generate, folder)
+            config.write_text('{"model_type":"unsupported"}')
+            self.assertRaises(ValueError, generate, folder)
+            config.write_text('{"model_type":"llama","max_position_embeddings":260}')
+            runtime = Mock()
+            tokenizer = Mock(chat_template=None)
+            tokenizer.encode.return_value = [1] * 5
+            runtime.load.return_value = (None, tokenizer)
+            with patch.dict(sys.modules, {"mlx_lm": runtime}), \
+                    patch.object(sys, "stdin", TextIOWrapper(BytesIO(b"prompt"))):
+                self.assertRaises(ValueError, generate, folder)
+                runtime.stream_generate.assert_not_called()
+                self.assertFalse(runtime.load.call_args.kwargs["trust_remote_code"])
             (folder / "tokenizer.json").symlink_to(config)
             self.assertRaises(ValueError, generate, folder)
 

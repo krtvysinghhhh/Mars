@@ -264,6 +264,96 @@ enum ModelRoute {
     }
 }
 
+private struct AgentSettingsView: View {
+    @ObservedObject var runner: Runner
+    let database: [String]
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var target = ""
+    @State private var transport = "http"
+    @State private var action = "write"
+    @State private var denied = ""
+    @State private var confirmServer = false
+
+    private func refresh() { runner.run(database + ["agent-settings"]) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("MCP & permissions").font(.headline)
+                Spacer()
+                Button("Refresh", action: refresh).disabled(runner.active)
+                Button("Done") { dismiss() }
+            }
+            Text("Project: \(database[2]). Enabled servers share tool descriptions with the model. Approve each call.")
+                .foregroundColor(DesignTokens.secondaryText)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let settings = runner.agentSettings {
+                        ForEach(settings.servers) { server in
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text("\(server.name) · \(server.transport)")
+                                    Text(server.target).textSelection(.enabled).font(DesignTokens.mono)
+                                }
+                                Spacer()
+                                if server.enabled && server.transport == "http" {
+                                    Button("Check tools") { runner.run(database + ["mcp-check", server.id]) }
+                                }
+                                Button(server.enabled ? "Disable" : "Enable") {
+                                    runner.run(database + ["mcp-set", server.id, String(!server.enabled)])
+                                }
+                                Button("Remove", role: .destructive) {
+                                    runner.run(database + ["mcp-remove", server.id])
+                                }
+                            }
+                        }
+                    }
+                    Picker("Transport", selection: $transport) {
+                        Text("HTTP").tag("http")
+                        Text("Sandboxed stdio").tag("stdio")
+                    }.pickerStyle(.segmented)
+                    TextField("Server name (lowercase)", text: $name)
+                    TextField(transport == "http" ? "HTTPS or loopback URL, no credentials" :
+                              "Absolute path to standalone executable", text: $target)
+                    Button("Add and enable…") { confirmServer = true }
+                        .disabled(name.isEmpty || target.isEmpty)
+                        .confirmationDialog("Trust this server for discovery?",
+                                            isPresented: $confirmServer, titleVisibility: .visible) {
+                            Button("Add and enable") {
+                                runner.run(database + ["mcp-add", UUID().uuidString, name, transport, target, "[]"])
+                            }
+                        } message: { Text("\(name) · \(transport)\n\(target)") }
+                    Divider()
+                    Text("Project restrictions").font(.headline)
+                    Text("Block an exact target. Removing a block restores one-time review, not automatic execution.")
+                    if let settings = runner.agentSettings {
+                        ForEach(settings.rules.filter { $0.count == 3 }, id: \.self) { rule in
+                            HStack {
+                                Text("\(rule[0]) · \(rule[1]) · \(rule[2] == "deny" ? "blocked" : "review required")")
+                                Spacer()
+                                Button("Remove rule") { runner.run(database + ["policy-remove", rule[0], rule[1]]) }
+                            }
+                        }
+                    }
+                    Picker("Action", selection: $action) {
+                        Text("Write").tag("write")
+                        Text("Command").tag("execute")
+                        Text("MCP tool").tag("external")
+                    }.pickerStyle(.segmented)
+                    HStack {
+                        TextField("Relative file, absolute binary or full MCP tool name", text: $denied)
+                        Button("Block") { runner.run(database + ["policy-set", action, denied, "deny"]) }
+                            .disabled(denied.isEmpty)
+                    }
+                }.disabled(runner.active).padding(10).obsidianPanel(DesignTokens.well)
+            }
+            if !runner.agentStatus.isEmpty { Text(runner.agentStatus).textSelection(.enabled) }
+            if !runner.errorText.isEmpty { Text(runner.errorText).foregroundColor(.orange) }
+        }.padding(18).frame(width: 600, height: 520).onAppear(perform: refresh)
+    }
+}
+
 @MainActor
 final class Runner: ObservableObject {
     @Published var vaultRevision = 0
@@ -285,7 +375,7 @@ final class Runner: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.resolvesAliases = false
-        panel.message = "Choose a trusted model folder. Scan for GGUF files, MLX candidates and llama-cli up to four folders deep. No downloads or execution."
+        panel.message = "Scan four levels for GGUF, MLX and llama-cli candidates. No downloads or execution."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         scanFolder(url)
     }
@@ -371,6 +461,8 @@ final class Runner: ObservableObject {
         contextEstimate = ""
         errorText = ""
         agent = nil
+        agentSettings = nil
+        agentStatus = ""
         resetDraft()
         clearAttachment()
         stagedImages = []
@@ -544,13 +636,13 @@ final class Runner: ObservableObject {
         let diff: String
         var id: String { "\(step)-\(call_id)" }
     }
+    struct Activity: Decodable, Identifiable {
+        let step: Int64
+        let callID, name, state, detail, diff: String
+        let rollback, restored: Bool
+        var id: String { "\(step)-\(callID)" }
+    }
     struct AgentReport: Decodable {
-        struct Activity: Decodable, Identifiable {
-            let step: Int64
-            let call_id, name, state, detail, diff: String
-            let rollback, restored: Bool
-            var id: String { "\(step)-\(call_id)" }
-        }
         let activity: [Activity]
         let estimated, compacted: Int
         let instructions, workspace, provider, model: String
@@ -562,6 +654,16 @@ final class Runner: ObservableObject {
         let pending: [PendingApproval]
     }
     @Published private(set) var agent: AgentReport?
+    struct Server: Decodable, Identifiable {
+        let id, name, transport, target: String
+        let enabled: Bool
+    }
+    struct AgentSettings: Decodable {
+        let servers: [Server]
+        let rules: [[String]]
+    }
+    @Published private(set) var agentSettings: AgentSettings?
+    @Published private(set) var agentStatus = ""
     func clearAgent() { agent = nil }
     static func supportsAgent(_ info: ModelInfo?) -> Bool { info?.tools == true }
     enum Generation: Equatable {
@@ -712,6 +814,19 @@ final class Runner: ObservableObject {
         let decoder = JSONDecoder()
         do {
             switch args[3] {
+            case "agent-settings":
+                agentSettings = try decoder.decode(AgentSettings.self, from: data)
+                agentStatus = ""
+                return "Agent settings loaded."
+            case "mcp-check":
+                let names = try decoder.decode([String].self, from: data)
+                agentStatus = "Connected · \(names.count) tools: " + names.joined(separator: ", ")
+                return agentStatus
+            case "mcp-add", "mcp-set", "mcp-remove", "policy-set", "policy-remove":
+                let changed = try decoder.decode(Bool.self, from: data)
+                agentStatus = changed ? "Saved. Refresh for current settings." : "No change. Refresh and try again."
+                agentSettings = nil
+                return agentStatus
             case "open-project":
                 guard try decoder.decode(Bool.self, from: data) else { return "Project unavailable." }
                 openedProject = args[2]
@@ -797,6 +912,7 @@ final class Runner: ObservableObject {
         process.executableURL = executable
         process.environment = [:]
         let op = args.first ?? ""
+        if op == "db", args.dropFirst(3).first == "mcp-check" { agentStatus = "" }
         let streamText = ["chat", "ask", "gguf-stdin", "mlx-stdin"].contains(op)
         showResult = streamText || op == "attachments" || op == "attachment" || (op == "db" && args.dropFirst(3).first == "export")
         let localWorker = op == "gguf-stdin" || op == "mlx-stdin"
@@ -927,7 +1043,8 @@ final class Runner: ObservableObject {
         }
         do { try process.run() } catch { output = error.localizedDescription; return }
         if localWorker { Self.directWorker = process }
-        let pressure = localWorker ? DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main) : nil
+        let pressure = localWorker ?
+            DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main) : nil
         pressure?.setEventHandler { [weak self, weak process] in
             guard let self, let process, self.worker === process else { return }
             self.stop()
@@ -1024,7 +1141,7 @@ final class Runner: ObservableObject {
             } else if process.terminationStatus != 0 {
                 let detail: String
                 if op == "mlx-stdin" {
-                    detail = "MLX stopped. Check memory pressure, trusted Python with mlx-lm, model compatibility and prompt length."
+                    detail = "MLX stopped. Check memory, Python with mlx-lm, model compatibility and prompt length."
                 } else if extracting {
                     detail = "Unable to extract safe text. Check the file format, permissions and limits."
                 } else if (op == "chat" || op == "ask" || op == "agent" || discovering),
@@ -1086,7 +1203,8 @@ final class Runner: ObservableObject {
             } else if op == "local-catalog" {
                 catalog = try? JSONDecoder().decode(LocalCatalog.self, from: data)
                 if let catalog {
-                    output = "Found \(catalog.models.count) GGUF, \(catalog.mlx.count) MLX and \(catalog.tools.count) llama-cli candidates."
+                    output = "Candidates: \(catalog.models.count) GGUF, \(catalog.mlx.count) MLX, " +
+                        "\(catalog.tools.count) llama-cli."
                     if catalog.partial { output += " Partial scan. Choose a smaller folder to inspect more files." }
                 } else { output = "Cannot read the folder results." }
             } else if planning || selecting {
@@ -2335,8 +2453,9 @@ struct Workspace: View {
     enum ChatMode: Hashable { case prompt, history, temporary }
     @State private var mode: ChatMode = .prompt
     @State private var agentMode = false
+    @State private var showAgentSettings = false
     @State private var useInstructions = false
-    @State private var restoring: Runner.AgentReport.Activity?
+    @State private var restoring: Runner.Activity?
     @AppStorage("agentWorkspace") private var agentFolder = ""
     @State private var confirmAttachment = false
     @State private var confirmRemoval = false
@@ -3417,7 +3536,8 @@ struct Workspace: View {
                     .font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
                     .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
-            Text(agentMode ? "Shares recent history and workspace reads with this model. Read-only children may make additional requests. Writes, commands and external calls need approval." :
+            Text(agentMode ? "Shares recent history and workspace reads with this model. " +
+                 "Read-only children may make additional requests. Writes, commands and external calls need approval." :
                  mode == .temporary ? "Temporary chat — nothing is saved on this Mac." :
                  mode == .history ? "History will be shared with \(provider) for this message." :
                  "History stays local. The selected provider receives the current prompt.")
@@ -3443,30 +3563,39 @@ struct Workspace: View {
                 .onChange(of: useInstructions) { _ in consent = nil }
                 .onChange(of: agentFolder) { _ in useInstructions = false }
             Spacer()
+            Button("MCP & permissions…") { showAgentSettings = true }
+                .disabled(runner.active || !vaultExists)
+                .sheet(isPresented: $showAgentSettings) { AgentSettingsView(runner: runner, database: db) }
             Button("Load latest run") {
                 runner.run(["agent", db[1], project, session, provider, model, "latest"])
             }.disabled(runner.active || !vaultExists)
         }.font(.system(size: 12)).frame(maxWidth: DesignTokens.composerWidth)
         if let report = runner.agent {
-            DisclosureGroup("\(report.state.capitalized) · step \(report.step)/12 · \(report.activity.count) tools · ~\(report.estimated) input tokens") {
+            let summary = "\(report.state.capitalized) · step \(report.step)/12 · \(report.activity.count) tools"
+            DisclosureGroup("\(summary) · ~\(report.estimated) input tokens") {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("\(report.provider) / \(report.model) · \(report.workspace)").textSelection(.enabled)
-                        if report.compacted > 0 { Text("\(report.compacted) earlier tool exchanges omitted from context") }
+                        if report.compacted > 0 {
+                            Text("\(report.compacted) earlier tool exchanges omitted from context")
+                        }
                         if !report.instructions.isEmpty {
                             DisclosureGroup("AGENTS.md snapshot") { Text(report.instructions).textSelection(.enabled) }
                         }
                         ForEach(report.activity) { item in
                             HStack {
                                 Image(systemName: item.name == "delegate" ? "arrow.triangle.branch" : "wrench")
-                                Text("\(item.step) · \(item.name) · \(item.detail) · \(item.restored ? "restored" : item.state)")
+                                let status = item.restored ? "restored" : item.state
+                                Text("\(item.step) · \(item.name) · \(item.detail) · \(status)")
                                 Spacer()
                                 if item.rollback {
                                     Button("Restore…") { restoring = item }.disabled(runner.active)
                                 }
                             }
                             if !item.diff.isEmpty {
-                                DisclosureGroup("Review diff") { Text(item.diff).font(DesignTokens.mono).textSelection(.enabled) }
+                                DisclosureGroup("Review diff") {
+                                    Text(item.diff).font(DesignTokens.mono).textSelection(.enabled)
+                                }
                             }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -3477,7 +3606,8 @@ struct Workspace: View {
                 get: { restoring != nil }, set: { if !$0 { restoring = nil } }
             ), titleVisibility: .visible, presenting: restoring) { item in
                 Button("Restore \(item.detail)") {
-                    runner.run(["agent", db[1], project, session, provider, model, "rollback", report.run, String(item.step), item.call_id])
+                    runner.run(["agent", db[1], project, session, provider, model, "rollback",
+                                report.run, String(item.step), item.callID])
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in Text("Restores only if the file still matches this edit. No provider request.") }
@@ -3503,7 +3633,8 @@ struct Workspace: View {
     }
     func approvalPanel(_ report: Runner.AgentReport) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Approval needed · \(report.workspace) · step \(report.step)").font(.system(size: 12, weight: .semibold))
+            Text("Approval needed · \(report.workspace) · step \(report.step)")
+                .font(.system(size: 12, weight: .semibold))
             ScrollView {
             ForEach(report.pending) { pending in
                 VStack(alignment: .leading, spacing: 4) {
@@ -3942,7 +4073,8 @@ struct Workspace: View {
         }
         if !model.contains(",") { entries.insert(entry, at: 0) }
 
-        let args = agentMode ? ["agent", db[1], project, session, provider, model, useInstructions ? "start-guided" : "start", agentFolder] :
+        let args = agentMode ? ["agent", db[1], project, session, provider, model,
+                                useInstructions ? "start-guided" : "start", agentFolder] :
             (mode == .temporary ? ["ask", provider, model] :
             ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : []))
         runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent, images: agentMode ? [] : runner.stagedImages)
@@ -4044,7 +4176,7 @@ struct Workspace: View {
                     Button("Run MLX once…") { confirmMLX = true }
                         .disabled(runner.active || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                                   input.utf8.count > 32768 || !FileManager.default.isExecutableFile(atPath: mlxPython))
-                        .confirmationDialog("Run this trusted Python environment and model with your account permissions?",
+                        .confirmationDialog("Run this trusted MLX runtime and model with your account permissions?",
                                             isPresented: $confirmMLX, titleVisibility: .visible) {
                             Button("Run once") { runner.run(["mlx-stdin", mlxPython, mlxFolder], input: input) }
                         } message: { Text(mlxPython + "\n" + mlxFolder) }
