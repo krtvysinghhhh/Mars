@@ -1,4 +1,5 @@
 """Exercise the Swift Process bridge without using the real application directory."""
+import base64
 import json
 import struct
 import subprocess
@@ -82,10 +83,19 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 
         driver = [sys.argv[1]] if native else [sys.executable, "tests/native_driver.py"]
         subprocess.run([*driver, db, f"local:{server.server_port}"], check=True, timeout=40)
         assert requests[:2] == [["one"], ["one", "reply 🌙", "two"]]
-        # The native driver also submits through the hosted composer probe.
-        assert len(requests) == (6 if native else 5) and len(requests[2]) == 1 and requests[3] == ["whitespace"], requests
+        # The native driver adds bounded and image requests; the Swift probe
+        # adds the hosted composer request instead.
+        assert len(requests) == (6 if native else 7), requests
+        assert len(requests[2]) == 1 and requests[3] == ["whitespace"], requests
         if native:
             assert requests[5] == ["composer probe"], requests
+        else:
+            assert requests[5] == ["hello"], requests
+            image = base64.b64encode(b"\x89PNG\r\n\x1a\nsafe-test").decode()
+            assert requests[6] == [[
+                {"type": "text", "text": "describe image"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + image}},
+            ]], requests
         assert requests[4] == ["tool block"], requests
         prefix, copy = requests[2][0].split("\n\n", 1)
         warning, data = copy.split("\n", 1)

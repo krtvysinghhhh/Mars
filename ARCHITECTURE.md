@@ -34,6 +34,12 @@ The direct GGUF worker is an exception to command framing. The helper receives p
 
 The attachment command takes a directory and basename via framing. Rust reads a bounded snapshot and returns a JSON string. Swift stages that copy in memory and checks the approved value again at send. Only the basename and content travel with the user prompt. A file is never reopened for sending.
 
+## Context budgeting and direct images · 26 December 2026
+
+`chat` and `ask` use the `mars.v2` native envelope: a JSON header may include explicitly advertised model limits and an image count, followed on stdin by a length-prefixed prompt and up to four bounded image frames. The helper validates image content against its header type; the Swift runner stages one explicitly chosen image at a time through the helper and keeps the bytes in memory. Unknown or absent image support fails before any request. The runtime accepts PNG, JPEG, WebP and GIF up to 8 MiB each. Chat Completions, Claude, Gemini and Responses payloads carry inline base64 image parts when the model advertises image input. This is separate from the `mars-extract` text OCR path.
+
+Context planning uses advertised limits only. It reserves output tokens, drops oldest complete history pairs beyond the explicit input budget and reports overflow instead of truncating the current prompt. Reported token counts are UTF-8 byte estimates and never mixed with provider-reported usage. Images are not priced in this estimate. Live visual inference, image-aware accounting and document payloads remain unverified or absent.
+
 ## Acceptance checkpoint 2026-12-24
 
 The native architecture is unchanged: SwiftUI/AppKit shell (`macos/Mars.swift`),

@@ -1,3 +1,5 @@
+use mars_core::context::{Limits, Plan};
+use mars_core::image::{self, ImageInput};
 use mars_core::store::vault::{self, Key};
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -94,19 +96,89 @@ fn input() -> Result<String, String> {
     }
     Ok(s)
 }
-fn usage_report(usage: mars_core::provider::Usage) {
-    if env::args().nth(1).as_deref() == Some("--native") && usage != Default::default() {
-        eprintln!(
-            "{}",
-            json!({"input":usage.input,"output":usage.output,"total":usage.total,"cache_read":usage.cache_read,"cache_write":usage.cache_write})
-        );
+fn usage_report(usage: mars_core::provider::Usage, plan: Option<&Plan>) {
+    if env::args().nth(1).as_deref() == Some("--native")
+        && (usage != Default::default() || plan.is_some())
+    {
+        let mut report = serde_json::Map::new();
+        if usage != Default::default() {
+            report.insert("input".into(), json!(usage.input));
+            report.insert("output".into(), json!(usage.output));
+            report.insert("total".into(), json!(usage.total));
+            report.insert("cache_read".into(), json!(usage.cache_read));
+            report.insert("cache_write".into(), json!(usage.cache_write));
+        }
+        if let Some(plan) = plan {
+            // Local text-only estimate. Never merged into reported provider usage.
+            report.insert(
+                "estimate".into(),
+                json!({
+                    "basis": "utf8_bytes_div_4_text_only",
+                    "input_bytes": plan.input_bytes,
+                    "input_tokens": plan.input_tokens_estimate,
+                    "limit_tokens": plan.limit_tokens,
+                    "output_reserved": plan.output_reserved,
+                    "history_bytes": plan.history_bytes,
+                    "history_pairs": plan.history_pairs,
+                    "dropped_pairs": plan.dropped_pairs
+                }),
+            );
+        }
+        eprintln!("{}", serde_json::Value::Object(report));
     }
+}
+
+/// Read the versioned prompt frame and optional bounded image parts.
+fn framed_prompt(image_count: usize) -> Result<(String, Vec<ImageInput>), String> {
+    let mut head = [0u8; 4];
+    io::stdin()
+        .read_exact(&mut head)
+        .map_err(|_| "Incomplete request")?;
+    let len = u32::from_be_bytes(head) as usize;
+    if !(1..=262144).contains(&len) {
+        return Err("Expected 1–262144 bytes".into());
+    }
+    let mut bytes = vec![0u8; len];
+    io::stdin()
+        .read_exact(&mut bytes)
+        .map_err(|_| "Incomplete request")?;
+    let prompt = String::from_utf8(bytes).map_err(|_| "UTF-8 input required".to_string())?;
+    if prompt.trim().is_empty() {
+        return Err("Expected 1–262144 bytes".into());
+    }
+    let mut images = Vec::with_capacity(image_count);
+    let mut total = 0usize;
+    for _ in 0..image_count {
+        let mut frame = [0u8; 5];
+        io::stdin()
+            .read_exact(&mut frame)
+            .map_err(|_| "Incomplete image")?;
+        let mime = image::mime_from_code(frame[0]).ok_or("Unsupported image type")?;
+        let size = u32::from_be_bytes([frame[1], frame[2], frame[3], frame[4]]) as usize;
+        if size == 0 || size > image::MAX_IMAGE_BYTES || total + size > image::MAX_IMAGE_TOTAL {
+            return Err("Invalid image size".into());
+        }
+        let mut data = vec![0u8; size];
+        io::stdin()
+            .read_exact(&mut data)
+            .map_err(|_| "Incomplete image")?;
+        if image::sniff(&data) != Some(mime) {
+            return Err("Image content does not match its declared type".into());
+        }
+        total += size;
+        images.push(ImageInput { mime, data });
+    }
+    Ok((prompt, images))
 }
 fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
     let mut versioned = false;
     let mut args: Vec<String> = env::args().skip(1).collect();
     let native = args == ["--native"];
-    let mut effort = None;
+    let mut effort: Option<String> = None;
+    let mut limits: Option<Limits> = None;
+    let mut image_count = 0usize;
+    let mut images_seen = false;
+    let mut framed = false;
     if native {
         let n = u32::from_be_bytes(*secret::<4>()?) as usize;
         if !(1..=65536).contains(&n) {
@@ -120,15 +192,51 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         // Legacy local callers use an unversioned array. New clients bind the
         // credential destination to the operation before we read any secret.
         if args.first().is_some_and(|s| s.starts_with("mars.")) {
-            if args.get(2).is_some_and(|s| s.starts_with("--effort=")) {
-                effort = Some(args.remove(2).split_off(9));
-            }
-            let [version, destination, rest @ ..] = args.as_slice() else {
-                return Err("Incomplete native envelope".into());
-            };
-            if version != "mars.v1" {
+            let version = args[0].clone();
+            if version == "mars.v2" {
+                // Contiguous options precede flags and the operation.
+                while let Some(flag) = args.get(2).cloned() {
+                    if let Some(value) = flag.strip_prefix("--effort=") {
+                        if effort.replace(value.to_owned()).is_some() {
+                            return Err("Duplicate option".into());
+                        }
+                        args.remove(2);
+                    } else if let Some(value) = flag.strip_prefix("--limits=") {
+                        if limits.is_some() {
+                            return Err("Duplicate option".into());
+                        }
+                        limits = Some(
+                            Limits::parse(value).map_err(|_| "Invalid model limits".to_string())?,
+                        );
+                        args.remove(2);
+                    } else if let Some(value) = flag.strip_prefix("--images=") {
+                        if images_seen {
+                            return Err("Duplicate option".into());
+                        }
+                        images_seen = true;
+                        image_count = value
+                            .parse()
+                            .map_err(|_| "Invalid image count".to_string())?;
+                        if image_count > 4 {
+                            return Err("Too many images".into());
+                        }
+                        args.remove(2);
+                    } else {
+                        break;
+                    }
+                }
+                framed = true;
+            } else if version == "mars.v1" {
+                if let Some(value) = args.get(2).and_then(|s| s.strip_prefix("--effort=")) {
+                    effort = Some(value.to_owned());
+                    args.remove(2);
+                }
+            } else {
                 return Err("Unsupported native protocol".into());
             }
+            let [_, destination, rest @ ..] = args.as_slice() else {
+                return Err("Incomplete native envelope".into());
+            };
             let rest = if rest.first().is_some_and(|s| s == "--vault") {
                 &rest[1..]
             } else {
@@ -159,20 +267,25 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             .iter()
             .find(|s| !s.starts_with("--"))
             .map(String::as_str);
+        if image_count > 0 && !matches!(operation, Some("chat" | "ask")) {
+            return Err("Images are only supported for chat and ask".into());
+        }
+        if limits.is_some() && !matches!(operation, Some("chat" | "ask")) {
+            return Err("Limits are only supported for chat and ask".into());
+        }
         match operation {
             Some("db" | "chat" | "init" | "backup" | "restore" | "verify" | "migrate")
                 if private => {}
             Some(
-                "models" | "ask" | "download" | "preview" | "attachments" | "attachment"
+                "models" | "ask" | "download" | "preview" | "attachments" | "attachment" | "image"
                 | "gguf-select" | "local-catalog" | "gguf-plan",
             ) if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
     }
-    let mut failure = |error: mars_core::provider::Error, operation: &str| {
+    let mut failure = |error: mars_core::provider::Error, operation: &str, draft: bool| {
         use mars_core::provider::Error;
         let message = error.describe();
-        let draft = operation == "chat";
         if versioned {
             let kind = match error {
                 Error::ToolRequested => "tool_blocked",
@@ -184,6 +297,8 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 Error::Interrupted | Error::Cancelled => "interrupted",
                 Error::Oversize => "size",
                 Error::Empty => "empty",
+                Error::UnsupportedImage => "unsupported",
+                Error::ContextOverflow => "context",
                 _ => "provider",
             };
             *report = Some(json!({
@@ -259,9 +374,21 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         | ["chat", path, p, s, provider, model, "--history"] => {
             let endpoint = Endpoint::named(provider, model)
                 .and_then(|ep| ep.with_effort(effort.as_deref()))
-                .map_err(|_| "Unknown destination or reasoning option")?;
+                .map_err(|_| "Unknown destination or reasoning option")?
+                .with_limits(limits);
             let key = credential(provider, &endpoint, piped)?;
-            let request = input()?;
+            let (request, images) = if framed {
+                framed_prompt(image_count)?
+            } else {
+                (input()?, Vec::new())
+            };
+            if !images.is_empty() && !endpoint.supports_images() {
+                return Err(failure(
+                    mars_core::provider::Error::UnsupportedImage,
+                    "chat",
+                    false,
+                ));
+            }
             let mut db = storage(path, private)?;
             let (turn, history) = db
                 .start_chat(p, s, &request, args.len() == 7)
@@ -271,8 +398,16 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             let mut last = std::time::Instant::now();
             let mut out = io::stdout().lock();
             let mut failed = false;
-            let result =
-                endpoint.stream_metered(model, &key, &request, &history, &cancel, |delta| {
+            let result = endpoint.stream_metered_parts(
+                model,
+                &key,
+                mars_core::provider::Content {
+                    prompt: &request,
+                    history: &history,
+                    images: &images,
+                },
+                &cancel,
+                |delta| {
                     if answer.len() + delta.len() > 1048576 {
                         failed = true;
                         cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -292,7 +427,8 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                         failed = true;
                         cancel.store(true, std::sync::atomic::Ordering::Release)
                     }
-                });
+                },
+            );
             if !db
                 .checkpoint(p, s, turn, &answer)
                 .map_err(|e| e.to_string())?
@@ -300,13 +436,13 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             {
                 return Err("Turn interrupted. Inspect draft.".into());
             }
-            let usage=result.map_err(|e| failure(e, "chat"))?;
+            let (usage, plan) = result.map_err(|e| failure(e, "chat", true))?;
             if answer.is_empty() {
                 return Err("Empty response. Inspect draft.".into());
             }
             db.close_turn(p, s, Some(turn), true)
                 .map_err(|e| e.to_string())?;
-            usage_report(usage);
+            usage_report(usage, plan.as_ref());
         }
 
         #[cfg(unix)]
@@ -339,34 +475,66 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         ["models",provider,"details"]=>{
             let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
             let key=credential(provider,&endpoint,piped)?;
-            let info=endpoint.model_info(&key).map_err(|e|failure(e, "models"))?;
+            let info=endpoint.model_info(&key).map_err(|e|failure(e, "models", false))?;
             println!("{}",json!(info));
         }
         ["models",provider]=>{
             let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
             let key=credential(provider,&endpoint,piped)?;
-            let ids=endpoint.models(&key).map_err(|e|failure(e, "models"))?;
+            let ids=endpoint.models(&key).map_err(|e|failure(e, "models", false))?;
             println!("{}",json!(ids));
         }
         ["ask", provider, model] => {
             let endpoint = Endpoint::named(provider, model)
                 .and_then(|ep| ep.with_effort(effort.as_deref()))
-                .map_err(|_| "Invalid provider or model")?;
-            let key = credential(provider, &endpoint,piped)?;
+                .map_err(|_| "Invalid provider or model")?
+                .with_limits(limits);
+            let key = credential(provider, &endpoint, piped)?;
+            let (request, images) = if framed {
+                framed_prompt(image_count)?
+            } else {
+                (input()?, Vec::new())
+            };
+            if !images.is_empty() && !endpoint.supports_images() {
+                return Err(failure(
+                    mars_core::provider::Error::UnsupportedImage,
+                    "ask",
+                    false,
+                ));
+            }
             let cancel = AtomicBool::new(false);
             let mut out = io::stdout().lock();
-            let usage=endpoint
-                .stream_metered(model, &key, &input()?, &[], &cancel, |s| {
-                    if !output(&mut out, s) {
-                        cancel.store(true, std::sync::atomic::Ordering::Release)
-                    }
-                })
-                .map_err(|e| failure(e, "ask"))?;
-            usage_report(usage);
+            let (usage, plan) = endpoint
+                .stream_metered_parts(
+                    model,
+                    &key,
+                    mars_core::provider::Content {
+                        prompt: &request,
+                        history: &[],
+                        images: &images,
+                    },
+                    &cancel,
+                    |s| {
+                        if !output(&mut out, s) {
+                            cancel.store(true, std::sync::atomic::Ordering::Release)
+                        }
+                    },
+                )
+                .map_err(|e| failure(e, "ask", false))?;
+            usage_report(usage, plan.as_ref());
             // Only the terminal CLI adds its own line ending. Swift consumes raw deltas.
             if !native {
                 writeln!(out).map_err(|e| e.to_string())?;
             }
+        }
+        ["image", root, file] => {
+            let (bytes, mime) = image::read(std::path::Path::new(root), file).map_err(|_| {
+                "Image refused. Choose a PNG, JPEG, WebP or GIF up to 8 MiB.".to_string()
+            })?;
+            println!(
+                "{}",
+                json!({"name":file,"mime":mime,"bytes":bytes.len(),"base64":image::encode(&bytes)})
+            );
         }
         ["attachments", files @ ..] => {
             if files.is_empty() || files.len()>8 {return Err("Select one to eight files.".into());}

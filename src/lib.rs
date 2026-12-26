@@ -1,3 +1,5 @@
+pub mod context;
+pub mod image;
 pub mod policy;
 pub mod provider;
 mod routing;

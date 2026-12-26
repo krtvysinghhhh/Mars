@@ -198,6 +198,7 @@ struct RunnerCheck {
         let codeFile = notes.deletingLastPathComponent().appendingPathComponent("example.swift")
         try "let count = 2".write(to: codeFile, atomically: true, encoding: .utf8)
         try await checkDocuments(runner, root: notes.deletingLastPathComponent())
+        try await checkImageStaging(runner, root: notes.deletingLastPathComponent())
         runner.stage([notes, codeFile])
         try await finish(runner)
         precondition(runner.copies.count == 2 && runner.copies[1].contains("example.swift"))
@@ -463,6 +464,41 @@ extension RunnerCheck {
 }
 
 extension RunnerCheck {
+    @MainActor static func checkImageStaging(_ runner: Runner, root: URL) async throws {
+        let advertised = Runner.ModelInfo(context: 8192, input: nil, output: 1024,
+                                          tools: nil, structured: nil, reasoning: nil,
+                                          image: true, file: nil, efforts: nil)
+        guard let limits = advertised.limitsJSON,
+              let object = try JSONSerialization.jsonObject(with: Data(limits.utf8)) as? [String: Any] else {
+            fatalError("Missing limits JSON")
+        }
+        precondition(object["context"] as? Int == 8192 && object["output"] as? Int == 1024)
+        precondition(object["image"] as? Bool == true && object["input"] == nil && object["tools"] == nil)
+        let unknown = Runner.ModelInfo(context: nil, input: nil, output: nil,
+                                       tools: nil, structured: nil, reasoning: nil,
+                                       image: nil, file: nil, efforts: nil)
+        precondition(unknown.limitsJSON == nil)
+
+        let png = root.appendingPathComponent("direct.png")
+        let bytes = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) + Data("sample".utf8)
+        try bytes.write(to: png)
+        runner.stageImage(png)
+        try await finish(runner)
+        precondition(runner.stagedImages.count == 1 && runner.stagedImages[0].name == "direct.png")
+        precondition(runner.stagedImages[0].mime == "image/png" && runner.stagedImages[0].data == bytes)
+        let notImage = root.appendingPathComponent("direct.txt")
+        try Data("not an image".utf8).write(to: notImage)
+        runner.stageImage(notImage)
+        try await finish(runner)
+        precondition(runner.stagedImages.count == 1 && !runner.errorText.isEmpty)
+        runner.sendChat(["ask", "local:1", "fixture"], prompt: "look", approved: nil,
+                        images: runner.stagedImages)
+        precondition(!runner.active && runner.errorText.contains("image input"))
+        runner.clearImages()
+        precondition(runner.stagedImages.isEmpty)
+        print("Native direct image staging and capability preflight passed")
+    }
+
     @MainActor static func checkDocuments(_ runner: Runner, root: URL) async throws {
         let pdf = root.appendingPathComponent("sample.pdf")
         let image = root.appendingPathComponent("sample.png")

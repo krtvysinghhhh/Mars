@@ -4,6 +4,7 @@ import Foundation
 import SwiftUI
 import Security
 import CryptoKit
+import UniformTypeIdentifiers
 
 private enum KeyServices {
     #if MARS_KEYCHAIN_TEST
@@ -269,6 +270,7 @@ final class Runner: ObservableObject {
     @Published var output = ""
     @Published var codePreview: String?
     @Published var usage = ""
+    @Published var contextEstimate = ""
 
     struct LocalCatalog: Decodable {
         let models: [String]
@@ -365,9 +367,11 @@ final class Runner: ObservableObject {
         tasks = []
         output = ""
         usage = ""
+        contextEstimate = ""
         errorText = ""
         resetDraft()
         clearAttachment()
+        stagedImages = []
     }
 
     // Never re-decode a complete stream to find a split UTF-8 scalar.
@@ -416,14 +420,31 @@ final class Runner: ObservableObject {
 
     private struct Counts: Decodable {
         let input, output, total, cache_read, cache_write: UInt64?
-        var label: String {
+        struct Estimate: Decodable {
+            let basis: String?
+            let input_bytes, input_tokens, limit_tokens, output_reserved, history_bytes, history_pairs, dropped_pairs: Int?
+        }
+        let estimate: Estimate?
+        var usageLabel: String {
             var parts = [String]()
             if let value = input { parts.append("input \(value)") }
             if let value = output { parts.append("output \(value)") }
             if let value = total { parts.append("total \(value)") }
             if let value = cache_read { parts.append("cache read \(value)") }
             if let value = cache_write { parts.append("cache write \(value)") }
-            return "Reported tokens · " + parts.joined(separator: " · ")
+            return parts.isEmpty ? "" : "Reported tokens · " + parts.joined(separator: " · ")
+        }
+        var estimateLabel: String {
+            guard let estimate, let tokens = estimate.input_tokens else { return "" }
+            var text = "Local estimate (not provider usage) · ~\(tokens) input tokens"
+            if let limit = estimate.limit_tokens { text += " of \(limit)" }
+            if let pairs = estimate.history_pairs {
+                text += " · \(pairs) history pair" + (pairs == 1 ? "" : "s")
+            }
+            if let dropped = estimate.dropped_pairs, dropped > 0 {
+                text += " · \(dropped) older dropped"
+            }
+            return text
         }
     }
     struct ModelInfo: Codable {
@@ -441,6 +462,22 @@ final class Runner: ObservableObject {
             if image == true { labels.append("Image") }
             if file == true { labels.append("File") }
             return labels.isEmpty ? "Capabilities unknown" : labels.joined(separator: " · ")
+        }
+        /// Compact limits object for the backend's `--limits=` option. Absent
+        /// fields stay unknown; no capability is inferred from a name.
+        var limitsJSON: String? {
+            var object = [String: Any]()
+            if let window = context ?? input { object["context"] = window }
+            if let maximum = output { object["output"] = maximum }
+            if let value = image { object["image"] = value }
+            if let value = file { object["file"] = value }
+            if let value = tools { object["tools"] = value }
+            if let value = structured { object["structured"] = value }
+            if let value = reasoning { object["reasoning"] = value }
+            guard !object.isEmpty,
+                  let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+                  let text = String(data: data, encoding: .utf8), text.utf8.count <= 2048 else { return nil }
+            return text
         }
     }
     // Sensitive provider model IDs and the binding to this exact credential
@@ -557,9 +594,32 @@ final class Runner: ObservableObject {
     @Published private(set) var copies: [String] = []
     var attachment: String? { copies.isEmpty ? nil : copies.joined(separator: "\n\n") }
 
+    struct StagedImage: Equatable {
+        let name: String
+        let mime: String
+        let data: Data
+    }
+    struct StagedImageResult: Decodable {
+        let name: String
+        let mime: String
+        let bytes: Int
+        let base64: String
+    }
+    @Published private(set) var stagedImages: [StagedImage] = []
+    static let imageMimes = ["image/png": UInt8(0), "image/jpeg": 1, "image/webp": 2, "image/gif": 3]
+    static func imageCode(_ mime: String) -> UInt8? { imageMimes[mime] }
+
     func clearAttachment() {
         if output == attachment { output = "" }
         copies = []
+    }
+    func clearImages() {
+        guard !active else { return }
+        stagedImages = []
+    }
+    func removeImage(_ index: Int) {
+        guard !active, stagedImages.indices.contains(index) else { return }
+        stagedImages.remove(at: index)
     }
     func removeCopy(_ index: Int) {
         guard !active, copies.indices.contains(index) else { return }
@@ -589,15 +649,34 @@ final class Runner: ObservableObject {
         run(["attachments"] + paths)
     }
 
-    func sendChat(_ args: [String], prompt: String, cloud: String? = nil, approved: String?, consent: CloudConsent? = nil) {
+    func stageImage(_ url: URL) {
+        guard !active else { errorText = "Wait for the current operation to finish."; return }
+        guard url.isFileURL, stagedImages.count < 4 else {
+            errorText = "Choose one image at a time. Up to four images per message."
+            return
+        }
+        let path = url.path
+        // Expand only the system temporary-directory aliases. The Rust helper
+        // verifies the leaf without following links and sniffs the real type.
+        let physical = (path.hasPrefix("/var/") || path.hasPrefix("/tmp/")) ? "/private" + path : path
+        let target = URL(fileURLWithPath: physical)
+        guard physical.utf8.count <= 4096, !target.lastPathComponent.isEmpty else {
+            errorText = "Invalid image selection."
+            return
+        }
+        run(["image", target.deletingLastPathComponent().path, target.lastPathComponent])
+    }
+
+    func sendChat(_ args: [String], prompt: String, cloud: String? = nil, approved: String?, consent: CloudConsent? = nil, images: [StagedImage] = []) {
         guard !active, approved == attachment else { return }
         let message = prompt + (approved.map { "\n\n" + $0 } ?? "")
-        guard message.utf8.count <= 262144 else {
+        guard message.utf8.count <= 262144, images.count <= 4,
+              images.reduce(0, { $0 + $1.data.count }) <= 12 * 1024 * 1024 else {
             errorText = "Shorten the prompt or remove the attachment."
             output = errorText
             return
         }
-        run(args, input: message, cloud: cloud, consent: consent)
+        run(args, input: message, cloud: cloud, consent: consent, images: images)
     }
 
     private func workspaceResult(_ args: [String], _ data: Data) -> String? {
@@ -648,14 +727,31 @@ final class Runner: ObservableObject {
         }
     }
 
-    func run(_ args: [String], input: String = "", cloud: String? = nil, candidate: String? = nil, consent: CloudConsent? = nil) {
+    func run(_ args: [String], input: String = "", cloud: String? = nil, candidate: String? = nil, consent: CloudConsent? = nil, images: [StagedImage] = []) {
         guard !active, input.utf8.count <= 262144 else { return }
         let auxiliary = args.first == "db" && ["timeline", "sessions", "draft-state"].contains(args.dropFirst(3).first ?? "")
-        if !auxiliary { errorText = ""; usage = ""; providerFailure = nil }
+        if !auxiliary { errorText = ""; usage = ""; contextEstimate = ""; providerFailure = nil }
         let discovering = args.first == "models"
+        let protocolV2 = ["chat", "ask"].contains(args.first ?? "")
         if args.first == "preview" { codePreview = nil }
         if args.first == "attachment" { clearAttachment() }
         if discovering { clearCatalog() }
+        if !images.isEmpty {
+            guard protocolV2, images.count <= 4,
+                  images.allSatisfy({ !$0.data.isEmpty && $0.data.count <= 8 * 1024 * 1024 && Self.imageCode($0.mime) != nil }),
+                  images.reduce(0, { $0 + $1.data.count }) <= 12 * 1024 * 1024 else {
+                errorText = "Images are not valid for this request."
+                return
+            }
+        }
+        let modelIndex = args.first == "chat" ? 5 : 2
+        let selectedModel = args.indices.contains(modelIndex) ? args[modelIndex] : ""
+        let advertised = protocolV2 ? modelInfo[selectedModel] : nil
+        if !images.isEmpty, advertised?.image != true {
+            errorText = "This model does not advertise image input. Choose a vision model or remove the images."
+            output = errorText
+            return
+        }
         let extracting = args.count == 2 && args.first == "attachments" && Self.needsReader(args[1])
         guard let executable = Bundle.main.executableURL?.deletingLastPathComponent()
             .appendingPathComponent(extracting ? "mars-extract" : "mars-core") else { output = "Core unavailable"; return }
@@ -739,14 +835,18 @@ final class Runner: ObservableObject {
             withUnsafeBytes(of: &length) { secrets.append(contentsOf: $0) }
             secrets.append(contentsOf: token.utf8)
         }
-        var envelope = ["mars.v1", cloud ?? ""]
+        var envelope = [protocolV2 ? "mars.v2" : "mars.v1", cloud ?? ""]
         if cloud == "openrouter", op == "chat" || op == "ask", !reasoningEffort.isEmpty {
-            guard catalogAccount == account, args.count > (op == "chat" ? 5 : 2),
-                  modelInfo[args[op == "chat" ? 5 : 2]]?.efforts?.contains(reasoningEffort) == true else {
+            guard catalogAccount == account, args.indices.contains(modelIndex),
+                  modelInfo[selectedModel]?.efforts?.contains(reasoningEffort) == true else {
                 errorText = "Refresh the model list and select a supported reasoning effort."
                 return
             }
             envelope.append("--effort=" + reasoningEffort)
+        }
+        if protocolV2 {
+            if let limits = advertised?.limitsJSON { envelope.append("--limits=" + limits) }
+            if !images.isEmpty { envelope.append("--images=" + String(images.count)) }
         }
         guard let header = try? JSONEncoder().encode(envelope + flags + args), header.count <= 65536 else {
             output = "Request metadata too large."
@@ -756,7 +856,25 @@ final class Runner: ObservableObject {
         var packet = withUnsafeBytes(of: &length) { Data($0) }
         packet.append(header)
         packet.append(secrets)
-        packet.append(contentsOf: input.utf8)
+        if protocolV2 {
+            let prompt = Data(input.utf8)
+            var promptLength = UInt32(prompt.count).bigEndian
+            packet.append(withUnsafeBytes(of: &promptLength) { Data($0) })
+            packet.append(prompt)
+            for image in images {
+                guard let code = Self.imageCode(image.mime), image.data.count <= 8 * 1024 * 1024 else {
+                    errorText = "Images are not valid for this request."
+                    output = errorText
+                    return
+                }
+                var imageLength = UInt32(image.data.count).bigEndian
+                packet.append(code)
+                packet.append(withUnsafeBytes(of: &imageLength) { Data($0) })
+                packet.append(image.data)
+            }
+        } else {
+            packet.append(contentsOf: input.utf8)
+        }
         if localWorker {
             // Direct llama.cpp consumes a raw pipe and takes over the helper PID.
             packet = Data(input.utf8)
@@ -811,7 +929,8 @@ final class Runner: ObservableObject {
                 var decoded = 0
                 var last = Date.distantPast
                 // Read chunks off the UI thread. Await each refresh to bound queued work.
-                let limit = args.first == "db" ? 6 * 1048576 + 1024 : 1048576 + 1
+                let limit = args.first == "db" ? 6 * 1048576 + 1024 :
+                    (args.first == "image" ? 12 * 1048576 + 4096 : 1048576 + 1)
                 while true {
                     let chunk = reader.availableData
                     if chunk.isEmpty { break }
@@ -854,7 +973,7 @@ final class Runner: ObservableObject {
                 runSerial += 1
             }
             guard scopeRevision == scope else { return }
-            let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment"
+            let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || op == "image"
                 || (op == "db" && args.dropFirst(3).first == "find")
             output = structured ? "" : String(decoding: data, as: UTF8.self)
             if selecting && process.terminationStatus != 0 {
@@ -876,7 +995,7 @@ final class Runner: ObservableObject {
                     errorText = "Could not update this draft. It may have changed in another window. Review it again."
                     resetDraft()
                     chatRevision += 1
-                } else if op == "chat" || op == "ask" || discovering || op == "attachments" || op == "attachment" || op == "db" {
+                } else if op == "chat" || op == "ask" || discovering || op == "attachments" || op == "attachment" || op == "image" || op == "db" {
                     errorText = detail.isEmpty ? "The request did not complete." : detail
                     if op == "chat" { chatRevision += 1 }
                 }
@@ -894,6 +1013,21 @@ final class Runner: ObservableObject {
                     copies = [copy]
                     output = copy
                 } else { errorText = "Unable to read this attachment." }
+            } else if op == "image" {
+                guard let result = try? JSONDecoder().decode(StagedImageResult.self, from: data),
+                      let raw = Data(base64Encoded: result.base64),
+                      !raw.isEmpty, raw.count == result.bytes, raw.count <= 8 * 1024 * 1024,
+                      Self.imageCode(result.mime) != nil,
+                      !result.name.isEmpty, result.name.utf8.count <= 255,
+                      !result.name.contains("/"),
+                      stagedImages.count < 4,
+                      stagedImages.reduce(0, { $0 + $1.data.count }) + raw.count <= 12 * 1024 * 1024 else {
+                    errorText = "Unable to stage this image. Choose a PNG, JPEG, WebP or GIF up to 8 MiB."
+                    output = errorText
+                    return
+                }
+                stagedImages.append(StagedImage(name: result.name, mime: result.mime, data: raw))
+                output = ""
             } else if op == "local-catalog" {
                 catalog = try? JSONDecoder().decode(LocalCatalog.self, from: data)
                 if let catalog {
@@ -914,7 +1048,11 @@ final class Runner: ObservableObject {
                 } else { output = "Could not read model metadata." }
             } else if op == "chat" || op == "ask" {
                 copies = []
-                usage = (try? JSONDecoder().decode(Counts.self, from: status))?.label ?? "Token usage unavailable"
+                stagedImages = []
+                let report = try? JSONDecoder().decode(Counts.self, from: status)
+                usage = report?.usageLabel ?? ""
+                if usage.isEmpty { usage = "Token usage unavailable" }
+                contextEstimate = report?.estimateLabel ?? ""
                 if op == "chat" { chatRevision += 1 }
             } else if op == "db", args.count == 6, args[3] == "move" {
                 guard (try? JSONDecoder().decode(Bool.self, from: data)) == true else {
@@ -1834,6 +1972,7 @@ struct ChatComposer<ToolsContent: View>: View {
     var onSend: () -> Void
     var onStop: () -> Void
     var onAttach: () -> Void
+    var onImage: () -> Void
     let selectedModel: String
     var openModels: () -> Void
     @ViewBuilder var tools: () -> ToolsContent
@@ -1859,6 +1998,15 @@ struct ChatComposer<ToolsContent: View>: View {
                     .accessibilityIdentifier("mars.composer")
             }
             HStack(spacing: 12) {
+                Button(action: onImage) {
+                    Label("Image", systemImage: "photo")
+                        .font(.system(size: 12))
+                        .foregroundColor(DesignTokens.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .disabled(isActive)
+                .help("Add an image for a vision-capable model")
+                .accessibilityLabel("Add image for model input")
                 Button(action: onAttach) {
                     Label("Attach", systemImage: "paperclip")
                         .font(.system(size: 12))
@@ -3094,6 +3242,22 @@ struct Workspace: View {
                 .font(.system(size: 12))
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
+            if !runner.stagedImages.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "photo").foregroundColor(DesignTokens.secondaryText)
+                    Text("\(runner.stagedImages.count) image\(runner.stagedImages.count == 1 ? "" : "s") for direct model input")
+                        .font(.system(size: 12))
+                    if let first = runner.stagedImages.first {
+                        Text(first.name + (runner.stagedImages.count > 1 ? " +\(runner.stagedImages.count - 1)" : ""))
+                            .font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer()
+                    Button("Clear images") { runner.clearImages(); consent = nil }
+                        .font(.system(size: 12))
+                }
+                .frame(maxWidth: DesignTokens.composerWidth)
+            }
             if runner.active && [.starting, .streaming, .cancelling].contains(runner.generation) {
                 Text(runner.generation == .starting ? "Waiting for response…" :
                      (runner.generation == .cancelling ? "Stopping…" : "Receiving response…")).font(.caption)
@@ -3153,7 +3317,7 @@ struct Workspace: View {
             }
             completions
             ChatComposer(text: $input, isActive: runner.active, canSend: Self.exactAction(input).map { available($0) } ?? canSend, focused: $composerFocused,
-                         onSend: sendFromComposer, onStop: { runner.stop() }, onAttach: attachText, selectedModel: model, openModels: { showModelPopover = true }) {
+                         onSend: sendFromComposer, onStop: { runner.stop() }, onAttach: attachText, onImage: chooseImage, selectedModel: model, openModels: { showModelPopover = true }) {
                 toolsMenuContent
             }
             .dropDestination(for: URL.self) { urls, _ in
@@ -3170,6 +3334,11 @@ struct Workspace: View {
             } message: { _ in
                 Text(mode == .temporary ? "The provider may retain the filename and text." :
                      "The filename and text will be saved with this prompt and may appear in shared history and exports.")
+            }
+            if !runner.contextEstimate.isEmpty {
+                Text(runner.contextEstimate)
+                    .font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
+                    .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
             Text(mode == .temporary ? "Temporary chat — nothing is saved on this Mac." :
                  mode == .history ? "History will be shared with \(provider) for this message." :
@@ -3229,6 +3398,17 @@ struct Workspace: View {
         }.padding(20).frame(width: 560, height: 430)
     }
     func attachText() { _ = chooseAttachments() }
+    func chooseImage() {
+        guard !runner.active else { return }
+        let panel = NSOpenPanel()
+        panel.resolvesAliases = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .gif]
+        panel.message = "Add one PNG, JPEG, WebP or GIF up to 8 MiB. It is sent directly to a vision-capable model and may leave this Mac. Use Attach for local OCR or PDFs."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        consent = nil
+        runner.stageImage(url)
+    }
     private func chooseAttachments() -> Bool {
         guard !runner.active else { return false }
         let panel = NSOpenPanel()
@@ -3327,6 +3507,12 @@ struct Workspace: View {
             if !runner.usage.isEmpty {
                 Text(runner.usage).font(.caption).foregroundColor(.secondary)
             }
+            if !runner.contextEstimate.isEmpty {
+                Text(runner.contextEstimate).font(.caption).foregroundColor(.secondary)
+            }
+            Text(runner.stagedImages.isEmpty ? "No images for model input." :
+                 "\(runner.stagedImages.count) image\(runner.stagedImages.count == 1 ? "" : "s") staged for direct model input.")
+                .font(.caption).foregroundColor(.secondary)
             Text(runner.attachment == nil ? "No attachment staged." : "Attachment staged — review before sending.")
                 .font(.caption).foregroundColor(.secondary)
             Spacer()
@@ -3545,7 +3731,7 @@ struct Workspace: View {
 
         let args = mode == .temporary ? ["ask", provider, model] :
             ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : [])
-        runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent)
+        runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent, images: runner.stagedImages)
         consent = nil
         // The message is on its way; clear the composer so the next prompt
         // starts empty (a rejected send leaves the text intact).

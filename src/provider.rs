@@ -1,4 +1,6 @@
-//! Text-only streaming. Caller chooses the destination explicitly.
+//! Explicit-destination streaming for text and image input parts.
+use crate::context::{plan_history, BudgetError, Limits, Plan};
+use crate::image::{encode, ImageInput, MAX_IMAGE_BYTES, MAX_IMAGE_TOTAL};
 use serde_json::{json, Value};
 use std::{
     io::BufRead,
@@ -19,6 +21,8 @@ pub enum Error {
     Truncated,
     ToolRequested,
     Empty,
+    UnsupportedImage,
+    ContextOverflow,
     Cancelled,
     Provider,
     Protocol,
@@ -54,6 +58,14 @@ impl Error {
             }
             Error::Http(code, _) => format!("Provider rejected the request (HTTP {code})."),
             Error::Oversize => "Request or response exceeds the size limit. Shorten the prompt.".into(),
+            Error::UnsupportedImage => {
+                "This model does not advertise image input. Choose a vision model or extract text locally."
+                    .into()
+            }
+            Error::ContextOverflow => {
+                "The conversation does not fit in this model's advertised context window. Shorten the prompt, remove attachments or start a new conversation."
+                    .into()
+            }
             Error::Interrupted => "The provider stream ended unexpectedly. Inspect the recovered draft.".into(),
             Error::Cancelled => "Generation cancelled.".into(),
             Error::Truncated => "The output limit was reached. Ask for a shorter response.".into(),
@@ -91,6 +103,14 @@ pub struct Endpoint {
     url: String,
     effort: Option<String>,
     format: Format,
+    limits: Option<Limits>,
+}
+
+/// Explicit prompt, text history and bounded image parts for one request.
+pub struct Content<'a> {
+    pub prompt: &'a str,
+    pub history: &'a [(String, String)],
+    pub images: &'a [ImageInput],
 }
 static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 mod catalog;
@@ -206,6 +226,7 @@ impl Endpoint {
             url,
             format,
             effort: None,
+            limits: None,
         })
     }
     pub fn local(port: u16) -> Result<Self, Error> {
@@ -216,6 +237,7 @@ impl Endpoint {
             url: format!("http://127.0.0.1:{port}/v1/chat/completions"),
             format: Format::Chat,
             effort: None,
+            limits: None,
         })
     }
     pub fn custom(url: &str) -> Result<Self, Error> {
@@ -227,7 +249,17 @@ impl Endpoint {
             url: uri.to_string(),
             format: Format::Chat,
             effort: None,
+            limits: None,
         })
+    }
+    /// Attach explicitly advertised model limits and capabilities.
+    pub fn with_limits(mut self, limits: Option<Limits>) -> Self {
+        self.limits = limits;
+        self
+    }
+    /// Image input is permitted only when the selected model advertises it.
+    pub fn supports_images(&self) -> bool {
+        self.limits.as_ref().is_some_and(Limits::permits_image)
     }
     pub fn with_effort(mut self, effort: Option<&str>) -> Result<Self, Error> {
         if let Some(value) = effort {
@@ -275,7 +307,30 @@ impl Endpoint {
         cancel: &AtomicBool,
         emit: impl FnMut(&str),
     ) -> Result<Usage, Error> {
-        Self::runtime()?.block_on(self.send(model, key, prompt, history, cancel, emit))
+        self.stream_metered_parts(
+            model,
+            key,
+            Content {
+                prompt,
+                history,
+                images: &[],
+            },
+            cancel,
+            emit,
+        )
+        .map(|(usage, _)| usage)
+    }
+    /// Stream with optional bounded image parts and return reported usage plus
+    /// the local context plan (estimates only, never reported provider usage).
+    pub fn stream_metered_parts(
+        &self,
+        model: &str,
+        key: &str,
+        content: Content<'_>,
+        cancel: &AtomicBool,
+        emit: impl FnMut(&str),
+    ) -> Result<(Usage, Option<Plan>), Error> {
+        Self::runtime()?.block_on(self.send(model, key, content, cancel, emit))
     }
     pub async fn stream_async(
         &self,
@@ -285,28 +340,44 @@ impl Endpoint {
         cancel: &AtomicBool,
         emit: impl FnMut(&str),
     ) -> Result<(), Error> {
-        self.send(model, key, prompt, &[], cancel, emit)
-            .await
-            .map(|_| ())
+        self.send(
+            model,
+            key,
+            Content {
+                prompt,
+                history: &[],
+                images: &[],
+            },
+            cancel,
+            emit,
+        )
+        .await
+        .map(|_| ())
     }
     async fn send(
         &self,
         model: &str,
         key: &str,
-        prompt: &str,
-        history: &[(String, String)],
+        content: Content<'_>,
         cancel: &AtomicBool,
         mut emit: impl FnMut(&str),
-    ) -> Result<Usage, Error> {
+    ) -> Result<(Usage, Option<Plan>), Error> {
         if cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
-        if prompt.len() > 262144 {
+        if content.prompt.len() > 262144 {
             return Err(Error::Oversize);
         }
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         let req = self.authenticate(client()?.post(&self.url), key)?;
-        let mut body = payload(self.format, model, prompt, history)?;
+        let (mut body, plan) = payload(
+            self.format,
+            model,
+            content.prompt,
+            content.history,
+            content.images,
+            self.limits.as_ref(),
+        )?;
         if let Some(effort) = &self.effort {
             body["reasoning"] = json!({"effort":effort});
         }
@@ -328,11 +399,11 @@ impl Endpoint {
             };
             while let Some(chunk) = res.chunk().await.map_err(network)? {
                 if parser.push(&chunk, self.format, cancel, &mut forward)? {
-                    return visible.then_some(parser.usage).ok_or(Error::Empty);
+                    return visible.then_some((parser.usage, plan)).ok_or(Error::Empty);
                 }
             }
             parser.finish(self.format, cancel, &mut forward)?;
-            visible.then_some(parser.usage).ok_or(Error::Empty)
+            visible.then_some((parser.usage, plan)).ok_or(Error::Empty)
         };
         tokio::select! {
           biased;
@@ -619,19 +690,38 @@ fn dispatch(
     }
 }
 
+/// Build a provider request body from explicit parts. Unsupported image
+/// input and unknown context limits fail closed instead of being guessed.
 fn payload(
     format: Format,
     model: &str,
     prompt: &str,
     history: &[(String, String)],
-) -> Result<Value, Error> {
-    if history.len() > 12 {
+    images: &[ImageInput],
+    limits: Option<&Limits>,
+) -> Result<(Value, Option<Plan>), Error> {
+    if prompt.len() > 262144 || images.len() > 4 {
         return Err(Error::Oversize);
     }
-    let mut left = 262144usize
-        .checked_sub(prompt.len())
-        .ok_or(Error::Oversize)?
-        .min(65536);
+    if !images.is_empty() {
+        if !limits.is_some_and(Limits::permits_image) {
+            return Err(Error::UnsupportedImage);
+        }
+        let mut total = 0usize;
+        for image in images {
+            if image.data.is_empty() || image.data.len() > MAX_IMAGE_BYTES {
+                return Err(Error::Oversize);
+            }
+            total = total.saturating_add(image.data.len());
+        }
+        if total > MAX_IMAGE_TOTAL {
+            return Err(Error::Oversize);
+        }
+    }
+    let (selected, plan) =
+        plan_history(history, prompt.len(), 0, limits).map_err(|error| match error {
+            BudgetError::ContextOverflow => Error::ContextOverflow,
+        })?;
     let mut messages = Vec::new();
     let message = |reply: bool, text: &str| {
         if format == Format::Gemini {
@@ -640,42 +730,275 @@ fn payload(
             json!({"role":if reply{"assistant"}else{"user"},"content":text})
         }
     };
-    for (user, assistant) in history {
-        left = left
-            .checked_sub(user.len())
-            .and_then(|n| n.checked_sub(assistant.len()))
-            .ok_or(Error::Oversize)?;
+    for (user, assistant) in selected {
         messages.push(message(false, user));
         messages.push(message(true, assistant));
     }
-    messages.push(message(false, prompt));
-    Ok(match format {
-        Format::Responses => json!({"model":model,"stream":true,"store":false,"input":messages}),
-        Format::Gemini => json!({"contents":messages}),
-        Format::Claude => {
-            json!({"model":model,"stream":true,"messages":messages,"max_tokens":2048})
+    let encoded: Vec<(&str, String)> = images
+        .iter()
+        .map(|image| (image.mime, encode(&image.data)))
+        .collect();
+    messages.push(match format {
+        Format::Chat if !encoded.is_empty() => {
+            let mut parts = vec![json!({"type":"text","text":prompt})];
+            for (mime, data) in &encoded {
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": {"url": format!("data:{mime};base64,{data}")}
+                }));
+            }
+            json!({"role":"user","content":parts})
         }
-        Format::Chat => json!({"model":model,"stream":true,"messages":messages}),
-    })
+        Format::Claude if !encoded.is_empty() => {
+            let mut parts = Vec::new();
+            for (mime, data) in &encoded {
+                parts.push(json!({
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": mime, "data": data}
+                }));
+            }
+            parts.push(json!({"type": "text", "text": prompt}));
+            json!({"role": "user", "content": parts})
+        }
+        Format::Gemini if !encoded.is_empty() => {
+            let mut parts = Vec::new();
+            for (mime, data) in &encoded {
+                parts.push(json!({"inline_data": {"mime_type": mime, "data": data}}));
+            }
+            parts.push(json!({"text": prompt}));
+            json!({"role": "user", "parts": parts})
+        }
+        Format::Responses if !encoded.is_empty() => {
+            let mut parts = vec![json!({"type":"input_text","text":prompt})];
+            for (mime, data) in &encoded {
+                parts.push(json!({
+                    "type": "input_image",
+                    "image_url": format!("data:{mime};base64,{data}")
+                }));
+            }
+            json!({"role":"user","content":parts})
+        }
+        _ => message(false, prompt),
+    });
+    let output = limits.and_then(|value| value.output);
+    let claude_output = limits.map(Limits::output_reserve).unwrap_or(2048);
+    let body = match format {
+        Format::Responses => {
+            let mut body = json!({"model":model,"stream":true,"store":false,"input":messages});
+            if let Some(limit) = output {
+                body["max_output_tokens"] = json!(limit);
+            }
+            body
+        }
+        Format::Gemini => {
+            let mut body = json!({"contents":messages});
+            if let Some(limit) = output {
+                body["generationConfig"] = json!({"maxOutputTokens": limit});
+            }
+            body
+        }
+        Format::Claude => json!({
+            "model": model,
+            "stream": true,
+            "messages": messages,
+            "max_tokens": claude_output
+        }),
+        Format::Chat => {
+            let mut body = json!({"model":model,"stream":true,"messages":messages});
+            if let Some(limit) = output {
+                body["max_tokens"] = json!(limit);
+            }
+            body
+        }
+    };
+    Ok((body, limits.map(|_| plan)))
 }
 #[test]
 fn provider_history_roles() {
     let history = [("first".into(), "answer".into())];
-    let gemini = payload(Format::Gemini, "id", "next", &history).unwrap();
+    let (gemini, report) = payload(Format::Gemini, "id", "next", &history, &[], None).unwrap();
     assert_eq!(
         gemini,
         json!({"contents":[{"role":"user","parts":[{"text":"first"}]},{"role":"model","parts":[{"text":"answer"}]},{"role":"user","parts":[{"text":"next"}]}]})
     );
-    let claude = payload(Format::Claude, "id", "next", &history).unwrap();
+    assert!(report.is_none());
+    let (claude, _) = payload(Format::Claude, "id", "next", &history, &[], None).unwrap();
     assert_eq!(
         claude["messages"][1],
         json!({"role":"assistant","content":"answer"})
     );
     assert_eq!(claude["max_tokens"], 2048);
+    // The default history budget is still bounded; oversized input is refused.
+    let long = vec![("first".repeat(1000), "answer".repeat(1000)); 13];
+    let (bounded, _) = payload(Format::Chat, "id", "next", &long, &[], None).unwrap();
+    assert!(bounded["messages"].as_array().unwrap().len() <= 25);
     assert_eq!(
-        payload(Format::Chat, "id", "next", &vec![history[0].clone(); 13]),
+        payload(Format::Chat, "id", &"x".repeat(262145), &[], &[], None),
         Err(Error::Oversize)
     );
+}
+
+#[test]
+fn context_limits_drive_history_and_output_payload() {
+    let history: Vec<_> = (0..6)
+        .map(|i| (format!("question-{i}"), format!("answer-{i}")))
+        .collect();
+    // 32 tokens - 16 reserved = 64 input bytes; the 7-byte prompt leaves 57
+    // bytes, enough for the newest three 18-byte pairs only.
+    let limits = Limits {
+        context: Some(32),
+        output: Some(16),
+        ..Limits::default()
+    };
+    let (body, plan) = payload(
+        Format::Chat,
+        "model",
+        "current",
+        &history,
+        &[],
+        Some(&limits),
+    )
+    .unwrap();
+    let plan = plan.unwrap();
+    assert_eq!(plan.dropped_pairs, 3);
+    assert_eq!(plan.limit_tokens, Some(32));
+    assert_eq!(plan.output_reserved, 16);
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.last().unwrap()["content"], "current");
+    assert_eq!(messages.len() - 1, plan.history_pairs * 2);
+    // Only the newest history pairs survive, in original order.
+    let first_kept = messages[0]["content"].as_str().unwrap();
+    let index: usize = first_kept
+        .strip_prefix("question-")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(index + plan.history_pairs, 6);
+    assert_eq!(body["max_tokens"], 16);
+    // Claude uses the advertised output limit as max_tokens.
+    let (claude, _) = payload(Format::Claude, "model", "current", &[], &[], Some(&limits)).unwrap();
+    assert_eq!(claude["max_tokens"], 16);
+    // An absent output limit reserves half the window and is never invented
+    // as an explicit limit for protocols that do not require one.
+    let no_output = Limits {
+        context: Some(64),
+        ..Limits::default()
+    };
+    let (claude, _) = payload(
+        Format::Claude,
+        "model",
+        "current",
+        &[],
+        &[],
+        Some(&no_output),
+    )
+    .unwrap();
+    assert_eq!(claude["max_tokens"], 32);
+    let (chat, _) = payload(Format::Chat, "model", "current", &[], &[], Some(&no_output)).unwrap();
+    assert!(chat.get("max_tokens").is_none());
+    // A prompt that cannot fit is an explicit error, never silently dropped.
+    assert_eq!(
+        payload(
+            Format::Chat,
+            "model",
+            &"x".repeat(200),
+            &[],
+            &[],
+            Some(&limits)
+        ),
+        Err(Error::ContextOverflow)
+    );
+}
+
+#[test]
+fn image_payloads_require_advertised_support_per_protocol() {
+    let image = ImageInput {
+        mime: "image/png",
+        data: vec![0x89, b'P', b'N', b'G'],
+    };
+    let allowed = Limits {
+        image: Some(true),
+        ..Limits::default()
+    };
+    for (format, expected) in [
+        (
+            Format::Chat,
+            json!({"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}", encode(&image.data))}}),
+        ),
+        (
+            Format::Claude,
+            json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":encode(&image.data)}}),
+        ),
+        (
+            Format::Gemini,
+            json!({"inline_data":{"mime_type":"image/png","data":encode(&image.data)}}),
+        ),
+        (
+            Format::Responses,
+            json!({"type":"input_image","image_url":format!("data:image/png;base64,{}", encode(&image.data))}),
+        ),
+    ] {
+        let (body, _) = payload(
+            format,
+            "vision",
+            "describe",
+            &[],
+            std::slice::from_ref(&image),
+            Some(&allowed),
+        )
+        .unwrap();
+        let items = match format {
+            Format::Gemini => &body["contents"][0]["parts"],
+            Format::Responses => &body["input"][0]["content"],
+            _ => &body["messages"][0]["content"],
+        };
+        let items = items.as_array().unwrap();
+        assert!(items.contains(&expected), "{format:?}");
+        assert!(part_text(items), "{format:?}");
+    }
+    for limits in [None, Some(&Limits::default())] {
+        for format in [
+            Format::Chat,
+            Format::Claude,
+            Format::Gemini,
+            Format::Responses,
+        ] {
+            assert_eq!(
+                payload(
+                    format,
+                    "text",
+                    "describe",
+                    &[],
+                    std::slice::from_ref(&image),
+                    limits
+                ),
+                Err(Error::UnsupportedImage)
+            );
+        }
+    }
+    // Empty or oversized image payloads are rejected even with support.
+    let empty = ImageInput {
+        mime: "image/png",
+        data: vec![],
+    };
+    assert_eq!(
+        payload(
+            Format::Chat,
+            "vision",
+            "x",
+            &[],
+            std::slice::from_ref(&empty),
+            Some(&allowed)
+        ),
+        Err(Error::Oversize)
+    );
+}
+
+#[cfg(test)]
+fn part_text(items: &[Value]) -> bool {
+    items.iter().any(|part| {
+        part.get("type").and_then(Value::as_str) == Some("text") || part.get("text").is_some()
+    })
 }
 
 #[test]

@@ -69,7 +69,7 @@ mod tests {
         let ep = Endpoint::named("openai-responses", "test").unwrap();
         assert_eq!(ep.url, "https://api.openai.com/v1/responses");
         let history = [("one".into(), "two".into())];
-        let body = payload(ep.format, "test", "three", &history).unwrap();
+        let (body, _) = payload(ep.format, "test", "three", &history, &[], None).unwrap();
         assert_eq!(body["store"], false);
         assert_eq!(body["stream"], true);
         assert_eq!(body["input"][1]["role"], "assistant");

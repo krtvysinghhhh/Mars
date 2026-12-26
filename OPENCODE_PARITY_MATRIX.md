@@ -29,11 +29,11 @@ Mars UI symbols refer to [Mars.swift](macos/Mars.swift). Database operations liv
 |---|---|---|---|---|---|---|
 | File picker and queue | [Queue add and add_path](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/composer-input/src/attachments/mod.rs#L158) | attachText, Runner.stage, fileReview | Native attachments and policy.attachment | Partially implemented | attachment.py, RunnerCheck | P0 Verify picker, review and consent after removal |
 | Drag and drop | [Drop event handling](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/composer-input/src/dropzone.rs#L97) | composerBlock dropDestination | Same atomic text batch | Implemented but unverified | Batch tests only | P0 Finder drag, alias rejection and cancellation |
-| Image and document payloads | [Transfer and upload states](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/composer-input/src/attachments/uploads.rs#L37) | Only text/source snapshots | No image or PDF payload | Missing | Unsupported inputs rejected | P1 Bounded parsers, multimodal adapters, clipboard review and encrypted restoration |
+| Image and document payloads | [Transfer and upload states](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/composer-input/src/attachments/uploads.rs#L37) | Image picker with staged review; OCR/PDF remains text-only Attach | mars.v2 bounded image frames and Chat/Claude/Gemini/Responses image parts; PDF/document payload absent | Partially implemented | Rust image/provider tests, RunnerCheck image staging, loopback protocol | P1 Live vision verification, PDF/document payloads, clipboard review and encrypted image restoration |
 | Slash operations | [Slash command recognition](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/composer-input/src/slash.rs) | None | None | Missing | None | P2 Scope allowlist and command dispatch |
 | Mentions | [Mention suggestions](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/mentions/src/lib.rs) | None | No context resolver | Missing | None | P2 File scope, consent and completion menu |
 | Prompt recall | [Prompt history](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/desktop/features/composer-input/src/prompt_history.rs) | Draft banner handles interrupted replies only | Store.draft, close_turn | Partially implemented | RunnerCheck | P1 Unsent drafts and explicit prompt reuse |
-| Context compaction | [Core compaction and precomputation](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/core/src/session/compaction.ts#L305) | One-request include-history option | Bounded project history | Partially implemented | Protocol replay | P1 Token-aware budgeting, source retention and review |
+| Context compaction | [Core compaction and precomputation](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/core/src/session/compaction.ts#L305) | One-request include-history option and labelled local estimate | Explicit model limits, byte-based history planning and overflow errors | Partially implemented | context.rs tests, native_driver, protocol replay | P1 Image-aware token accounting, source retention, summarization and review |
 | Prompt preparation | [Core prepares and materializes submitted input](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/packages/core/src/session/prompt.ts#L34) | sendFromComposer / sendMessage | Rust chat and ask operations | Partially implemented | Protocol replay, synthetic SSE | P0 Test native model conversation, cancellation, retry and switching |
 
 ## Provider and settings
@@ -228,7 +228,7 @@ The [top-level config schema](https://github.com/anomalyco/opencode/blob/990ce89
 | watcher | No direct mapping | P2 · assess scope and permissions before adding |
 | formatter | No direct mapping | P2 · assess scope and permissions before adding |
 | lsp | No direct mapping | P2 · assess scope and permissions before adding |
-| media | Reviewed text files | Image, audio and PDF processing |
+| media | Direct images for explicitly advertised vision models; OCR/PDF text via Attach | Audio, PDF payloads and richer media processing |
 | tool_output | No direct mapping | P2 · assess scope and permissions before adding |
 | mcp | No direct mapping | P2 · assess scope and permissions before adding |
 | compaction | Bounded context only | Summarization and verification |
@@ -259,7 +259,7 @@ These statuses describe implementation. Physical visual and input acceptance is 
 |---|---|---|
 | Obsidian dark and light | Existing but visually inconsistent, restyled | Dynamic colors, contrast borders, system fonts, template mark, window chrome, toolbar and resizable panes. Native controls retain OS appearance. |
 | Conversation management | Existing and functional | Existing scoped pin, archive, rename, copy, move, duplicate, branch, export and recovery-first removal paths retained. Multi-window UI retest pending. |
-| New conversation | Partially implemented | Bottom composer, command suggestions, reviewed text attachments, explicit history. No arbitrary path autocomplete, image or PDF processing. |
+| New conversation | Partially implemented | Bottom composer, command suggestions, reviewed text attachments, explicitly opted-in direct images for advertised vision models, explicit history. No arbitrary path autocomplete, PDF payload or live vision verification. |
 | Long conversation | Partially implemented | Lazy timeline, code copy, formula wells, syntax styles, table rules. No complete TeX layout. |
 | Onboarding | Existing but visually inconsistent, restyled | Storage and provider selection share working Keychain and vault actions. Live cloud validation requires credentials. |
 | Model selector | Partially implemented | Search, manual IDs, favorites, recents, explicit local or cloud catalog requests, reported capabilities. No invented MLX runtime state or throughput. |
