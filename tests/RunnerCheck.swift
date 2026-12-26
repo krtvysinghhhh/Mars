@@ -303,7 +303,7 @@ struct RunnerCheck {
         try await finish(runner)
         precondition(runner.matches == nil && runner.output.hasPrefix("Session removed"))
         // Deterministic native-composer submission: host the real workspace,
-        // let onAppear prime thecomposer state, and run the real send handler.
+        // let onAppear prime the composer state, and run the real send handler.
         UserDefaults.standard.set(provider, forKey: "lastProvider")
         Workspace.composerProbe = ("composer probe", provider, "fixture", file, "personal", "first")
         let workspace = Workspace(home: dir)
@@ -319,7 +319,6 @@ struct RunnerCheck {
         hosting.layoutSubtreeIfNeeded()
         for _ in 0..<200 {
             if Workspace.composerProbeRunner?.timeline.count == 2 || Workspace.composerProbeRunner?.output == "reply 🌙" { break }
-            try await Task.sleep(nanoseconds: 50_000_000)
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         precondition(Workspace.composerProbeInputAfterSend == "", "Composer must clear after dispatch: \(Workspace.composerProbeInputAfterSend ?? "nil")")

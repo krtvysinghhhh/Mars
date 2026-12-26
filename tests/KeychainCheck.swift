@@ -60,7 +60,11 @@ struct KeychainCheck {
             runner.slot = .work
             runner.restoreModels("openai")
             precondition(runner.models.isEmpty && Credentials.get(work.address) == token + "-work")
+            guard let approval = Runner.CloudConsent(primary) else { fatalError("Approval failed") }
+            precondition(approval.permits(primary, token: token))
+            precondition(!approval.permits(work, token: token))
             precondition(primary.replace(token + "-rotated") == errSecSuccess)
+            precondition(!approval.permits(primary, token: token + "-rotated"))
             precondition(Runner.Snapshot.read(primary) == nil && Credentials.get(work.address) == token + "-work")
             precondition(Credentials.get(account) == token)
             guard let key = VaultKey.read(create: false) else { fatalError("Key missing on restart") }

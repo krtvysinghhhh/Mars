@@ -147,7 +147,10 @@ fn discovery_is_origin_bound_and_atomic() {
     let url = pages.add(Format::Gemini, gem, base).unwrap().unwrap();
     assert_eq!(url, format!("{base}?pageToken=abc%2B%2F%3D"));
     let broken = br#"{"data":[],"has_more":true}"#;
-    assert_eq!(pages.add(Format::Claude, broken, base), Err(Error::Protocol));
+    assert_eq!(
+        pages.add(Format::Claude, broken, base),
+        Err(Error::Protocol)
+    );
     pages.bytes = MAX_BYTES * 2;
     assert_eq!(pages.add(Format::Claude, last, base), Err(Error::Oversize));
 }

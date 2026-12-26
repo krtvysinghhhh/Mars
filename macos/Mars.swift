@@ -451,6 +451,18 @@ final class Runner: ObservableObject {
             return saved
         }
     }
+    struct CloudConsent {
+        let account: ProviderAccount
+        private let fingerprint: Data
+        init?(_ account: ProviderAccount) {
+            guard let token = Credentials.get(account.address), Credentials.valid(token) else { return nil }
+            self.account = account
+            fingerprint = Snapshot.digest(token)
+        }
+        func permits(_ route: ProviderAccount, token: String) -> Bool {
+            route == account && Snapshot.digest(token) == fingerprint
+        }
+    }
     @Published var slot: ProviderAccount.Slot = ModelRoute.defaultSlot
     @Published var catalogStatus = ""
     @Published var reasoningEffort = ""
@@ -556,7 +568,7 @@ final class Runner: ObservableObject {
         run(["attachments"] + paths)
     }
 
-    func sendChat(_ args: [String], prompt: String, cloud: String? = nil, approved: String?) {
+    func sendChat(_ args: [String], prompt: String, cloud: String? = nil, approved: String?, consent: CloudConsent? = nil) {
         guard !active, approved == attachment else { return }
         let message = prompt + (approved.map { "\n\n" + $0 } ?? "")
         guard message.utf8.count <= 262144 else {
@@ -564,7 +576,7 @@ final class Runner: ObservableObject {
             output = errorText
             return
         }
-        run(args, input: message, cloud: cloud)
+        run(args, input: message, cloud: cloud, consent: consent)
     }
 
     private func workspaceResult(_ args: [String], _ data: Data) -> String? {
@@ -615,7 +627,7 @@ final class Runner: ObservableObject {
         }
     }
 
-    func run(_ args: [String], input: String = "", cloud: String? = nil, candidate: String? = nil) {
+    func run(_ args: [String], input: String = "", cloud: String? = nil, candidate: String? = nil, consent: CloudConsent? = nil) {
         guard !active, input.utf8.count <= 262144 else { return }
         let auxiliary = args.first == "db" && ["timeline", "sessions", "draft"].contains(args.dropFirst(3).first ?? "")
         if !auxiliary { errorText = ""; usage = "" }
@@ -689,6 +701,11 @@ final class Runner: ObservableObject {
             guard let account, let token = candidate ?? Credentials.get(account.address), Credentials.valid(token) else {
                 errorText = "Save a valid provider key first."
                 output = errorText
+                return
+            }
+            if !discovering && consent?.permits(account, token: token) != true {
+                errorText = "The cloud account changed. Review the destination and approve again."
+                clearCatalog()
                 return
             }
             if discovering { binding = Snapshot.digest(token) }
@@ -2068,7 +2085,7 @@ struct Workspace: View {
     @State private var taskDate = Date()
     @State private var taskPriority = 0
     @State private var confirmForget = false
-    @State private var network = false
+    @State private var consent: Runner.CloudConsent?
     @State private var folder = ""
     @State private var localExecutable = ""
     @State private var requestMetal = false
@@ -2079,7 +2096,7 @@ struct Workspace: View {
     }
     func selectProvider(_ name: String, modelID: String = "") {
         guard !runner.active else { return }
-        network = false
+        consent = nil
         modelFilter = ""
         runner.clearCatalog()
         runner.errorText = ""
@@ -2140,7 +2157,7 @@ struct Workspace: View {
             }
         }
         .onChange(of: runner.slot) { _ in
-            network = false
+            consent = nil
             modelFilter = ""
             if remote.contains(provider) { model = pendingAccountModel ?? "" }
             pendingAccountModel = nil
@@ -2181,7 +2198,7 @@ struct Workspace: View {
             }
         }
         .onChange(of: section) { _ in
-            input = ""; field = ""; network = false
+            input = ""; field = ""; consent = nil
             runner.catalog = nil
             runner.preferences = []
             runner.codePreview = nil
@@ -2196,12 +2213,12 @@ struct Workspace: View {
             runner.clearAttachment()
             runner.usage = ""
             if mode == .history { mode = .prompt }
-            network = false
+            consent = nil
         }
-        .onChange(of: input) { _ in network = false }
+        .onChange(of: input) { _ in consent = nil }
         .onChange(of: mode) { _ in
             if !runner.active { runner.clearAttachment() }
-            network = false
+            consent = nil
             if !runner.active { runner.output = ""; runner.showResult = false }
         }
         .onChange(of: session) { _ in
@@ -2233,7 +2250,7 @@ struct Workspace: View {
             queuedPrompt = nil
             reloadScope = runner.active
             mode = .prompt
-            network = false
+            consent = nil
             input = ""
             loadConversation()
         }
@@ -2268,7 +2285,7 @@ struct Workspace: View {
                 runner.openedBranch = nil
                 didAutoSelect = true
                 mode = .prompt
-                network = false
+                consent = nil
                 runner.clearAttachment()
                 runner.timeline = []
                 session = fork
@@ -2348,7 +2365,7 @@ struct Workspace: View {
             mode = vaultExists ? .prompt : .temporary
             followLatest = followDefault
             onboarding = !vaultExists
-            network = false
+            consent = nil
             loadConversation()
             DispatchQueue.main.async { composerFocused = true }
         }
@@ -2809,7 +2826,7 @@ struct Workspace: View {
             }
             HStack {
                 Button("Fetch models") {
-                    network = false
+                    consent = nil
                     runner.run(["models", provider, "details"], cloud: remote.contains(provider) ? provider : nil)
                 }
                 Spacer()
@@ -3008,7 +3025,7 @@ struct Workspace: View {
                     Text("\(runner.copies.count) attached · review before sending").font(.system(size: 12))
                     Spacer()
                     Button("Review") { reviewFiles = true }
-                    Button("Remove") { runner.clearAttachment(); network = false }
+                    Button("Remove") { runner.clearAttachment(); consent = nil }
                 }
                 .font(.system(size: 12))
                 .frame(maxWidth: DesignTokens.composerWidth)
@@ -3043,16 +3060,23 @@ struct Workspace: View {
                     Text("Provider default").tag("")
                     ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
                 }.frame(maxWidth: DesignTokens.composerWidth)
-                    .disabled(runner.active).onChange(of: runner.reasoningEffort) { _ in network = false }
+                    .disabled(runner.active).onChange(of: runner.reasoningEffort) { _ in consent = nil }
             }
             if remote.contains(provider) {
                 HStack {
-                    Text(network ? "Will send to \(provider) · \(runner.slot.rawValue). Charges may apply." :
+                    Text(consent != nil ? "Will send to \(provider) · \(runner.slot.rawValue). Charges may apply." :
                          "Cloud requests go to \(provider) · \(runner.slot.rawValue). Charges may apply.")
                         .font(.system(size: 12)).foregroundColor(DesignTokens.secondaryText)
                     Spacer()
-                    if !network {
-                        Button("I understand") { network = true }
+                    if consent == nil {
+                        Button("Approve this send") {
+                            guard let account = ProviderAccount(provider, slot: runner.slot),
+                                  let approval = Runner.CloudConsent(account) else {
+                                runner.errorText = "Save a key for this account or unlock Keychain first."
+                                return
+                            }
+                            consent = approval
+                        }.disabled(runner.active || input.isEmpty || !ModelRoute.validModel(model))
                             .font(.system(size: 12))
                     }
                 }
@@ -3065,7 +3089,7 @@ struct Workspace: View {
             }
             .dropDestination(for: URL.self) { urls, _ in
                 guard !runner.active, !urls.isEmpty else { return false }
-                network = false
+                consent = nil
                 runner.stage(urls)
                 return runner.active
             }
@@ -3089,7 +3113,7 @@ struct Workspace: View {
     var canSend: Bool {
         !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && input.utf8.count <= 262144 && ModelRoute.validModel(model) && (vaultExists || mode == .temporary)
-            && (!remote.contains(provider) || network)
+            && (!remote.contains(provider) || consent != nil)
     }
     @ViewBuilder var toolsMenuContent: some View {
         Button { mode = mode == .history ? .prompt : .history } label: {
@@ -3123,7 +3147,7 @@ struct Workspace: View {
                     ForEach(runner.copies.indices, id: \.self) { i in
                         Button("Remove file \(i + 1)") {
                             runner.removeCopy(i)
-                            network = false
+                            consent = nil
                             if runner.copies.isEmpty { reviewFiles = false }
                         }
                         Text(verbatim: runner.copies[i]).font(.body.monospaced()).textSelection(.enabled)
@@ -3142,7 +3166,7 @@ struct Workspace: View {
         panel.allowsMultipleSelection = true
         panel.message = "Add up to eight text or source files, or one text PDF (24 pages), PNG or JPEG at a time (4 MiB, 12 MP). Only extracted text is shared. Review for OCR errors and missing pages. 64 KiB of text each, 192 KiB combined."
         guard panel.runModal() == .OK else { return false }
-        network = false
+        consent = nil
         runner.stage(panel.urls)
         return true
     }
@@ -3451,8 +3475,8 @@ struct Workspace: View {
 
         let args = mode == .temporary ? ["ask", provider, model] :
             ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : [])
-        runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved)
-        network = false
+        runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent)
+        consent = nil
         // The message is on its way; clear the composer so the next prompt
         // starts empty (a rejected send leaves the text intact).
         if runner.active {
