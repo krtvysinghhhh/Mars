@@ -274,3 +274,26 @@ fn title_and_reviewed_fork_preserve_original_history() {
         "Outline Mars 🌙"
     );
 }
+
+#[test]
+fn stale_windows_cannot_resolve_a_growing_or_replaced_draft() {
+    let mut d = db();
+    let first = d.begin_turn("p", "a", "prompt").unwrap();
+    assert!(d.resolve_draft("p", "a", (first, 0), true).is_err());
+    assert!(d.checkpoint("p", "a", first, "🌙").unwrap());
+    let stale = d.draft_state("p", "a").unwrap().unwrap();
+    assert_eq!(stale, (first, 4));
+    assert_eq!(d.draft_state("q", "a").unwrap(), None);
+    assert!(d.resolve_draft("q", "a", stale, false).is_err());
+    assert!(d.checkpoint("p", "a", first, "🌙!").unwrap());
+    assert!(d.resolve_draft("p", "a", stale, false).is_err());
+    d.resolve_draft("p", "a", (first, 5), true).unwrap();
+    let next = d.begin_turn("p", "a", "next").unwrap();
+    assert!(d.checkpoint("p", "a", next, "four").unwrap());
+    assert!(d.resolve_draft("p", "a", stale, true).is_err());
+    assert_eq!(d.draft("p", "a").unwrap().as_deref(), Some("four"));
+    d.fork_before("p", "a", "retry", next).unwrap();
+    assert_eq!(d.page("p", "retry", i64::MAX).unwrap().len(), 2);
+    d.resolve_draft("p", "a", (next, 4), false).unwrap();
+    assert_eq!(d.draft_state("p", "a").unwrap(), None);
+}

@@ -366,7 +366,7 @@ final class Runner: ObservableObject {
         output = ""
         usage = ""
         errorText = ""
-        draftAvailable = false
+        resetDraft()
         clearAttachment()
     }
 
@@ -398,7 +398,18 @@ final class Runner: ObservableObject {
         }
     }
     @Published var sessions: [SessionItem] = []
-    @Published var draftAvailable = false
+    struct Draft {
+        let session: String
+        let turn: Int64
+        let bytes: Int64
+    }
+    @Published private(set) var draftState: Draft?
+    var draftAvailable: Bool { draftState != nil }
+    func resetDraft() { draftState = nil }
+    var retryPrompt: TimelineMessage? {
+        guard let state = draftState, state.turn > 0 else { return nil }
+        return timeline.first { $0.id == state.turn && $0.role == "user" && !$0.truncated }
+    }
     @Published var errorText = ""
     @Published var chatRevision = 0
     @Published var runSerial = 0
@@ -639,7 +650,7 @@ final class Runner: ObservableObject {
 
     func run(_ args: [String], input: String = "", cloud: String? = nil, candidate: String? = nil, consent: CloudConsent? = nil) {
         guard !active, input.utf8.count <= 262144 else { return }
-        let auxiliary = args.first == "db" && ["timeline", "sessions", "draft"].contains(args.dropFirst(3).first ?? "")
+        let auxiliary = args.first == "db" && ["timeline", "sessions", "draft-state"].contains(args.dropFirst(3).first ?? "")
         if !auxiliary { errorText = ""; usage = ""; providerFailure = nil }
         let discovering = args.first == "models"
         if args.first == "preview" { codePreview = nil }
@@ -861,7 +872,11 @@ final class Runner: ObservableObject {
                     detail = String(decoding: status, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
-                if op == "chat" || op == "ask" || discovering || op == "attachments" || op == "attachment" || op == "db" {
+                if op == "db", args.count == 7, ["recover", "discard"].contains(args[3]) {
+                    errorText = "Could not update this draft. It may have changed in another window. Review it again."
+                    resetDraft()
+                    chatRevision += 1
+                } else if op == "chat" || op == "ask" || discovering || op == "attachments" || op == "attachment" || op == "db" {
                     errorText = detail.isEmpty ? "The request did not complete." : detail
                     if op == "chat" { chatRevision += 1 }
                 }
@@ -930,8 +945,11 @@ final class Runner: ObservableObject {
                     sessions = rows
                 }
                 output = ""
-            } else if args.first == "db", args.dropFirst(3).first == "draft" {
-                draftAvailable = (try? JSONDecoder().decode(String.self, from: data)) != nil
+            } else if op == "db", args.count == 5, args[3] == "draft-state" {
+                resetDraft()
+                if let state = try? JSONDecoder().decode([Int64].self, from: data), state.count == 2 {
+                    draftState = Draft(session: args[4], turn: state[0], bytes: state[1])
+                }
                 output = ""
             } else if args.first == "db", args.dropFirst(3).first == "flags"
                 || args.dropFirst(3).first == "rename" {
@@ -946,7 +964,7 @@ final class Runner: ObservableObject {
                     output = rows.isEmpty ? "" : "\(rows.count) messages loaded."
                 } else { output = "Could not read timeline." }
             } else if args.first == "db", args.dropFirst(3).first == "recover" || args.dropFirst(3).first == "discard" {
-                draftAvailable = false
+                resetDraft()
                 chatRevision += 1
             } else if args.first == "db", args.dropFirst(3).first == "remove-session", args.count == 6 {
                 matches = nil
@@ -2234,7 +2252,7 @@ struct Workspace: View {
             runner.tasks = []
             runner.projectIDs = []
             projectEntry = ""
-            runner.output = ""; runner.timeline = []; runner.draftAvailable = false
+            runner.output = ""; runner.timeline = []; runner.resetDraft()
             if section == "Chat" && !runner.active { loadConversation() }
         }
         .onChange(of: [provider, model, project, session, section]) { _ in
@@ -2252,6 +2270,7 @@ struct Workspace: View {
         }
         .onChange(of: session) { _ in
             followLatest = followDefault
+            runner.resetDraft()
             runner.errorText = ""
             if section == "Chat" { loadConversation() }
         }
@@ -2879,13 +2898,22 @@ struct Workspace: View {
     var draftBanner: some View {
         HStack {
             Image(systemName: "arrow.clockwise.circle").foregroundColor(.secondary)
-            Text("Your previous response was interrupted. Keep what arrived?")
-            Spacer()
-            Button("Keep") {
-                runner.run(db + ["recover", session])
-            }
-            Button("Discard", role: .destructive) {
-                runner.run(db + ["discard", session])
+            if let draft = runner.draftState, draft.session == session {
+                Text(draft.bytes > 0 ? "Unfinished reply · \(draft.bytes) bytes" : "No reply was saved.")
+                Spacer()
+                if let prompt = runner.retryPrompt {
+                    Button("Review retry…") { prepareBranch(prompt, edit: true) }
+                        .help("Open the original prompt in a new branch. No message is sent.")
+                        .disabled(!input.isEmpty || runner.attachment != nil)
+                }
+                if draft.bytes > 0 {
+                    Button("Keep") {
+                        runner.run(db + ["recover", session, String(draft.turn), String(draft.bytes)])
+                    }
+                }
+                Button("Discard", role: .destructive) {
+                    runner.run(db + ["discard", session, String(draft.turn), String(draft.bytes)])
+                }
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -3476,7 +3504,7 @@ struct Workspace: View {
     }
     func checkDraft() {
         guard vaultExists, !runner.active else { return }
-        runner.run(db + ["draft", session])
+        runner.run(db + ["draft-state", session])
     }
     func runSearch() {
         let term = searchTerm.trimmingCharacters(in: .whitespacesAndNewlines)

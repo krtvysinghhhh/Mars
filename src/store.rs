@@ -396,8 +396,46 @@ impl Store {
         self.0.query_row("SELECT body FROM draft JOIN session ON session.id=draft.session_id WHERE project_id=? AND session_id=?",params![p,s],|r|r.get(0)).optional()
     }
     pub fn close_turn(&mut self, p: &str, s: &str, turn: Option<i64>, save: bool) -> Result<()> {
+        self.finish_draft(p, s, turn, None, save)
+    }
+
+    /// Metadata only. A legacy draft created before schema v4 has no turn ID.
+    pub fn draft_state(&self, p: &str, s: &str) -> Result<Option<(i64, i64)>> {
+        self.0
+            .query_row(
+                "SELECT coalesce(turn_id,0),length(CAST(body AS BLOB))
+                 FROM draft JOIN session ON session.id=draft.session_id
+                 WHERE project_id=? AND session_id=?",
+                params![p, s],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
+    pub fn resolve_draft(&mut self, p: &str, s: &str, state: (i64, i64), save: bool) -> Result<()> {
+        if state.1 < 0 || (save && state.1 == 0) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.finish_draft(p, s, Some(state.0), Some(state.1), save)
+    }
+
+    fn finish_draft(
+        &mut self,
+        p: &str,
+        s: &str,
+        turn: Option<i64>,
+        bytes: Option<i64>,
+        save: bool,
+    ) -> Result<()> {
         let tx = self.0.transaction()?;
-        let body:String=tx.query_row("DELETE FROM draft WHERE session_id=?1 AND session_id IN (SELECT id FROM session WHERE project_id=?2) AND (?3 IS NULL OR turn_id=?3) RETURNING body",params![s,p,turn],|r|r.get(0))?;
+        let body: String = tx.query_row(
+            "DELETE FROM draft WHERE session_id=?1
+             AND session_id IN (SELECT id FROM session WHERE project_id=?2)
+             AND (?3 IS NULL OR turn_id=?3 OR (?3=0 AND turn_id IS NULL AND ?4 IS NOT NULL))
+             AND (?4 IS NULL OR length(CAST(body AS BLOB))=?4) RETURNING body",
+            params![s, p, turn, bytes],
+            |r| r.get(0),
+        )?;
         if save {
             tx.execute(
                 "INSERT INTO message(session_id,role,body) VALUES(?,'assistant',?)",

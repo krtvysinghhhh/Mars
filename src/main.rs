@@ -415,6 +415,10 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 ("rename", [s, title]) => db.rename(p, s, title).map(|x| json!(x)),
                 ("page", [s, before]) => db.page(p, s, number(before)?).map(|x| json!(x)),
                 ("timeline", [s, before]) => db.timeline(p, s, number(before)?).map(|x| json!(x)),
+                ("draft-state", [s]) => db.draft_state(p, s).map(|x| json!(x)),
+                ("recover" | "discard", [s, turn, bytes]) => db
+                    .resolve_draft(p, s, (number(turn)?, number(bytes)?), *op == "recover")
+                    .map(|_| json!(true)),
                 ("draft", [s]) => db.draft(p, s).map(|x| json!(x)),
                 ("recover", [s]) => db.close_turn(p, s, None, true).map(|_| json!(true)),
                 ("discard", [s]) => db.close_turn(p, s, None, false).map(|_| json!(true)),

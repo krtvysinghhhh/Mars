@@ -179,6 +179,14 @@ class Vault(unittest.TestCase):
                 self.assertEqual(self.db("recall", "preference"), MARK)
                 self.assertEqual(self.db("draft", "s"), MARK if version == 3 else None)
                 self.assertEqual(self.db("claim")[1], MARK)
+                if version == 3:
+                    size = len(MARK.encode())
+                    self.assertEqual(self.db("draft-state", "s"), [0, size])
+                    self.db("discard", "s", "1", str(size), fail=True)
+                    self.assertEqual(self.db("draft", "s"), MARK)
+                    self.assertTrue(self.db("recover", "s", "0", str(size)))
+                    self.assertIsNone(self.db("draft-state", "s"))
+                    self.assertEqual(self.db("history", "s")[0][2], MARK)
 
     def test_live_legacy_wal_snapshot(self):
         self.legacy()
