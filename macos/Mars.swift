@@ -2001,22 +2001,21 @@ private struct HoverMotion: ViewModifier {
 
 struct BrandMark: View {
     #if MARS_RUNNER_TEST
-    private static let artwork = NSImage(contentsOfFile: "macos/brandmark.png")
+    private static let artwork: NSImage? = Bundle.main.executableURL
+        .map { $0.deletingLastPathComponent().appendingPathComponent("BrandMark.png") }
+        .flatMap { NSImage(contentsOf: $0) }
     #else
     private static let artwork: NSImage? = Bundle.main.url(forResource: "BrandMark", withExtension: "png")
         .flatMap { NSImage(contentsOf: $0) }
     #endif
     var width: CGFloat = 100
-    var tint: Color = DesignTokens.primaryText
     var body: some View {
         Group {
             if let image = Self.artwork {
                 Image(nsImage: image)
                     .resizable()
-                    .renderingMode(.template)
                     .aspectRatio(contentMode: .fit)
                     .frame(width: width)
-                    .foregroundColor(tint)
             } else {
                 Image(systemName: "circle.dotted")
                     .font(.system(size: width * 0.5))
@@ -2789,7 +2788,7 @@ struct Workspace: View {
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                BrandMark(width: 24, tint: DesignTokens.secondaryText)
+                BrandMark(width: 24)
                 Text("MARS").font(.system(size: 15, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
                 Spacer()
             }

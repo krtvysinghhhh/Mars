@@ -11,8 +11,8 @@ workspace `#FFFFFF`/`#141313`, sidebar `#F7F3F2`/`#191819`, well `#FFFFFF`/`#0E0
 hover `#F1EDED`/`#201F20`, selected `#EBE7E7`/`#2B2A2A`, border `#E2E0E4`/`#2C2B2E`
 (with increased-contrast boost), on-surface `#1C1B1C`/`#E5E2E1`, ink `#18181B`/`#E4E1E6`.
 Reading column 720 pt (wide content), composer 680 pt, prose 14 pt, mono 12 pt,
-row height 28 pt, row radius 6 pt. App icon/sidebar/empty-state/About use the supplied
-planetary artwork (template-tinted), per the logo rules in the spec.
+row height 28 pt. App icon, sidebar, empty state and About use the supplied full-colour
+MARS logo without template tinting.
 
 | # | Design screen | Mars implementation | Status | Remaining delta |
 |---|---|---|---|---|
@@ -30,11 +30,11 @@ planetary artwork (template-tinted), per the logo rules in the spec.
 | 12 | Projects, memory, automation | Project switcher, Memory section with editable rows, Tasks scheduling/priority (manual) | partial | Automations are scheduled tasks only; no triggers/runs UI like the mock |
 | 13 | MCP servers / plugins / extensions | None (Settings has no extensions page) | missing / out of scope | No plugin runtime by design; see OPENCODE_PARITY_MATRIX.md |
 | 14 | Native provider & model settings | Settings scene: Providers & keys editor, Local models tab, gateway/endpoint fields | implemented | Live-provider authentication unverified (no approved credentials) |
-| 15 | Privacy, diagnostics, About | Settings tabs: Diagnostics (system/memory/arch), About (brandmark 48 pt, version), vault verify/backup/restore | partial | No “Strict Local-Only (Airgap)” toggle — cloud calls require explicit network consent per message instead; no backup timestamp metadata |
+| 15 | Privacy, diagnostics, About | Settings tabs: Diagnostics (system/memory/arch), About (MARS logo 48 pt, version), vault verify/backup/restore | partial | No “Strict Local-Only (Airgap)” toggle — cloud calls require explicit network consent per message instead; no backup timestamp metadata |
 
 ## Cross-cutting spec items
 
-- Logo: template-rendered planetary mark at 16/24/30/48/104 pt — implemented.
+- Logo: supplied full-colour MARS logo at 16/24/30/48/104 pt — implemented.
 - Shortcuts from spec §7: ⌘N ✓, ⇧⌘N ✓ (new window), ⌘K ✓, ⇧⌘M ✓, ⌘/ ✓, ⌘\\ ✓,
   ⌘, ✓, ⌘. ✓ abort, ⌘↵ ✓ send, ⌥↑/↓ conversation traversal ✓ (beyond spec),
   ⇧⌘O attach ✓. All are listed in the in-app Shortcuts tab and wired to actions.

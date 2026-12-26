@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="macos/logo.png" alt="Mars" width="128">
+  <img src="assets/brand/mars-logo-master.png" alt="MARS" width="128">
 </p>
 
 <h1 align="center">Mars</h1>

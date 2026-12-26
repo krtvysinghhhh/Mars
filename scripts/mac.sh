@@ -2,20 +2,24 @@
 set -eu
 cd "$(dirname "$0")/.."
 test "$(uname -s)" = Darwin
+logo=assets/brand/mars-logo-master.png
+test -s "$logo"
+dimensions=$(sips -g pixelWidth -g pixelHeight "$logo" | awk '/pixelWidth/ {w=$2} /pixelHeight/ {h=$2} END {print w, h}')
+set -- $dimensions
+test "$#" -eq 2 && test "$1" -eq "$2" && test "$1" -ge 1024
 cargo build --release --locked
 app=target/Mars.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O macos/Extract.swift -o target/release/mars-extract
 cp target/release/mars-core target/release/mars-extract "$app/Contents/MacOS/"
-# Official artwork: pre-cropped luminance-alpha derivative (template-tinted in
-# the app) plus the full-square app icon built below from macos/logo.png.
-cp macos/brandmark.png "$app/Contents/Resources/BrandMark.png"
+# Use the exact master artwork in the app UI and derive every icon size from it.
+cp "$logo" "$app/Contents/Resources/BrandMark.png"
 mkdir -p target/AppIcon.iconset
 for size in 16 32 64 128 256 512; do
-  sips -z $size $size macos/logo.png --out "target/AppIcon.iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z "$size" "$size" "$logo" --out "target/AppIcon.iconset/icon_${size}x${size}.png" >/dev/null
 done
 for size in 32 64 128 256 512 1024; do
-  sips -z $size $size macos/logo.png --out "target/AppIcon.iconset/icon_${size}x${size}@2x.png" >/dev/null
+  sips -z "$size" "$size" "$logo" --out "target/AppIcon.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns target/AppIcon.iconset -o "$app/Contents/Resources/AppIcon.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -39,6 +43,7 @@ codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 
 # Keep the test entry point out of the app bundle.
+cp "$logo" target/release/BrandMark.png
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
     -D MARS_RUNNER_TEST macos/Mars.swift tests/RunnerCheck.swift -o target/release/runner-check
 python3 tests/runner_check.py target/release/runner-check

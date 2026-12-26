@@ -32,6 +32,25 @@ verify_bundle() {
     local bundle="$1"
     [ -d "$bundle/Contents/MacOS" ] || return 1
     plutil -lint "$bundle/Contents/Info.plist" >/dev/null || return 1
+    cmp -s "$ROOT/assets/brand/mars-logo-master.png" "$bundle/Contents/Resources/BrandMark.png" || return 1
+    local iconset_parent iconset
+    mkdir -p "$HOME/Library/Caches" || return 1
+    iconset_parent="$(mktemp -d "$HOME/Library/Caches/mars-icon.XXXXXX")" || return 1
+    iconset="$iconset_parent/Verified.iconset"
+    if ! iconutil -c iconset "$bundle/Contents/Resources/AppIcon.icns" -o "$iconset" >/dev/null 2>&1; then
+        rm -rf "$iconset_parent"
+        return 1
+    fi
+    local icon
+    for icon in icon_16x16.png icon_16x16@2x.png icon_32x32.png icon_32x32@2x.png \
+        icon_128x128.png icon_128x128@2x.png icon_256x256.png icon_256x256@2x.png \
+        icon_512x512.png icon_512x512@2x.png; do
+        if [ ! -s "$iconset/$icon" ]; then
+            rm -rf "$iconset_parent"
+            return 1
+        fi
+    done
+    rm -rf "$iconset_parent"
     codesign --verify --strict --deep "$bundle" >/dev/null 2>&1 || return 1
     local name
     for name in "${BINARIES[@]}"; do

@@ -26,9 +26,9 @@ Layout constants: `readingColumn` 740 pt, `composerWidth` 700 pt.
 
 ## Components
 
-- `BrandMark`: official planetary artwork (`macos/logo.png`, alpha-cropped to
-  `macos/brandmark.png` by `scripts/make_brandmark.swift`) rendered as a template image so
-  it tints with the current text color. Used in the sidebar header, empty state and About.
+- `BrandMark`: the supplied full-colour MARS logo from the authoritative
+  `assets/brand/mars-logo-master.png` asset, shown without recolouring in the sidebar,
+  empty state and About.
 - `SidebarRow`: icon + title button with hover and selection fills.
 - `WorkspaceToolbar`: model chip (provider dot, model name, provider) opening a searchable
   model popover, plus a sidebar toggle.
