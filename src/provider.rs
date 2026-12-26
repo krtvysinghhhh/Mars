@@ -16,6 +16,9 @@ pub enum Error {
     Http(u16, Option<String>),
     Oversize,
     Interrupted,
+    Truncated,
+    ToolRequested,
+    Empty,
     Cancelled,
     Provider,
     Protocol,
@@ -53,6 +56,9 @@ impl Error {
             Error::Oversize => "Request or response exceeds the size limit. Shorten the prompt.".into(),
             Error::Interrupted => "The provider stream ended unexpectedly. Inspect the recovered draft.".into(),
             Error::Cancelled => "Generation cancelled.".into(),
+            Error::Truncated => "The output limit was reached. Ask for a shorter response.".into(),
+            Error::ToolRequested => "Tool call requested. No tool was run.".into(),
+            Error::Empty => "No visible response. Check the model and its output limits.".into(),
             Error::Provider => "The provider reported an error during generation.".into(),
             Error::Protocol => "Malformed provider response. Retry or choose another model.".into(),
         }
@@ -112,13 +118,25 @@ impl Endpoint {
         if self.is_local() != key.is_empty() {
             return Err(Error::Invalid);
         }
+        if self.is_local() {
+            return Ok(req);
+        }
+        if key.len() > 8192 || !key.as_bytes().iter().all(u8::is_ascii_graphic) {
+            return Err(Error::Invalid);
+        }
+        let header = if self.format == Format::Chat {
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+        } else {
+            reqwest::header::HeaderValue::from_str(key)
+        };
+        let mut secret = header.map_err(|_| Error::Invalid)?;
+        secret.set_sensitive(true);
         Ok(match self.format {
             Format::Claude => req
-                .header("x-api-key", key)
+                .header("x-api-key", secret)
                 .header("anthropic-version", "2023-06-01"),
-            Format::Gemini => req.header("x-goog-api-key", key),
-            Format::Chat if !self.is_local() => req.bearer_auth(key),
-            _ => req,
+            Format::Gemini => req.header("x-goog-api-key", secret),
+            Format::Chat => req.header("authorization", secret),
         })
     }
 
@@ -294,13 +312,18 @@ impl Endpoint {
                 return Err(Error::Http(status, retry));
             }
             let mut parser = Parser::default();
+            let mut visible = false;
+            let mut forward = |text: &str| {
+                visible |= !text.trim().is_empty();
+                emit(text);
+            };
             while let Some(chunk) = res.chunk().await.map_err(network)? {
-                if parser.push(&chunk, self.format, cancel, &mut emit)? {
-                    return Ok(parser.usage);
+                if parser.push(&chunk, self.format, cancel, &mut forward)? {
+                    return visible.then_some(parser.usage).ok_or(Error::Empty);
                 }
             }
-            parser.finish(self.format, cancel, &mut emit)?;
-            Ok(parser.usage)
+            parser.finish(self.format, cancel, &mut forward)?;
+            visible.then_some(parser.usage).ok_or(Error::Empty)
         };
         tokio::select! {
           biased;
@@ -522,10 +545,10 @@ fn dispatch(
                 .pointer("/candidates/0/finishReason")
                 .and_then(Value::as_str)
             {
-                return if reason == "STOP" {
-                    Ok(true)
-                } else {
-                    Err(Error::Provider)
+                return match reason {
+                    "STOP" => Ok(true),
+                    "MAX_TOKENS" => Err(Error::Truncated),
+                    _ => Err(Error::Provider),
                 };
             }
             None
@@ -534,7 +557,19 @@ fn dispatch(
     if let Some(t) = text.and_then(Value::as_str) {
         emit(t)
     }
-    Ok(false)
+    // An end marker after a truncated or tool-only result must not turn a
+    // partial answer into a completed history entry.
+    let reason = match format {
+        Format::Chat => v.pointer("/choices/0/finish_reason"),
+        Format::Claude => v.pointer("/delta/stop_reason"),
+        Format::Gemini => None,
+    };
+    match reason.and_then(Value::as_str) {
+        Some("length" | "max_tokens" | "model_context_window_exceeded") => Err(Error::Truncated),
+        Some("tool_calls" | "function_call" | "tool_use") => Err(Error::ToolRequested),
+        Some("content_filter" | "error" | "refusal") => Err(Error::Provider),
+        _ => Ok(false),
+    }
 }
 
 fn payload(
@@ -679,4 +714,67 @@ fn effort_stays_on_selected_protocol() {
         .unwrap()
         .with_effort(Some("invalid"))
         .is_err());
+}
+
+#[test]
+fn terminated_generations_are_not_successes() {
+    let mut usage = Usage::default();
+    let mut text = String::new();
+    for (format, value, expected) in [
+        (
+            Format::Claude,
+            json!({"delta":{"stop_reason":"tool_use"}}),
+            Error::ToolRequested,
+        ),
+        (
+            Format::Chat,
+            json!({"choices":[{"finish_reason":"length","delta":{"content":"partial"}}]}),
+            Error::Truncated,
+        ),
+        (
+            Format::Gemini,
+            json!({"candidates":[{"finishReason":"MAX_TOKENS"}]}),
+            Error::Truncated,
+        ),
+    ] {
+        let data = value.to_string();
+        let mut collect = |s: &str| text.push_str(s);
+        let result = dispatch(format, &data, &mut collect, &mut usage);
+        assert_eq!(result, Err(expected));
+    }
+    assert_eq!(text, "partial");
+}
+
+#[test]
+fn credentials_are_sensitive_and_bound_to_the_protocol() {
+    let token = "test-only-credential";
+    let client = client().unwrap();
+    let headers = ["authorization", "x-api-key", "x-goog-api-key"];
+    for (id, expected) in [
+        ("anthropic", "x-api-key"),
+        ("gemini", "x-goog-api-key"),
+        ("openai", "authorization"),
+        ("openrouter", "authorization"),
+        ("https://example.org/v1", "authorization"),
+    ] {
+        let ep = Endpoint::named(id, "model").unwrap();
+        let request = ep.authenticate(client.post(&ep.url), token).unwrap();
+        let built = request.build().unwrap();
+        assert!(!built.url().as_str().contains(token));
+        assert!(!format!("{built:?}").contains(token));
+        for name in headers {
+            assert_eq!(built.headers().contains_key(name), name == expected);
+        }
+        let value = &built.headers()[expected];
+        assert!(value.is_sensitive());
+        if expected == "authorization" {
+            assert_eq!(value, "Bearer test-only-credential");
+        } else {
+            assert_eq!(value, token);
+        }
+        assert!(ep.authenticate(client.get(&ep.url), "").is_err());
+        assert!(ep.authenticate(client.get(&ep.url), "a\nb").is_err());
+    }
+    let local = Endpoint::local(8080).unwrap();
+    assert!(local.authenticate(client.get(&local.url), token).is_err());
 }

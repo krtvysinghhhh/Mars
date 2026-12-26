@@ -79,6 +79,12 @@ struct RunnerCheck {
         let address = CommandLine.arguments[2]
         guard let provider = ModelRoute.loopback(String(address.dropFirst(6))) else { fatalError("Invalid port") }
         precondition(provider == address)
+        let workEntry = ModelRoute.entry("groq", "model:tag", .work)
+        precondition(ModelRoute.selection(workEntry)?.slot == .work)
+        precondition(ModelRoute.selection("groq|test")?.slot == .primary)
+        precondition(ModelRoute.selection("local:8643|model:tag")?.model == "model:tag")
+        precondition(ModelRoute.selection("groq|model|bogus") == nil)
+        precondition(ModelRoute.selection("groq|AIza" + sample) == nil)
         precondition(ModelRoute.recent(provider + "|model:tag") == [provider, "model:tag"])
         precondition(ModelRoute.recent("ollama:model:tag") == ["ollama", "model:tag"])
         for invalid in ["0", "65536", "-1", "127.0.0.1:80", "80/path", "+8080", ""] {

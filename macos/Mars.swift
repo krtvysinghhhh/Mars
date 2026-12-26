@@ -21,6 +21,23 @@ enum Credentials {
          kSecAttrAccount as String: name]
     }
 
+    // Ask for account identifiers only. Never enumerate credential values.
+    static func accountNames() -> [String]? {
+        #if MARS_RUNNER_TEST || MARS_UI_TEST
+        return []
+        #else
+        var request = query("")
+        request.removeValue(forKey: kSecAttrAccount as String)
+        request[kSecReturnAttributes as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitAll
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let rows = result as? [[String:Any]] else { return nil }
+        return rows.compactMap { $0[kSecAttrAccount as String] as? String }
+        #endif
+    }
+
     static func valid(_ key: String) -> Bool {
         (1...8192).contains(key.utf8.count) && key.utf8.allSatisfy { (33...126).contains($0) }
     }
@@ -117,6 +134,19 @@ struct ProviderAccount: Equatable, Hashable {
         self.slot = slot
     }
     var address: String { slot == .primary ? provider : "account.v1|" + slot.rawValue + "|" + provider }
+    static func grouped(_ names: [String]) -> [(String, [Self])] {
+        let accounts = names.compactMap { name -> Self? in
+            let parts = name.components(separatedBy: "|")
+            if parts.count == 1 { return Self(name, slot: .primary) }
+            guard parts.count == 3, parts[0] == "account.v1", let slot = Slot(rawValue: parts[1]),
+                  slot != .primary else { return nil }
+            return Self(parts[2], slot: slot)
+        }
+        let groups = Dictionary(grouping: accounts, by: { $0.provider })
+        return groups.keys.sorted().map { provider in
+            (provider, (groups[provider] ?? []).sorted { $0.slot.rawValue < $1.slot.rawValue })
+        }
+    }
     var catalog: String { "catalog.v1|" + address }
     var label: String { provider + " · " + slot.rawValue }
 
@@ -200,7 +230,8 @@ enum ModelRoute {
         ProviderAccount.Slot(rawValue: UserDefaults.standard.string(forKey: "lastSlot") ?? "") ?? .primary
     }
     static func validModel(_ id: String) -> Bool {
-        (1...256).contains(id.utf8.count) && hint(id) == nil && !id.hasPrefix("sk-") && !id.contains("..")
+        let sensitive = ["sk-", "AIza", "eyJ", "gsk_", "hf_", "nvapi-", "csk-", "pplx-", "xai-"]
+        return (1...256).contains(id.utf8.count) && !sensitive.contains(where: { id.hasPrefix($0) }) && !id.contains("..")
             && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || "-_.:/".utf8.contains($0) }
     }
     static func loopback(_ value: String) -> String? {
@@ -208,6 +239,21 @@ enum ModelRoute {
         return "local:" + value
     }
 
+    static func entry(_ route: String, _ model: String, _ slot: ProviderAccount.Slot) -> String {
+        let base = route + "|" + model
+        if slot == .primary || ProviderAccount(route, slot: slot) == nil { return base }
+        return base + "|" + slot.rawValue
+    }
+    static func selection(_ entry: String) -> (route: String, model: String, slot: ProviderAccount.Slot)? {
+        let fields = entry.contains("|") ? entry.components(separatedBy: "|") : recent(entry)
+        guard fields.count == 2 || fields.count == 3, validModel(fields[1]),
+              let slot = ProviderAccount.Slot(rawValue: fields.count == 3 ? fields[2] : "Primary") else { return nil }
+        let route = fields[0]
+        let local = ["local", "ollama", "lmstudio"].contains(route) ||
+            (route.hasPrefix("local:") && loopback(String(route.dropFirst(6))) == route)
+        guard local ? slot == .primary : ProviderAccount(route, slot: slot) != nil else { return nil }
+        return (route, fields[1], slot)
+    }
     // Legacy entries used a colon, which also occurs in ports and model tags.
     static func recent(_ entry: String) -> [String] {
         entry.split(separator: entry.contains("|") ? "|" : ":", maxSplits: 1).map(String.init)
@@ -616,6 +662,7 @@ final class Runner: ObservableObject {
         }
         let account = cloud.flatMap { ProviderAccount($0, slot: slot) }
         var binding: Data?
+        let previous = candidate == nil ? nil : account.flatMap { Credentials.get($0.address) }.map(Snapshot.digest)
         if let candidate {
             guard let account, args == ["models", account.provider, "details"],
                   CredentialKind.classify(candidate).permits(account.provider) else {
@@ -874,6 +921,11 @@ final class Runner: ObservableObject {
                 }
             } else if discovering {
                 if args.last == "details" {
+                    if candidate != nil, let account,
+                       previous != Credentials.get(account.address).map(Snapshot.digest) {
+                        errorText = "Account changed during discovery. Reconnect to replace it."
+                        return
+                    }
                     acceptCatalog(data, account: account, candidate: candidate, binding: binding)
                 } else if let names = try? JSONDecoder().decode([String].self, from: data) {
                     models = names
@@ -1212,6 +1264,7 @@ struct ProviderEditor: View {
     @Binding var provider: String
     var useModel: ((String) -> Void)? = nil
     @State private var secret = ""
+    @State private var secretDestination: String?
     @State private var connecting = false
     @State private var customBase = ""
     @State private var removing = false
@@ -1256,6 +1309,7 @@ struct ProviderEditor: View {
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Provider API key")
                 .onChange(of: secret) { value in
+                    secretDestination = value.isEmpty || !providers.contains(provider) ? nil : provider
                     if !value.isEmpty { status = ""; revealModels = false }
                 }
             if !secret.isEmpty && CredentialKind.classify(secret) == .invalid {
@@ -1364,7 +1418,11 @@ struct ProviderEditor: View {
             Button("Remove local key", role: .destructive) { write("") }
         }
         .onChange(of: provider) { name in
-            if let hint = ModelRoute.hint(secret), hint != name { secret = "" }
+            if !secret.isEmpty {
+                if let hint = ModelRoute.hint(secret), hint == name { secretDestination = name }
+                else if let bound = secretDestination, bound != name { secret = "" }
+                else if providers.contains(name) { secretDestination = name }
+            }
             revealModels = false
             status = ""
         }
@@ -1961,6 +2019,10 @@ struct Workspace: View {
     @State private var followLatest = true
     @State private var showArchived = false
     @State private var showModelPopover = false
+    @State private var accountGroups: [(String, [ProviderAccount])] = []
+    @State private var browsingAccounts = false
+    @State private var accountMessage = ""
+    @State private var pendingAccountModel: String?
     @State private var modelIndex = 0
     @State private var modelFilter = ""
     @FocusState private var modelFilterFocused: Bool
@@ -2064,9 +2126,12 @@ struct Workspace: View {
         .onChange(of: runner.slot) { _ in
             network = false
             modelFilter = ""
-            if remote.contains(provider) { model = "" }
+            if remote.contains(provider) { model = pendingAccountModel ?? "" }
+            pendingAccountModel = nil
+            mode = mode == .history ? .prompt : mode
         }
         .onChange(of: showModelPopover) { open in
+            if !open { browsingAccounts = false; accountGroups = [] }
             if open && !runner.active && remote.contains(provider) && runner.models.isEmpty {
                 runner.restoreModels(provider)
             }
@@ -2559,16 +2624,47 @@ struct Workspace: View {
 
     }
     private var favoriteList: [String] { favorites.split(separator: ",").map(String.init) }
-    private var favoriteID: String { provider + "|" + model }
+    private var favoriteID: String { ModelRoute.entry(provider, model, runner.slot) }
+    private func chooseAccount(_ route: String, _ slot: ProviderAccount.Slot, modelID: String = "") {
+        guard !runner.active else { return }
+        if runner.slot != slot {
+            pendingAccountModel = modelID
+            runner.slot = slot
+        }
+        selectProvider(route, modelID: modelID)
+        browsingAccounts = false
+        if !modelID.isEmpty { showModelPopover = false }
+    }
+    private var savedAccounts: some View {
+        DisclosureGroup("Saved accounts", isExpanded: $browsingAccounts) {
+            if !accountMessage.isEmpty { Text(accountMessage).font(.caption) }
+            ForEach(accountGroups.indices, id: \.self) { i in
+                HStack {
+                    Text(verbatim: accountGroups[i].0).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    ForEach(accountGroups[i].1, id: \.self) { account in
+                        Button(account.slot.rawValue) { chooseAccount(account.provider, account.slot) }
+                    }
+                }
+            }
+        }.onChange(of: browsingAccounts) { open in
+            accountGroups = []
+            guard open else { return }
+            guard let names = Credentials.accountNames() else {
+                accountMessage = "Unlock Keychain to list saved accounts."
+                return
+            }
+            accountGroups = ProviderAccount.grouped(names)
+            accountMessage = accountGroups.isEmpty ? "No saved accounts." : "Choose an account to load its saved catalog."
+        }
+    }
     private var favoriteControls: some View {
         HStack {
             Menu("Favorites") {
                 ForEach(favoriteList, id: \.self) { item in
-                    let parts = ModelRoute.recent(item)
-                    if parts.count == 2 {
-                        Button(parts[1] + " · " + parts[0]) {
-                            selectProvider(parts[0], modelID: parts[1])
-                            showModelPopover = false
+                    if let choice = ModelRoute.selection(item) {
+                        Button(choice.model + " · " + choice.route + " · " + choice.slot.rawValue) {
+                            chooseAccount(choice.route, choice.slot, modelID: choice.model)
                         }
                     }
                 }
@@ -2643,14 +2739,13 @@ struct Workspace: View {
             DisclosureGroup("API key & connection", isExpanded: $showAccounts) {
                 ProviderEditor(runner: runner, provider: providerSelection, useModel: { id in model = id; showModelPopover = false })
             }
+            savedAccounts
             favoriteControls
             if let saved = UserDefaults.standard.string(forKey: "lastProvider"),
                let id = UserDefaults.standard.string(forKey: "lastModel"), ModelRoute.validModel(id),
                ModelRoute.routes(saved).contains(saved) || ["local","ollama","lmstudio"].contains(saved) || saved.hasPrefix("local:") {
                 Button("Apply default · " + id + " · " + saved + " · " + ModelRoute.defaultSlot.rawValue) {
-                    let slot = ModelRoute.defaultSlot
-                    runner.slot = slot
-                    DispatchQueue.main.async { selectProvider(saved, modelID: id) }
+                    chooseAccount(saved, ModelRoute.defaultSlot, modelID: id)
                 }
             }
             Picker("Provider", selection: providerSelection) {
@@ -2674,14 +2769,16 @@ struct Workspace: View {
             if !recents.isEmpty {
                 Text("Recent").font(.caption.weight(.semibold)).foregroundColor(.secondary)
                 ForEach(recents.prefix(5), id: \.self) { entry in
-                    let parts = ModelRoute.recent(entry)
-                    if parts.count == 2 {
+                    if let choice = ModelRoute.selection(entry) {
                         Button {
-                            selectProvider(parts[0], modelID: parts[1]); showModelPopover = false
+                            chooseAccount(choice.route, choice.slot, modelID: choice.model)
                         } label: {
-                            HStack { Text(parts[1]); Spacer(); Text(parts[0]).foregroundColor(.secondary).font(.caption) }
-                        }
-                        .buttonStyle(.plain)
+                            HStack {
+                                Text(verbatim: choice.model).lineLimit(1)
+                                Spacer()
+                                Text(choice.route + " · " + choice.slot.rawValue).foregroundColor(.secondary).font(.caption)
+                            }
+                        }.buttonStyle(.plain)
                     }
                 }
             }
@@ -3286,9 +3383,12 @@ struct Workspace: View {
     }
     func sendMessage(_ approved: String?) {
         guard !runner.active, canSend, local.contains(provider) || remote.contains(provider) else { return }
-        let entry = provider + "|" + model
+        let entry = ModelRoute.entry(provider, model, runner.slot)
         var entries = recentModels.split(separator: ",").map(String.init)
-        entries.removeAll { ModelRoute.recent($0) == [provider, model] }
+        entries.removeAll { old in
+            guard let selected = ModelRoute.selection(old) else { return false }
+            return ModelRoute.entry(selected.route, selected.model, selected.slot) == entry
+        }
         if !model.contains(",") { entries.insert(entry, at: 0) }
 
         let args = mode == .temporary ? ["ask", provider, model] :

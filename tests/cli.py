@@ -113,7 +113,12 @@ class CLI(unittest.TestCase):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
+                if body["messages"][0]["content"] == "empty":
+                    self.wfile.write(b'data: [DONE]\n\n')
+                    return
                 self.wfile.write(b'data: {"choices":[{"delta":{"content":"answer"}}]}\n\n')
+                if body["messages"][0]["content"] == "cut":
+                    self.wfile.write(b'data: {"choices":[{"finish_reason":"length"}]}\n\ndata: [DONE]\n\n')
                 if body["messages"][0]["content"] == "ok":
                     self.wfile.write(b'data: [DONE]\n\n')
 
@@ -131,6 +136,16 @@ class CLI(unittest.TestCase):
                 self.assertEqual(self.call("draft", "s"), "answer")
                 self.assertEqual(self.call("history", "s")[0][1:], ["user", "fault"])
                 self.assertTrue(self.call("discard", "s"))
+                result = subprocess.run(cmd, input="cut", text=True, capture_output=True, timeout=8)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("output limit", result.stderr)
+                self.assertEqual(self.call("draft", "s"), "answer")
+                self.assertEqual(self.call("history", "s")[0][1:], ["user", "cut"])
+                self.assertTrue(self.call("discard", "s"))
+                result = subprocess.run([BIN, "ask", cmd[-2], "fake"], input="empty",
+                                        text=True, capture_output=True, timeout=8)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("No visible response", result.stderr)
             finally:
                 server.shutdown()
                 thread.join()

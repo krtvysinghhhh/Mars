@@ -52,6 +52,8 @@ struct KeychainCheck {
             let copied = try await perform(runner, ["backup", file, backup])
             precondition(copied.hasPrefix("Encrypted backup verified."))
         case "reopen":
+            let groups = ProviderAccount.grouped(Credentials.accountNames() ?? [])
+            precondition(groups.count == 1 && groups.first?.1 == [primary, work])
             runner.slot = .primary
             runner.restoreModels("openai")
             precondition(runner.models == ["fixture"] && runner.modelInfo["fixture"]?.context == 4096)
