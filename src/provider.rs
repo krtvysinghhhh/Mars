@@ -1287,7 +1287,7 @@ fn payload_agent(
     }
     if tools.is_empty()
         || tools.len() > 32
-        || !limits.is_some_and(|value| value.tools == Some(true))
+        || limits.is_none_or(|value| value.tools != Some(true))
     {
         return Err(Error::UnsupportedTools);
     }
