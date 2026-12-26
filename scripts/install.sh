@@ -9,22 +9,34 @@ APP="$ROOT/target/Mars.app"
 DEST_PARENT="$HOME/Applications"
 DEST="$DEST_PARENT/MARS.app"
 PREVIOUS="$DEST_PARENT/.mars-previous.app"
-STAGE="$DEST_PARENT/.mars-stage.$$"
 BINARIES=("Mars" "mars-core" "mars-extract")
-DEST_PREV_TMP=""
 
 cd "$ROOT"
 mkdir -p "$DEST_PARENT"
+WORK="$(mktemp -d "$DEST_PARENT/.mars-install.XXXXXX")"
+STAGE="$WORK/staged.app"
+DEST_PREV_TMP="$WORK/rollback.app"
+OLDER="$WORK/older.app"
+installing=false
+cleanup() {
+    # Keep both original bundles until the new copy and rollback are in
+    # place. If recovery itself fails, retain the work directory.
+    if [ "$installing" = true ] && [ ! -e "$STAGE" ] && [ -e "$DEST" ]; then
+        mv "$DEST" "$STAGE"
+    fi
+    if [ -e "$DEST_PREV_TMP" ] && [ ! -e "$DEST" ]; then
+        mv "$DEST_PREV_TMP" "$DEST"
+    fi
+    if [ -e "$OLDER" ] && [ ! -e "$PREVIOUS" ]; then
+        mv "$OLDER" "$PREVIOUS"
+    fi
+    rm -rf "$STAGE"
+    rmdir "$WORK" 2>/dev/null || true
+}
+trap cleanup EXIT
 
 fail() {
     echo "install.sh: $1" >&2
-    # Restore the previous bundle when the new one cannot be verified.
-    if [ -n "$DEST_PREV_TMP" ] && [ -e "$DEST_PREV_TMP" ]; then
-        rm -rf "$DEST"
-        mv "$DEST_PREV_TMP" "$DEST" || true
-        echo "install.sh: previous application restored." >&2
-    fi
-    rm -rf "$STAGE"
     exit 1
 }
 
@@ -55,7 +67,7 @@ verify_bundle() {
     local name
     for name in "${BINARIES[@]}"; do
         [ -x "$bundle/Contents/MacOS/$name" ] || return 1
-        lipo -archs "$bundle/Contents/MacOS/$name" 2>/dev/null | grep -qw arm64 || return 1
+        lipo -verify_arch arm64 "$bundle/Contents/MacOS/$name" || return 1
     done
     [ "$(uname -m)" = "arm64" ] || return 1
 }
@@ -74,44 +86,44 @@ sh scripts/mac.sh
 verify_bundle "$APP" || fail "built application failed integrity checks"
 
 echo "Staging $APP ..."
-rm -rf "$STAGE"
 ditto "$APP" "$STAGE"
 verify_bundle "$STAGE" || fail "staged application failed integrity checks"
 [ "$(checksums "$STAGE")" = "$(checksums "$APP")" ] || fail "staged application checksum mismatch"
 
-# Gracefully stop a running instance of the installed bundle only.
-if pgrep -f "$DEST/Contents/MacOS/Mars" >/dev/null 2>&1; then
-    echo "Stopping running MARS instance..."
-    pkill -TERM -f "$DEST/Contents/MacOS/Mars" || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        pgrep -f "$DEST/Contents/MacOS/Mars" >/dev/null 2>&1 || break
-        sleep 0.5
-    done
-    pkill -KILL -f "$DEST/Contents/MacOS/Mars" 2>/dev/null || true
+# Never terminate a user's session or rotate a bundle out from under it.
+[ ! -L "$DEST" ] && [ ! -L "$PREVIOUS" ] || fail "refusing to replace a symbolic link"
+running=$(ps -axww -o comm=) || fail "cannot check running applications"
+if grep -Fxq "$DEST/Contents/MacOS/Mars" <<<"$running"; then
+    fail "quit MARS before installing"
+fi
+keep_previous=false
+if grep -Fxq "$PREVIOUS/Contents/MacOS/Mars" <<<"$running"; then
+    # A previous install may already have moved a live copy here. Reuse
+    # it only if it is an intact, identical rollback for this update.
+    if ! codesign --verify --strict --deep "$PREVIOUS" || ! diff -qr "$DEST" "$PREVIOUS" >/dev/null; then
+        fail "quit the running rollback copy before installing"
+    fi
+    keep_previous=true
 fi
 
-DEST_PREV="$DEST"
-DEST_PREV_TMP="$DEST_PARENT/.mars-rollback.$$"
-rm -rf "$DEST_PREV_TMP"
 if [ -e "$DEST" ]; then
     mv "$DEST" "$DEST_PREV_TMP"
-    DEST_PREV="$DEST_PREV_TMP"
-else
-    DEST_PREV="$DEST_PREV_TMP"
 fi
-trap 'if [ -e "$DEST_PREV_TMP" ] && [ ! -e "$DEST" ]; then mv "$DEST_PREV_TMP" "$DEST"; fi; rm -rf "$STAGE" "$DEST_PREV_TMP"' EXIT
 
+installing=true
 mv "$STAGE" "$DEST"
 verify_bundle "$DEST" || fail "installed application failed integrity checks"
 [ "$(checksums "$DEST")" = "$(checksums "$APP")" ] || fail "installed application checksum mismatch"
 
 # Keep exactly one rollback copy of the previously installed bundle.
-if [ -e "$DEST_PREV_TMP" ]; then
-    rm -rf "$PREVIOUS"
+if [ -e "$DEST_PREV_TMP" ] && [ "$keep_previous" = false ]; then
+    if [ -e "$PREVIOUS" ]; then
+        mv "$PREVIOUS" "$OLDER"
+    fi
     mv "$DEST_PREV_TMP" "$PREVIOUS"
 fi
-trap - EXIT
-rm -rf "$STAGE" "$DEST_PREV_TMP"
+installing=false
+rm -rf "$DEST_PREV_TMP" "$OLDER"
 
 echo "Installed: $DEST"
 echo "Rollback copy: $PREVIOUS"

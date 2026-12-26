@@ -25,6 +25,9 @@ jobs:
         run: sh scripts/mac.sh
         env:
           RUSTUP_TOOLCHAIN: 1.88.0
+      - name: Check installer rollback on disposable bundles
+        if: runner.os == 'macOS'
+        run: python3 tests/install.py
       - name: Keep hosted native view captures
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
