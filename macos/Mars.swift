@@ -88,6 +88,28 @@ enum VaultKey {
          kSecAttrSynchronizable as String: false]
     }
 
+    static func normalize(_ data: Data) -> Data? {
+        if data.count == 32 { return data }
+        guard data.count == 64, let text = String(data: data, encoding: .ascii) else { return nil }
+        var out = Data(count: 32)
+        for i in stride(from: 0, to: text.count, by: 2) {
+            let start = text.index(text.startIndex, offsetBy: i)
+            let end = text.index(start, offsetBy: 2)
+            guard let byte = UInt8(text[start..<end], radix: 16) else { return nil }
+            out.append(byte)
+        }
+        return out
+    }
+
+    static func hexString(_ bytes: Data) -> Data {
+        var text = ""
+        text.reserveCapacity(bytes.count * 2)
+        for byte in bytes {
+            text += String(format: "%02x", byte)
+        }
+        return Data(text.utf8)
+    }
+
     static func read(create: Bool) -> Data? {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         // Test builds never touch this Mac's Keychain.
@@ -98,8 +120,8 @@ enum VaultKey {
         var value: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &value)
         if status == errSecSuccess {
-            guard let bytes = value as? Data, bytes.count == 32 else { return nil }
-            return bytes
+            guard let raw = value as? Data else { return nil }
+            return Self.normalize(raw)
         }
         guard create && status == errSecItemNotFound else { return nil }
         var bytes = Data(count: 32)
@@ -109,7 +131,7 @@ enum VaultKey {
         guard generated == errSecSuccess else { return nil }
         var record = item
         record[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        record[kSecValueData as String] = bytes
+        record[kSecValueData as String] = Self.hexString(bytes)
         let added = SecItemAdd(record as CFDictionary, nil)
         guard added == errSecSuccess || added == errSecDuplicateItem else { return nil }
         // Verify retrieval before using the key. Never replace an existing key.
@@ -2161,7 +2183,7 @@ struct ChatComposer<ToolsContent: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 if text.isEmpty {
-                    Text("Ask Mars anything, type / for commands or @ for context")
+                    Text("Ask Mars anything...")
                         .font(.system(size: 15))
                         .foregroundColor(DesignTokens.mutedText)
                         .padding(.top, 1)
@@ -2179,67 +2201,61 @@ struct ChatComposer<ToolsContent: View>: View {
             }
             HStack(spacing: 12) {
                 Button(action: onImage) {
-                    Label("Image", systemImage: "photo")
-                        .font(.system(size: 12))
-                        .foregroundColor(DesignTokens.secondaryText)
+                    Image(systemName: "photo").font(.system(size: 16, weight: .medium))
                 }
                 .buttonStyle(.plain)
                 .disabled(isActive)
                 .help("Add an image for a vision-capable model")
                 .accessibilityLabel("Add image for model input")
+                .frame(width: 32, height: 32)
                 Button(action: onAttach) {
-                    Label("Attach", systemImage: "paperclip")
-                        .font(.system(size: 12))
-                        .foregroundColor(DesignTokens.secondaryText)
+                    Image(systemName: "paperclip").font(.system(size: 16, weight: .medium))
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(isActive)
                 .help("Attach text, PDF text or image OCR")
                 .accessibilityLabel("Attach a file for text review")
+                .frame(width: 32, height: 32)
                 Menu {
                     tools()
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "wrench.and.screwdriver").font(.system(size: 13))
-                        Text("Tools").font(.system(size: 13))
-                        Image(systemName: "chevron.down").font(.system(size: 9))
-                    }
-                    .foregroundColor(DesignTokens.secondaryText)
+                    Image(systemName: "wrench.and.screwdriver").font(.system(size: 16, weight: .medium))
                 }
                 .menuStyle(.borderlessButton)
+                .disabled(isActive)
+                .help("Tools")
                 .accessibilityLabel("Tools")
+                .frame(width: 32, height: 32)
                 Button(action: openModels) {
-                    Label(selectedModel.isEmpty ? "Model" : selectedModel, systemImage: "cpu")
-                        .lineLimit(1).truncationMode(.middle).frame(maxWidth: 180)
-                }.buttonStyle(.plain).disabled(isActive).accessibilityLabel("Choose model for message")
+                    Image(systemName: "cpu").font(.system(size: 16, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .disabled(isActive)
+                .help("Model: \(selectedModel.isEmpty ? "none" : selectedModel)")
+                .accessibilityLabel("Choose model for message: \(selectedModel.isEmpty ? "none" : selectedModel)")
+                .frame(width: 32, height: 32)
                 Spacer(minLength: 0)
                 if isActive {
                     Button(action: onStop) {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(DesignTokens.onInk)
-                            .frame(width: 32, height: 28)
-                            .background(DesignTokens.ink, in: RoundedRectangle(cornerRadius: 6))
+                        Image(systemName: "stop.fill").font(.system(size: 16, weight: .bold))
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("Stop generating")
                     .accessibilityIdentifier("mars.stop")
+                    .frame(width: 32, height: 32)
                 } else {
                     Button(action: onSend) {
-                        HStack(spacing: 6) {
-                            Text("Send").font(.system(size: 13, weight: .medium))
-                            Text("⌘↩").font(DesignTokens.mono)
-                        }.padding(.horizontal, 10).frame(height: 28)
-                            .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText)
-                            .background(canSend ? DesignTokens.ink : DesignTokens.hover, in: RoundedRectangle(cornerRadius: 6))
+                        Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!canSend)
                     .accessibilityLabel("Send message")
                     .accessibilityIdentifier("mars.send")
+                    .frame(width: 32, height: 32)
+                    .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText)
                 }
             }
         }
@@ -2764,13 +2780,16 @@ struct Workspace: View {
         }
         .onDisappear { runner.stop() }
     }
+    static func userDisplayName() -> String {
+        let full = NSFullUserName()
+        return full.split(separator: " ").first.map(String.init) ?? "Mars"
+    }
+
     private var onboardingView: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 BrandMark(width: 48)
-                Text("Welcome to Mars").font(DesignTokens.display)
-                Text("Start locally or connect a provider. You control what leaves this Mac.")
-                    .foregroundColor(DesignTokens.secondaryText)
+                Text("Welcome, \(Self.userDisplayName()).").font(DesignTokens.display)
                 Spacer()
                 SidebarRow(title: "Private storage", symbol: "lock.shield", selected: !onboardingProvider) { onboardingProvider = false }
                 SidebarRow(title: "Provider setup", symbol: "key", selected: onboardingProvider) { onboardingProvider = true }
@@ -2802,14 +2821,12 @@ struct Workspace: View {
             }
             .padding(.bottom, 4)
             SidebarRow(title: "New conversation", symbol: "square.and.pencil") { newSession() }
-            SidebarRow(title: "Commands  ⌘K", symbol: "command") { showPalette = true }
             Menu {
                 ForEach(sections, id: \.name) { item in
                     Button { section = item.name } label: { Label(item.name, systemImage: item.symbol) }
                 }
             } label: { Label("Workspaces", systemImage: "square.grid.2x2").frame(maxWidth: .infinity, alignment: .leading) }
                 .menuStyle(.borderlessButton).padding(.horizontal, 8).frame(height: 28)
-            Divider()
             TextField("Search conversations", text: $searchTerm)
                 .font(.system(size: 13))
                 .focused($searchFocused)
@@ -2838,10 +2855,6 @@ struct Workspace: View {
                 conversationList
             }
             Spacer()
-            Button { section = "Settings" } label: {
-                Label(project, systemImage: "folder").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            }.buttonStyle(.plain).accessibilityLabel("Manage project " + project)
-            Divider()
             settingsAccess.padding(6)
         }
         .padding(8)
@@ -3496,9 +3509,6 @@ struct Workspace: View {
             }
             if remote.contains(provider) {
                 HStack {
-                    Text(consent != nil ? "Will send to \(provider) · \(runner.slot.rawValue). Charges may apply." :
-                         "Cloud requests go to \(provider) · \(runner.slot.rawValue). Charges may apply.")
-                        .font(.system(size: 12)).foregroundColor(DesignTokens.secondaryText)
                     Spacer()
                     if consent == nil {
                         Button("Approve this send") {
@@ -3549,12 +3559,6 @@ struct Workspace: View {
                     .font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
                     .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
-            Text(agentMode ? "Shares recent history and workspace reads with this model. " +
-                 "Read-only children may make additional requests. Writes, commands and external calls need approval." :
-                 mode == .temporary ? "Temporary chat — nothing is saved on this Mac." :
-                 mode == .history ? "History will be shared with \(provider) for this message." :
-                 "History stays local. The selected provider receives the current prompt.")
-                .font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
@@ -3761,7 +3765,7 @@ struct Workspace: View {
         panel.resolvesAliases = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.png, .jpeg, .webP, .gif]
-        panel.message = "Add one PNG, JPEG, WebP or GIF up to 8 MiB. It is sent directly to a vision-capable model and may leave this Mac. Use Attach for local OCR or PDFs."
+        panel.message = ""
         guard panel.runModal() == .OK, let url = panel.url else { return }
         consent = nil
         runner.stageImage(url)
@@ -3771,7 +3775,7 @@ struct Workspace: View {
         let panel = NSOpenPanel()
         panel.resolvesAliases = false
         panel.allowsMultipleSelection = true
-        panel.message = "Add up to eight text or source files, or one text PDF (24 pages), PNG or JPEG at a time (4 MiB, 12 MP). Only extracted text is shared. Review for OCR errors and missing pages. 64 KiB of text each, 192 KiB combined."
+        panel.message = ""
         guard panel.runModal() == .OK else { return false }
         consent = nil
         runner.stage(panel.urls)

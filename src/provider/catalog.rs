@@ -248,17 +248,20 @@ fn records(format: Format, body: &Value) -> Result<BTreeMap<String, Value>, Erro
             continue;
         }
         let id = if gemini {
-            let methods = row["supportedGenerationMethods"]
-                .as_array()
-                .ok_or(Error::Protocol)?;
+            let Some(methods) = row["supportedGenerationMethods"].as_array() else { continue; };
             if !methods.iter().any(|s| s == "generateContent") {
                 continue;
             }
-            row["name"].as_str().and_then(|s| s.strip_prefix("models/"))
+            match row["name"].as_str().and_then(|s| s.strip_prefix("models/")) {
+                Some(id) => id,
+                None => continue,
+            }
         } else {
-            row["id"].as_str()
-        }
-        .ok_or(Error::Protocol)?;
+            match row["id"].as_str() {
+                Some(id) => id,
+                None => continue,
+            }
+        };
         if Endpoint::named(if gemini { "gemini" } else { "openai" }, id).is_ok() {
             // Do not forward arbitrary descriptions, URLs or nested account data.
             let mut metadata = serde_json::Map::new();
@@ -351,6 +354,7 @@ fn catalog_routes_and_formats() {
         assert_eq!(ep.models(""), Err(Error::Invalid));
     }
     assert_eq!(parse(Format::Gemini,br#"{"models":[{"name":"models/one","supportedGenerationMethods":["generateContent"]},{"name":"models/two","supportedGenerationMethods":["embedContent"]}]}"#).unwrap().into_keys().collect::<Vec<_>>(),["one"]);
+    assert_eq!(parse(Format::Gemini,br#"{"models":[{"supportedGenerationMethods":["generateContent"]},{"name":"models/one"}]}"#).unwrap().into_keys().collect::<Vec<_>>(),Vec::<String>::new());
     assert_eq!(
         parse(Format::Claude, br#"{"data":[{"id":"claude-example"}]}"#)
             .unwrap()
@@ -359,8 +363,8 @@ fn catalog_routes_and_formats() {
         ["claude-example"]
     );
     assert_eq!(
-        parse(Format::Chat, br#"{"data":[{}]}"#),
-        Err(Error::Protocol)
+        parse(Format::Chat, br#"{"data":[{}]}"#).unwrap().into_keys().collect::<Vec<_>>(),
+        Vec::<String>::new()
     );
 }
 
