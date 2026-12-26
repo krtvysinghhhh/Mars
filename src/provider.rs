@@ -1285,9 +1285,7 @@ fn payload_agent(
     if messages.is_empty() || messages.len() > 64 {
         return Err(Error::Invalid);
     }
-    if tools.is_empty()
-        || tools.len() > 32
-        || limits.is_none_or(|value| value.tools != Some(true))
+    if tools.is_empty() || tools.len() > 32 || limits.is_none_or(|value| value.tools != Some(true))
     {
         return Err(Error::UnsupportedTools);
     }
