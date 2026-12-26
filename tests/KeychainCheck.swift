@@ -29,8 +29,17 @@ struct KeychainCheck {
         let runner = Runner()
         let token = "synthetic-" + args[1]
         let account = "test-" + args[1]
+        let primary = ProviderAccount("openai", slot: .primary)!
+        let work = ProviderAccount("openai", slot: .work)!
+        let unrelated = ProviderAccount("anthropic", slot: .work)!
         switch args[3] {
         case "create":
+            precondition(primary.replace(token) == errSecSuccess)
+            precondition(work.replace(token + "-work") == errSecSuccess)
+            let records = try JSONDecoder().decode([String:Runner.ModelInfo].self, from: Data(#"{"fixture":{"context":4096}}"#.utf8))
+            precondition(Runner.Snapshot.save(records, for: primary, token: token))
+            precondition(!Runner.Snapshot.save(records, for: work, token: token))
+            precondition(Credentials.get(unrelated.address) == nil)
             precondition(VaultKey.read(create: false) == nil)
             precondition(Credentials.get(account) == nil)
             precondition(Credentials.put(account, token) == errSecSuccess)
@@ -43,6 +52,14 @@ struct KeychainCheck {
             let copied = try await perform(runner, ["backup", file, backup])
             precondition(copied.hasPrefix("Encrypted backup verified."))
         case "reopen":
+            runner.slot = .primary
+            runner.restoreModels("openai")
+            precondition(runner.models == ["fixture"] && runner.modelInfo["fixture"]?.context == 4096)
+            runner.slot = .work
+            runner.restoreModels("openai")
+            precondition(runner.models.isEmpty && Credentials.get(work.address) == token + "-work")
+            precondition(primary.replace(token + "-rotated") == errSecSuccess)
+            precondition(Runner.Snapshot.read(primary) == nil && Credentials.get(work.address) == token + "-work")
             precondition(Credentials.get(account) == token)
             guard let key = VaultKey.read(create: false) else { fatalError("Key missing on restart") }
             precondition(key.count == 32 && key == VaultKey.read(create: true))
@@ -55,6 +72,10 @@ struct KeychainCheck {
             precondition(Credentials.put(account, token + "-updated") == errSecSuccess)
             precondition(Credentials.get(account) == token + "-updated")
         case "cleanup":
+            for id in [primary, work] {
+                precondition([errSecSuccess, errSecItemNotFound].contains(id.replace("")))
+                precondition(Credentials.get(id.address) == nil && Credentials.data(id.catalog) == nil)
+            }
             let providerStatus = Credentials.put(account, "")
             let vaultStatus = SecItemDelete(VaultKey.item as CFDictionary)
             precondition([errSecSuccess, errSecItemNotFound].contains(providerStatus))

@@ -63,8 +63,7 @@ impl Endpoint {
 }
 
 fn valid_router_key(data: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(data)
-        .is_ok_and(|body| body["data"]["label"].is_string())
+    serde_json::from_slice::<Value>(data).is_ok_and(|body| body["data"]["label"].is_string())
 }
 
 #[test]

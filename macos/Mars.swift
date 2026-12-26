@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import SwiftUI
 import Security
+import CryptoKit
 
 private enum KeyServices {
     #if MARS_KEYCHAIN_TEST
@@ -25,13 +26,17 @@ enum Credentials {
     }
 
     static func put(_ name: String, _ key: String) -> OSStatus {
+        guard key.isEmpty || valid(key) else { return errSecParam }
+        return store(name, Data(key.utf8))
+    }
+
+    static func store(_ name: String, _ payload: Data) -> OSStatus {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         return errSecInteractionNotAllowed
         #else
-        guard key.isEmpty || valid(key) else { return errSecParam }
         let search = query(name)
-        if key.isEmpty { return SecItemDelete(search as CFDictionary) }
-        let value = [kSecValueData as String: Data(key.utf8)]
+        if payload.isEmpty { return SecItemDelete(search as CFDictionary) }
+        let value = [kSecValueData as String: payload]
         let status = SecItemUpdate(search as CFDictionary, value as CFDictionary)
         guard status == errSecItemNotFound else { return status }
         var attributes = search.merging(value) { _, new in new }
@@ -41,6 +46,9 @@ enum Credentials {
     }
 
     static func get(_ name: String) -> String? {
+        data(name).flatMap { String(data: $0, encoding: .utf8) }
+    }
+    static func data(_ name: String) -> Data? {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         return nil
         #else
@@ -49,7 +57,7 @@ enum Credentials {
         var result: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
               let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        return data
         #endif
     }
 }
@@ -98,13 +106,60 @@ extension Notification.Name {
     static let marsVaultReady = Notification.Name("MarsVaultReady")
 }
 
+// Existing accounts remain at their exact legacy Keychain address.
+struct ProviderAccount: Equatable, Hashable {
+    enum Slot: String, CaseIterable { case primary = "Primary", work = "Work", other = "Other" }
+    let provider: String
+    let slot: Slot
+    init?(_ provider: String, slot: Slot) {
+        guard ModelRoute.cloud.contains(provider) || ModelRoute.gateway(provider) == provider else { return nil }
+        self.provider = provider
+        self.slot = slot
+    }
+    var address: String { slot == .primary ? provider : "account.v1|" + slot.rawValue + "|" + provider }
+    var catalog: String { "catalog.v1|" + address }
+    var label: String { provider + " · " + slot.rawValue }
+
+    func replace(_ token: String) -> OSStatus {
+        let status = Credentials.put(address, token)
+        if status == errSecSuccess || (token.isEmpty && status == errSecItemNotFound) {
+            _ = Credentials.store(catalog, Data())
+        }
+        return status
+    }
+}
+
+enum CredentialKind: Equatable {
+    case invalid, ambiguous, suggested(String)
+    static func classify(_ key: String) -> Self {
+        guard Credentials.valid(key), key.utf8.count >= 12,
+              !key.hasPrefix("sk-ant-oat"), !key.hasPrefix("sk-admin-"),
+              !key.hasPrefix("eyJ"), !key.contains("://") else { return .invalid }
+        let formats = [("sk-ant-api", "anthropic"), ("sk-proj-", "openai"), ("sk-or-v1-", "openrouter"),
+                       ("gsk_", "groq"), ("xai-", "xai"), ("hf_", "huggingface"), ("csk-", "cerebras"),
+                       ("nvapi-", "nvidia"), ("pplx-", "perplexity")]
+        for (prefix, name) in formats where key.hasPrefix(prefix) {
+            let tail = key.utf8.dropFirst(prefix.utf8.count)
+            guard tail.count >= 8, tail.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+                || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { return .invalid }
+            return .suggested(name)
+        }
+        // Shared sk- formats and Google Cloud keys cannot identify a service.
+        return .ambiguous
+    }
+    func permits(_ destination: String) -> Bool {
+        switch self {
+        case .invalid: return false
+        case .ambiguous: return true
+        case .suggested(let name): return name == destination
+        }
+    }
+}
+
 enum ModelRoute {
     static let cloud = ["anthropic","openai","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface","cerebras","nvidia","perplexity"]
     static func hint(_ secret: String) -> String? {
-        guard Credentials.valid(secret), secret.utf8.count > 12 else { return nil }
-        for (prefix, name) in [("sk-ant-","anthropic"),("sk-or-v1-","openrouter"),("gsk_","groq"),("xai-","xai"),("hf_","huggingface"),("csk-","cerebras"),("nvapi-","nvidia"),("pplx-","perplexity")] {
-            if secret.hasPrefix(prefix) { return name }
-        }
+        if case .suggested(let provider) = CredentialKind.classify(secret) { return provider }
         return nil
     }
 
@@ -134,6 +189,16 @@ enum ModelRoute {
         return result
     }
 
+    static func remember(_ route: String, _ model: String, slot: ProviderAccount.Slot) {
+        guard validModel(model) else { return }
+        let prefs = UserDefaults.standard
+        prefs.set(route, forKey: "lastProvider")
+        prefs.set(model, forKey: "lastModel")
+        prefs.set(slot.rawValue, forKey: "lastSlot")
+    }
+    static var defaultSlot: ProviderAccount.Slot {
+        ProviderAccount.Slot(rawValue: UserDefaults.standard.string(forKey: "lastSlot") ?? "") ?? .primary
+    }
     static func validModel(_ id: String) -> Bool {
         (1...256).contains(id.utf8.count) && hint(id) == nil && !id.hasPrefix("sk-") && !id.contains("..")
             && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || "-_.:/".utf8.contains($0) }
@@ -301,7 +366,7 @@ final class Runner: ObservableObject {
             return "Reported tokens · " + parts.joined(separator: " · ")
         }
     }
-    struct ModelInfo: Decodable {
+    struct ModelInfo: Codable {
         let context, input, output: Int?
         let tools, structured, reasoning, image, file: Bool?
         var description: String {
@@ -317,9 +382,83 @@ final class Runner: ObservableObject {
             return labels.isEmpty ? "Capabilities unknown" : labels.joined(separator: " · ")
         }
     }
+    // Sensitive provider model IDs and the binding to this exact credential
+    // stay in a separate device-only Keychain item. Never cache raw HTTP data.
+    struct Snapshot: Codable {
+        let binding: Data
+        let records: [String: ModelInfo]
+        let fetched: Date
+        static func digest(_ key: String) -> Data { Data(SHA256.hash(data: Data(key.utf8))) }
+        static func save(_ records: [String: ModelInfo], for account: ProviderAccount, token: String) -> Bool {
+            guard records.count <= 4096, records.keys.allSatisfy(ModelRoute.validModel),
+                  Credentials.get(account.address) == token else { return false }
+            let entry = Snapshot(binding: digest(token), records: records, fetched: Date())
+            guard let data = try? JSONEncoder().encode(entry), data.count <= 524288 else { return false }
+            return Credentials.store(account.catalog, data) == errSecSuccess
+        }
+        static func read(_ account: ProviderAccount) -> Snapshot? {
+            guard let data = Credentials.data(account.catalog), data.count <= 524288,
+                  let saved = try? JSONDecoder().decode(Self.self, from: data),
+                  saved.records.count <= 4096, saved.records.keys.allSatisfy(ModelRoute.validModel),
+                  let key = Credentials.get(account.address), saved.binding == digest(key) else { return nil }
+            return saved
+        }
+    }
+    @Published var slot: ProviderAccount.Slot = ModelRoute.defaultSlot
+    @Published var catalogStatus = ""
+    @Published var catalogAccount: ProviderAccount?
+    func restoreModels(_ provider: String) {
+        guard !active else { return }
+        clearCatalog()
+        guard let account = ProviderAccount(provider, slot: slot), let snapshot = Snapshot.read(account) else { return }
+        catalogAccount = account
+        modelInfo = snapshot.records
+        models = modelInfo.keys.sorted()
+        catalogStatus = "Cached " + snapshot.fetched.formatted(date: .abbreviated, time: .shortened) + " · Refresh to check access."
+    }
+
+    enum Generation: Equatable {
+        case idle, starting, streaming, cancelling, cancelled, failed, completed
+    }
+    @Published private(set) var generation: Generation = .idle
+    private func acceptCatalog(_ data: Data, account: ProviderAccount?, candidate: String?, binding: Data?) {
+        guard let details = try? JSONDecoder().decode([String:ModelInfo].self, from: data),
+              details.count <= 4096 else {
+            errorText = "Invalid model catalog. No credential was changed."
+            return
+        }
+        let filtered = details.filter { ModelRoute.validModel($0.key) }
+        if let account {
+            guard account.slot == slot else { return }
+            if let candidate {
+                guard !filtered.isEmpty else {
+                    errorText = "No usable models returned. The previous credential was kept."
+                    return
+                }
+                guard account.replace(candidate) == errSecSuccess else {
+                    errorText = "Catalog received but Keychain could not save this account."
+                    return
+                }
+            }
+            guard let token = Credentials.get(account.address), Snapshot.digest(token) == binding else {
+                errorText = "The credential changed. Refresh this account."
+                return
+            }
+            catalogAccount = account
+            let persisted = Snapshot.save(filtered, for: account, token: token)
+            catalogStatus = (candidate == nil ? "" : "Key saved. ") +
+                (account.provider == "openrouter" ? "Key checked. " : "Catalog received. ") +
+                (persisted ? "Saved in Keychain." : "Session only. Catalog cache unavailable.")
+        }
+        modelInfo = filtered
+        models = filtered.keys.sorted()
+        output = "Listed \(models.count) model IDs. Chat access is unverified."
+    }
     @Published var modelInfo: [String:ModelInfo] = [:]
     @Published var models: [String] = []
     func clearCatalog() {
+        catalogStatus = ""
+        catalogAccount = nil
         models = []
         modelInfo = [:]
     }
@@ -327,7 +466,10 @@ final class Runner: ObservableObject {
     private var worker: Process?
 
     func stop() {
-        if let process = worker, process.isRunning { process.terminate() }
+        if let process = worker, process.isRunning {
+            if generation == .starting || generation == .streaming { generation = .cancelling }
+            process.terminate()
+        }
     }
 
     @Published private(set) var copies: [String] = []
@@ -410,7 +552,7 @@ final class Runner: ObservableObject {
         }
     }
 
-    func run(_ args: [String], input: String = "", cloud: String? = nil) {
+    func run(_ args: [String], input: String = "", cloud: String? = nil, candidate: String? = nil) {
         guard !active, input.utf8.count <= 262144 else { return }
         let auxiliary = args.first == "db" && ["timeline", "sessions", "draft"].contains(args.dropFirst(3).first ?? "")
         if !auxiliary { errorText = ""; usage = "" }
@@ -469,12 +611,22 @@ final class Runner: ObservableObject {
             secrets.append(bytes)
             bytes.resetBytes(in: 0..<bytes.count)
         }
-        if let provider = cloud {
-            guard let token = Credentials.get(provider), Credentials.valid(token) else {
+        let account = cloud.flatMap { ProviderAccount($0, slot: slot) }
+        var binding: Data?
+        if let candidate {
+            guard let account, args == ["models", account.provider, "details"],
+                  CredentialKind.classify(candidate).permits(account.provider) else {
+                errorText = "Choose the matching provider and use an API key."
+                return
+            }
+        }
+        if cloud != nil {
+            guard let account, let token = candidate ?? Credentials.get(account.address), Credentials.valid(token) else {
                 errorText = "Save a valid provider key first."
                 output = errorText
                 return
             }
+            if discovering { binding = Snapshot.digest(token) }
             flags.append("--token")
             var length = UInt16(token.utf8.count).bigEndian
             withUnsafeBytes(of: &length) { secrets.append(contentsOf: $0) }
@@ -509,6 +661,7 @@ final class Runner: ObservableObject {
         worker = process
         output = ""
         active = true
+        if streamText { generation = .starting }
         let writer = send.fileHandleForWriting
         let reader = receive.fileHandleForReading
         let diagnosticReader = diagnostics.fileHandleForReading
@@ -561,7 +714,10 @@ final class Runner: ObservableObject {
                             shown += String(decoding: data[decoded..<end], as: UTF8.self)
                             decoded = end
                             let snapshot = shown
-                            await MainActor.run { if self.scopeRevision == scope { self.output = snapshot } }
+                            await MainActor.run { if self.scopeRevision == scope {
+                                if self.generation == .starting { self.generation = .streaming }
+                                self.output = snapshot
+                            } }
                         }
                         last = Date()
                     }
@@ -571,6 +727,10 @@ final class Runner: ObservableObject {
                 return data
             }.value
             let status = await metadata.value
+            if streamText {
+                if process.terminationStatus == 0 { generation = .completed }
+                else { generation = generation == .cancelling ? .cancelled : .failed }
+            }
             defer {
                 if Self.directWorker === process { Self.directWorker = nil }
                 worker = nil
@@ -701,10 +861,8 @@ final class Runner: ObservableObject {
                     NotificationCenter.default.post(name: .marsVaultReady, object: nil)
                 }
             } else if discovering {
-                if args.last == "details", let details = try? JSONDecoder().decode([String:ModelInfo].self, from: data) {
-                    modelInfo = details
-                    models = details.keys.sorted()
-                    output = "Listed \(models.count) model IDs. Chat access is unverified."
+                if args.last == "details" {
+                    acceptCatalog(data, account: account, candidate: candidate, binding: binding)
                 } else if let names = try? JSONDecoder().decode([String].self, from: data) {
                     models = names
                     output = names.isEmpty ? "No usable model IDs returned. Enter an ID manually." :
@@ -1040,7 +1198,9 @@ struct VaultControlsView: View {
 struct ProviderEditor: View {
     @ObservedObject var runner: Runner
     @Binding var provider: String
+    var useModel: ((String) -> Void)? = nil
     @State private var secret = ""
+    @State private var connecting = false
     @State private var customBase = ""
     @State private var removing = false
     @State private var saving = false
@@ -1062,11 +1222,15 @@ struct ProviderEditor: View {
         runner.clearCatalog()
     }
     private func write(_ value: String) {
-        let result = Credentials.put(provider, value)
+        guard let identity = ProviderAccount(provider, slot: runner.slot) else { return }
+        let result = identity.replace(value)
         if let base = ModelRoute.gateway(provider),
            result == errSecSuccess || (value.isEmpty && result == errSecItemNotFound) {
             var bases = savedBases.split(separator: ",").map(String.init).filter { $0 != base }
-            if !value.isEmpty { bases.insert(base, at: 0) }
+            if !value.isEmpty || ProviderAccount.Slot.allCases.contains(where: { slot in
+                guard let id = ProviderAccount(base, slot: slot) else { return false }
+                return Credentials.get(id.address) != nil
+            }) { bases.insert(base, at: 0) }
             savedBases = bases.prefix(32).joined(separator: ",")
         }
         secret = ""
@@ -1079,8 +1243,12 @@ struct ProviderEditor: View {
             SecureField("Paste API key", text: $secret)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Provider API key")
-                .onChange(of: secret) { value in if !value.isEmpty { status = ""; revealModels = false } }
-            if let hint = ModelRoute.hint(secret), hint != provider {
+                .onChange(of: secret) { value in
+                    if !value.isEmpty { status = ""; revealModels = false }
+                }
+            if !secret.isEmpty && CredentialKind.classify(secret) == .invalid {
+                Text("Use an API key without whitespace or a URL. Session and admin tokens are unsupported.").font(.caption)
+            } else if let hint = ModelRoute.hint(secret), hint != provider {
                 Button("Use suggested provider · \(hint)") { change(hint) }
             } else if !secret.isEmpty && ModelRoute.hint(secret) == nil {
                 Text("Select the provider manually. The key format is ambiguous.").font(.caption)
@@ -1088,6 +1256,16 @@ struct ProviderEditor: View {
             Picker("Provider", selection: target) {
                 if !providers.contains(provider) { Text("Choose a cloud provider").tag(provider) }
                 ForEach(providers, id: \.self) { Text($0).tag($0) }
+            }
+            if providers.contains(provider) {
+                Picker("Account", selection: $runner.slot) {
+                    ForEach(ProviderAccount.Slot.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.onChange(of: runner.slot) { _ in
+                    secret = ""
+                    status = ""
+                    revealModels = false
+                    runner.restoreModels(provider)
+                }
             }
             DisclosureGroup("Custom OpenAI-compatible gateway") {
                 TextField("https://host.example/v1", text: $customBase)
@@ -1100,17 +1278,26 @@ struct ProviderEditor: View {
                 }.disabled(ModelRoute.gateway(customBase) == nil)
             }
             if providers.contains(provider) {
-                HStack {
-                    Button("Save key…") { saving = true }
-                        .disabled(!Credentials.valid(secret) || (ModelRoute.hint(secret) ?? provider) != provider)
-                    Button("Check & list models") {
-                        status = ""
-                        revealModels = true
-                        runner.run(["models", provider, "details"], cloud: provider)
-                    }.disabled(!secret.isEmpty)
-                    Button("Remove…") { removing = true }
+                if secret.isEmpty {
+                    HStack {
+                        Button("Check & list models") {
+                            status = ""
+                            revealModels = true
+                            runner.run(["models", provider, "details"], cloud: provider)
+                        }
+                        Button("Saved models") {
+                            runner.restoreModels(provider)
+                            revealModels = true
+                        }
+                        Button("Remove…") { removing = true }
+                    }
+                } else {
+                    HStack {
+                        Button("Connect…") { connecting = true }.buttonStyle(.borderedProminent)
+                        Button("Save offline…") { saving = true }
+                    }.disabled(!CredentialKind.classify(secret).permits(provider))
                 }
-                Text("Checking sends the saved key only to \(provider). A public model list may work without authentication. Chat access remains unverified.")
+                Text("Only \(provider) receives the key. A public catalog alone cannot verify credentials or chat access.")
                     .font(.caption).foregroundColor(.secondary)
             }
             if !status.isEmpty { Text(status).font(.callout) }
@@ -1119,6 +1306,7 @@ struct ProviderEditor: View {
                 else if !runner.errorText.isEmpty { Text(runner.errorText).foregroundColor(.red) }
                 else if runner.models.isEmpty { Text("No models listed. Enter an ID manually in Chat.") }
                 else {
+                    Text(runner.catalogStatus).font(.caption)
                     Text("\(runner.models.count) models on the first page").font(.caption)
                     ScrollView {
                         LazyVStack(alignment: .leading) {
@@ -1127,9 +1315,10 @@ struct ProviderEditor: View {
                                     Text(verbatim: id).textSelection(.enabled)
                                     Spacer()
                                     Button("Use") {
-                                        UserDefaults.standard.set(provider, forKey: "lastProvider")
-                                        UserDefaults.standard.set(id, forKey: "lastModel")
-                                        status = "Selected \(id) for \(provider). It is also in Recents in Chat."
+                                        guard runner.catalogAccount == ProviderAccount(provider, slot: runner.slot) else { return }
+                                        ModelRoute.remember(provider, id, slot: runner.slot)
+                                        if let useModel { useModel(id); status = "Selected " + id }
+                                        else { status = "Default for new windows. Use Apply default in an open chat." }
                                     }
                                     .accessibilityLabel("Use model \(id)")
                                 }
@@ -1140,13 +1329,33 @@ struct ProviderEditor: View {
             }
         }
         .disabled(runner.active)
-        .confirmationDialog("Save or replace the \(provider) key on this Mac?", isPresented: $saving) {
-            Button("Save in Keychain") { if Credentials.valid(secret) { write(secret) } }
+        .confirmationDialog("Connect \(runner.slot.rawValue) to \(provider)?", isPresented: $connecting, titleVisibility: .visible) {
+            Button("Check catalog and save key") {
+                guard CredentialKind.classify(secret).permits(provider) else { return }
+                revealModels = true
+                runner.run(["models", provider, "details"], cloud: provider, candidate: secret)
+                secret = ""
+            }
+        } message: {
+            Text("Send this key only to the selected provider. Replace the saved key if usable model IDs return. A public list does not establish chat access. No prompt will be sent.")
         }
-        .confirmationDialog("Remove the saved key for \(provider) from this Mac?", isPresented: $removing) {
+        .onChange(of: runner.catalogAccount) { identity in
+            if let identity, let base = ModelRoute.gateway(identity.provider) {
+                let rest = savedBases.split(separator: ",").map(String.init).filter { $0 != base }
+                savedBases = ([base] + rest).prefix(32).joined(separator: ",")
+            }
+        }
+        .confirmationDialog("Save or replace the \(provider) key for \(runner.slot.rawValue) without checking?", isPresented: $saving, titleVisibility: .visible) {
+            Button("Save in Keychain") { if CredentialKind.classify(secret).permits(provider) { write(secret) } }
+        }
+        .confirmationDialog("Remove the \(runner.slot.rawValue) key for \(provider) from this Mac?", isPresented: $removing) {
             Button("Remove local key", role: .destructive) { write("") }
         }
-        .onChange(of: provider) { _ in revealModels = false; status = "" }
+        .onChange(of: provider) { name in
+            if let hint = ModelRoute.hint(secret), hint != name { secret = "" }
+            revealModels = false
+            status = ""
+        }
         .onDisappear { secret = ""; customBase = "" }
     }
 }
@@ -1468,6 +1677,8 @@ struct ChatComposer<ToolsContent: View>: View {
     var onSend: () -> Void
     var onStop: () -> Void
     var onAttach: () -> Void
+    let selectedModel: String
+    var openModels: () -> Void
     @ViewBuilder var tools: () -> ToolsContent
     @State private var hovering = false
     var body: some View {
@@ -1513,7 +1724,11 @@ struct ChatComposer<ToolsContent: View>: View {
                 }
                 .menuStyle(.borderlessButton)
                 .accessibilityLabel("Tools")
-                Spacer()
+                Button(action: openModels) {
+                    Label(selectedModel.isEmpty ? "Model" : selectedModel, systemImage: "cpu")
+                        .lineLimit(1).truncationMode(.middle).frame(maxWidth: 180)
+                }.buttonStyle(.plain).disabled(isActive).accessibilityLabel("Choose model for message")
+                Spacer(minLength: 0)
                 if isActive {
                     Button(action: onStop) {
                         Image(systemName: "stop.fill")
@@ -1780,6 +1995,7 @@ struct Workspace: View {
         runner.errorText = ""
         provider = name
         model = modelID
+        runner.restoreModels(name)
     }
     var providerSelection: Binding<String> {
         Binding(get: { provider }, set: { selectProvider($0) })
@@ -1833,7 +2049,15 @@ struct Workspace: View {
                 DispatchQueue.main.async { composerFocused = true }
             }
         }
+        .onChange(of: runner.slot) { _ in
+            network = false
+            modelFilter = ""
+            if remote.contains(provider) { model = "" }
+        }
         .onChange(of: showModelPopover) { open in
+            if open && !runner.active && remote.contains(provider) && runner.models.isEmpty {
+                runner.restoreModels(provider)
+            }
             if !open && section == "Chat" && !showPalette {
                 DispatchQueue.main.async { composerFocused = true }
             }
@@ -2051,7 +2275,7 @@ struct Workspace: View {
             VStack(alignment: .leading, spacing: 16) {
                 ScrollView {
                     if onboardingProvider {
-                        ProviderEditor(runner: runner, provider: providerSelection)
+                        ProviderEditor(runner: runner, provider: providerSelection, useModel: { id in model = id; showModelPopover = false })
                     } else { VaultControlsView(runner: runner, home: home) }
                 }
                 Divider()
@@ -2404,9 +2628,18 @@ struct Workspace: View {
                     if !model.isEmpty { showModelPopover = false }
                 }
             DisclosureGroup("API key & connection", isExpanded: $showAccounts) {
-                ProviderEditor(runner: runner, provider: providerSelection)
+                ProviderEditor(runner: runner, provider: providerSelection, useModel: { id in model = id; showModelPopover = false })
             }
             favoriteControls
+            if let saved = UserDefaults.standard.string(forKey: "lastProvider"),
+               let id = UserDefaults.standard.string(forKey: "lastModel"), ModelRoute.validModel(id),
+               ModelRoute.routes(saved).contains(saved) || ["local","ollama","lmstudio"].contains(saved) || saved.hasPrefix("local:") {
+                Button("Apply default · " + id + " · " + saved + " · " + ModelRoute.defaultSlot.rawValue) {
+                    let slot = ModelRoute.defaultSlot
+                    runner.slot = slot
+                    DispatchQueue.main.async { selectProvider(saved, modelID: id) }
+                }
+            }
             Picker("Provider", selection: providerSelection) {
                 ForEach(local + remote, id: \.self) { Text($0).tag($0) }
             }
@@ -2440,7 +2673,10 @@ struct Workspace: View {
                 }
             }
             if !runner.models.isEmpty {
-                Text(local.contains(provider) ? "On this provider" : "Cloud models").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                if !runner.catalogStatus.isEmpty {
+                    Text(runner.catalogStatus).font(.caption).foregroundColor(.secondary)
+                }
+                Text(local.contains(provider) ? "On this provider" : "Cloud models · " + runner.slot.rawValue).font(.caption.weight(.semibold)).foregroundColor(.secondary)
                 modelResults(matches)
                 Text("Provider metadata only. Missing limits, pricing and features are unknown. Mars sends text here.")
                     .font(.caption).foregroundColor(.secondary)
@@ -2615,6 +2851,10 @@ struct Workspace: View {
                 .font(.system(size: 12))
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
+            if runner.active && [.starting, .streaming, .cancelling].contains(runner.generation) {
+                Text(runner.generation == .starting ? "Waiting for response…" :
+                     (runner.generation == .cancelling ? "Stopping…" : "Receiving response…")).font(.caption)
+            }
             if !runner.errorText.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -2638,8 +2878,8 @@ struct Workspace: View {
             }
             if remote.contains(provider) {
                 HStack {
-                    Text(network ? "Will send to \(provider). Charges may apply." :
-                         "Cloud requests go to \(provider). Charges may apply.")
+                    Text(network ? "Will send to \(provider) · \(runner.slot.rawValue). Charges may apply." :
+                         "Cloud requests go to \(provider) · \(runner.slot.rawValue). Charges may apply.")
                         .font(.system(size: 12)).foregroundColor(DesignTokens.secondaryText)
                     Spacer()
                     if !network {
@@ -2651,7 +2891,7 @@ struct Workspace: View {
             }
             completions
             ChatComposer(text: $input, isActive: runner.active, canSend: canSend, focused: $composerFocused,
-                         onSend: sendFromComposer, onStop: { runner.stop() }, onAttach: attachText) {
+                         onSend: sendFromComposer, onStop: { runner.stop() }, onAttach: attachText, selectedModel: model, openModels: { showModelPopover = true }) {
                 toolsMenuContent
             }
             .dropDestination(for: URL.self) { urls, _ in
@@ -2790,7 +3030,7 @@ struct Workspace: View {
                 GeneralPreferences()
                 Divider()
                 Text("Provider").font(.headline)
-                ProviderEditor(runner: runner, provider: providerSelection)
+                ProviderEditor(runner: runner, provider: providerSelection, useModel: { id in model = id; showModelPopover = false })
                 Divider()
                 Text("Advanced").font(.headline)
                 HStack {
@@ -3038,8 +3278,7 @@ struct Workspace: View {
         // The message is on its way; clear the composer so the next prompt
         // starts empty (a rejected send leaves the text intact).
         if runner.active {
-            UserDefaults.standard.set(provider, forKey: "lastProvider")
-            UserDefaults.standard.set(model, forKey: "lastModel")
+            ModelRoute.remember(provider, model, slot: runner.slot)
             if rememberModels { recentModels = entries.prefix(8).joined(separator: ",") }
             input = ""
         }
