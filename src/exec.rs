@@ -301,8 +301,10 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let program = "/bin/echo";
-        let (program, args, timeout) = prepare(program, &["hello".into()], Some(2)).unwrap();
+        // /bin may itself be a symlink (Linux); prepare requires the real file.
+        let echo = std::fs::canonicalize("/bin/echo").unwrap();
+        let (program, args, timeout) =
+            prepare(echo.to_str().unwrap(), &["hello".into()], Some(2)).unwrap();
         assert!(args.len() == 1 && timeout == 2);
         let cancel = AtomicBool::new(false);
         let out = run(&dir, &program, &args, timeout, &cancel).unwrap();
@@ -315,7 +317,9 @@ mod tests {
         assert!(prepare("echo", &[], None).is_err());
         assert!(prepare("/bin/echo", &[], Some(61)).is_err());
         // Cancel terminates an owned process group quickly.
-        let (sleep, args, _) = prepare("/bin/sleep", &["30".into()], Some(30)).unwrap();
+        let sleep_bin = std::fs::canonicalize("/bin/sleep").unwrap();
+        let (sleep, args, _) =
+            prepare(sleep_bin.to_str().unwrap(), &["30".into()], Some(30)).unwrap();
         cancel.store(true, Ordering::Release);
         let stopped = run(&dir, &sleep, &args, 30, &cancel).unwrap();
         assert!(stopped.cancelled && stopped.duration_ms < 2000);
