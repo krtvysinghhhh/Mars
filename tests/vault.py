@@ -242,12 +242,12 @@ class Vault(unittest.TestCase):
             return subprocess.run([BIN, "--vault", "backup", self.path, backup],
                                   input=self.key, capture_output=True, timeout=30).returncode
         with ThreadPoolExecutor(max_workers=4) as pool:
-            ids = list(pool.map(append, range(12)))
+            ids = list(pool.map(append, range(32)))
             winners = list(pool.map(copy, range(4)))
-        self.assertEqual(sorted(ids), list(range(1, 13)))
+        self.assertEqual(sorted(ids), list(range(1, 33)))
         self.assertEqual(winners.count(0), 1)
         self.invoke("verify", backup)
-        expected = sorted(f"body {i}" for i in range(12))
+        expected = sorted(f"body {i}" for i in range(32))
         for path in (self.path, backup):
             self.assertEqual(sorted(r[2] for r in self.invoke("db", path, "p", "history", "s")), expected)
         self.assertFalse(list(self.folder.glob(".mars-stage-*")))

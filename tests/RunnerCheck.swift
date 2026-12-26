@@ -173,6 +173,7 @@ struct RunnerCheck {
         let notes = URL(fileURLWithPath: file).deletingLastPathComponent().appendingPathComponent("notes.md")
         let codeFile = notes.deletingLastPathComponent().appendingPathComponent("example.swift")
         try "let count = 2".write(to: codeFile, atomically: true, encoding: .utf8)
+        try await checkDocuments(runner, root: notes.deletingLastPathComponent())
         runner.stage([notes, codeFile])
         try await finish(runner)
         precondition(runner.copies.count == 2 && runner.copies[1].contains("example.swift"))
@@ -312,7 +313,7 @@ struct RunnerCheck {
         for _ in 0..<200 {
             if Workspace.composerProbeRunner?.timeline.count == 2 || Workspace.composerProbeRunner?.output == "reply 🌙" { break }
             try await Task.sleep(nanoseconds: 50_000_000)
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
         precondition(Workspace.composerProbeInputAfterSend == "", "Composer must clear after dispatch: \(Workspace.composerProbeInputAfterSend ?? "nil")")
         try await finish(Workspace.composerProbeRunner!)
@@ -322,15 +323,10 @@ struct RunnerCheck {
         let personalSessions = runner.sessions.map { "\($0.id)|\($0.title)|\($0.messages)" }
         runner.run(db + ["sessions"])
         try await finish(runner)
-        let demoSessions = runner.sessions.map { "\($0.id)|\($0.title)|\($0.messages)" }
         runner.run(personalDB + ["timeline", "first", String(Int64.max)])
         try await finish(runner)
         let personalFirst = runner.timeline.map { "\($0.role):\($0.body)" }
-        runner.run(db + ["timeline", "session", String(Int64.max)])
-        try await finish(runner)
-        let demoSession = runner.timeline.map { "\($0.role):\($0.body)" }
-        let probeSession = runner.sessions.first(where: { $0.id == "first" })?.id
-        precondition(personalSessions.contains("first|first|2") && personalFirst == ["user:composer probe", "assistant:reply 🌙"], "probe session missing: route=\(Workspace.composerProbeRoute) personal=\(personalSessions) demo=\(demoSessions) personalFirst=\(personalFirst)")
+        precondition(personalSessions.contains("first|first|2") && personalFirst == ["user:composer probe", "assistant:reply 🌙"], "probe session missing: route=\(Workspace.composerProbeRoute) personal=\(personalSessions) personalFirst=\(personalFirst)")
         runner.run(personalDB + ["timeline", "first", String(Int64.max)])
         try await finish(runner)
         precondition(runner.timeline.count == 2 && runner.timeline.last?.body == "reply 🌙", "count=\(runner.timeline.count) last=\(runner.timeline.last?.body ?? "nil")")
@@ -435,5 +431,48 @@ extension RunnerCheck {
         precondition(rows.count == 2 && rows[0].role == "user" && rows[0].body == prompt &&
                      rows[1].role == "assistant" && !rows[1].body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         print("Bonsai composer regression passed. Confirm the serving model separately on the physical Mac.")
+    }
+}
+
+extension RunnerCheck {
+    @MainActor static func checkDocuments(_ runner: Runner, root: URL) async throws {
+        let pdf = root.appendingPathComponent("sample.pdf")
+        let image = root.appendingPathComponent("sample.png")
+        let string = NSAttributedString(string: "MARS SAMPLE TEXT", attributes: [
+            .font: NSFont.systemFont(ofSize: 48, weight: .bold), .foregroundColor: NSColor.black
+        ])
+        _ = NSApplication.shared
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 640, height: 128))
+        view.textStorage?.setAttributedString(string)
+        try view.dataWithPDF(inside: view.bounds).write(to: pdf)
+        runner.stage([pdf])
+        try await finish(runner)
+        precondition(runner.copies.count == 1 && runner.copies[0].contains("MARS SAMPLE TEXT"))
+        precondition(!runner.copies[0].contains(root.path))
+        let saved = runner.attachment
+        let alias = root.appendingPathComponent("alias.pdf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: pdf)
+        runner.stage([alias])
+        try await finish(runner)
+        precondition(!runner.errorText.isEmpty && runner.attachment == saved)
+        try Data("not an image".utf8).write(to: image)
+        runner.stage([image])
+        try await finish(runner)
+        precondition(!runner.errorText.isEmpty && runner.attachment == saved)
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 128,
+                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.white.setFill()
+        NSBezierPath(rect: NSRect(x: 0, y: 0, width: 640, height: 128)).fill()
+        string.draw(at: NSPoint(x: 40, y: 32))
+        NSGraphicsContext.restoreGraphicsState()
+        try rep.representation(using: .png, properties: [:])!.write(to: image)
+        runner.stage([image])
+        try await finish(runner)
+        precondition(runner.copies.count == 2 && runner.copies[1].localizedCaseInsensitiveContains("SAMPLE"))
+        runner.clearAttachment()
+        print("Native PDF, OCR, alias rejection and staging recovery passed")
     }
 }

@@ -5,7 +5,8 @@ test "$(uname -s)" = Darwin
 cargo build --release --locked
 app=target/Mars.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/mars-core "$app/Contents/MacOS/"
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O macos/Extract.swift -o target/release/mars-extract
+cp target/release/mars-core target/release/mars-extract "$app/Contents/MacOS/"
 # Official artwork: pre-cropped luminance-alpha derivative (template-tinted in
 # the app) plus the full-square app icon built below from macos/logo.png.
 cp macos/brandmark.png "$app/Contents/Resources/BrandMark.png"
@@ -33,6 +34,7 @@ PLIST
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/Mars.swift -o "$app/Contents/MacOS/Mars"
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app/Contents/MacOS/mars-core"
+codesign --force --sign - "$app/Contents/MacOS/mars-extract"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 

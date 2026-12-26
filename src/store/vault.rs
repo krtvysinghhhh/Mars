@@ -31,7 +31,18 @@ fn check_path(path: &Path) -> Result<()> {
     for suffix in ["-journal", "-wal", "-shm"] {
         let mut side = path.as_os_str().to_owned();
         side.push(suffix);
-        match fs::symlink_metadata(side) {
+        // A writer can unlink its rollback journal during stat. A zero-link
+        // result is stale, so recheck the name and still reject every alias.
+        let metadata = fs::symlink_metadata(&side);
+        #[cfg(unix)]
+        let metadata = {
+            use std::os::unix::fs::MetadataExt;
+            match metadata {
+                Ok(meta) if meta.nlink() == 0 => fs::symlink_metadata(&side),
+                other => other,
+            }
+        };
+        match metadata {
             Ok(meta) => check_regular(meta)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.into()),
@@ -413,14 +424,14 @@ impl Store {
         // SQLCipher can encounter contention while reading the schema. Retry
         // only lock conflicts on fresh connections, never a user operation.
         let start = std::time::Instant::now();
-        for delay in [10, 40, 160] {
+        for delay in [10, 40, 160, 320, 640, 1000] {
             match Self::open_once(path, key) {
                 Err(e)
                     if matches!(
                         e.downcast_ref::<rusqlite::Error>()
                             .and_then(|e| e.sqlite_error_code()),
                         Some(ffi::ErrorCode::DatabaseBusy | ffi::ErrorCode::DatabaseLocked)
-                    ) && start.elapsed() < std::time::Duration::from_millis(250) =>
+                    ) && start.elapsed() < std::time::Duration::from_secs(3) =>
                 {
                     std::thread::sleep(std::time::Duration::from_millis(delay));
                 }

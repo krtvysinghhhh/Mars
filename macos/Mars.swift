@@ -533,13 +533,27 @@ final class Runner: ObservableObject {
         if output == attachment { output = "" }
         copies.remove(at: index)
     }
+    static func needsReader(_ path: String) -> Bool {
+        ["pdf", "png", "jpg", "jpeg"].contains((path as NSString).pathExtension.lowercased())
+    }
     func stage(_ urls: [URL]) {
         guard !active else { errorText = "Wait for the current operation to finish."; return }
         guard !urls.isEmpty, copies.count + urls.count <= 8, urls.allSatisfy({ $0.isFileURL }) else {
             errorText = "Choose up to eight local files."
             return
         }
-        run(["attachments"] + urls.map { $0.path })
+        if urls.count > 1 && urls.contains(where: { Self.needsReader($0.path) }) {
+            errorText = "Add PDFs and images one at a time. Existing attachments are kept."
+            return
+        }
+        let paths = urls.map { url -> String in
+            let path = url.path
+            // Expand only the system temporary-directory aliases. Never
+            // resolve a user-controlled leaf or an intermediate symlink.
+            if path.hasPrefix("/var/") || path.hasPrefix("/tmp/") { return "/private" + path }
+            return path
+        }
+        run(["attachments"] + paths)
     }
 
     func sendChat(_ args: [String], prompt: String, cloud: String? = nil, approved: String?) {
@@ -609,8 +623,9 @@ final class Runner: ObservableObject {
         if args.first == "preview" { codePreview = nil }
         if args.first == "attachment" { clearAttachment() }
         if discovering { clearCatalog() }
+        let extracting = args.count == 2 && args.first == "attachments" && Self.needsReader(args[1])
         guard let executable = Bundle.main.executableURL?.deletingLastPathComponent()
-            .appendingPathComponent("mars-core") else { output = "Core unavailable"; return }
+            .appendingPathComponent(extracting ? "mars-extract" : "mars-core") else { output = "Core unavailable"; return }
         let scope = scopeRevision
         let process = Process()
         let send = Pipe()
@@ -743,8 +758,8 @@ final class Runner: ObservableObject {
         }
         Task {
             let timeout = Task { @MainActor in
-                guard localWorker else { return }
-                try? await Task.sleep(nanoseconds: 180_000_000_000)
+                guard localWorker || extracting else { return }
+                try? await Task.sleep(nanoseconds: extracting ? 20_000_000_000 : 180_000_000_000)
                 if !Task.isCancelled && self.worker === process { self.stop() }
             }
             defer { timeout.cancel() }
@@ -803,7 +818,8 @@ final class Runner: ObservableObject {
             if selecting && process.terminationStatus != 0 {
                 output = "Selection stopped or no compatible variants fit. Check the files or choose one GGUF."
             } else if process.terminationStatus != 0 {
-                let detail = String(decoding: status, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let detail = extracting ? "Unable to extract safe text. Check the file format, permissions and limits." :
+                    String(decoding: status, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
                 // Keep failures visible even when the conversation already has
                 // messages, which otherwise hide the raw output.
@@ -1780,8 +1796,8 @@ struct ChatComposer<ToolsContent: View>: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(isActive)
-                .help("Attach text or source files")
-                .accessibilityLabel("Attach text file")
+                .help("Attach text, PDF text or image OCR")
+                .accessibilityLabel("Attach a file for text review")
                 Menu {
                     tools()
                 } label: {
@@ -3083,7 +3099,7 @@ struct Workspace: View {
         let panel = NSOpenPanel()
         panel.resolvesAliases = false
         panel.allowsMultipleSelection = true
-        panel.message = "Select up to eight UTF-8 text or source files. 64 KiB per file, 192 KiB total including formatting. Images and PDFs are unavailable."
+        panel.message = "Add up to eight text or source files, or one text PDF (24 pages), PNG or JPEG at a time (4 MiB, 12 MP). Only extracted text is shared. Review for OCR errors and missing pages. 64 KiB of text each, 192 KiB combined."
         guard panel.runModal() == .OK else { return }
         network = false
         runner.stage(panel.urls)
