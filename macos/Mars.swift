@@ -946,7 +946,7 @@ final class Runner: ObservableObject {
                 } else if let names = try? JSONDecoder().decode([String].self, from: data) {
                     models = names
                     output = names.isEmpty ? "No usable model IDs returned. Enter an ID manually." :
-                        "Found \(names.count) IDs on the first page. Type part of an ID to filter. Chat support varies."
+                        "Found \(names.count) model IDs. Type part of an ID to filter. Chat support varies."
                 } else { output = "Unable to read the model list." }
             }
 
@@ -1389,7 +1389,7 @@ struct ProviderEditor: View {
                 else if runner.models.isEmpty { Text("No models listed. Enter an ID manually in Chat.") }
                 else {
                     Text(runner.catalogStatus).font(.caption)
-                    Text("\(runner.models.count) models on the first page").font(.caption)
+                    Text("\(runner.models.count) discovered models").font(.caption)
                     ScrollView {
                         LazyVStack(alignment: .leading) {
                             ForEach(runner.models, id: \.self) { id in
@@ -2928,40 +2928,76 @@ struct Workspace: View {
             }
         }
     }
+    // Only a trailing, whitespace-delimited mention can open the system picker.
+    // Never interpret a pasted path as permission to read a file.
+    static func filePrefix(_ text: String) -> String? {
+        let suffix = text.suffix(6)
+        guard let at = suffix.lastIndex(of: "@"),
+              at == text.startIndex || text[text.index(before: at)].isWhitespace,
+              "@file".hasPrefix(text[at...].lowercased()) else { return nil }
+        return String(text[..<at])
+    }
     static func suggestions(for text: String) -> [String] {
-        guard text.utf8.count <= 32, !text.contains("\n") else { return [] }
-        let actions = ["/model", "/attach", "/search", "/commands", "@file", "@history"]
-        guard text.first == "/" || text.first == "@" else { return [] }
-        return actions.filter { $0.hasPrefix(text.lowercased()) }
+        if text.first == "/", text.utf8.count <= 32 {
+            return ["/model", "/attach", "/search", "/commands", "/temporary", "/history", "/prompt", "/review", "/sidebar", "/inspector"]
+                .filter { $0.hasPrefix(text.lowercased()) }
+        }
+        if text.first == "@", text.utf8.count <= 8, !text.contains(where: { $0.isWhitespace }) {
+            return ["@file", "@history"].filter { $0.hasPrefix(text.lowercased()) }
+        }
+        return filePrefix(text) == nil ? [] : ["@file"]
+    }
+    static func exactAction(_ text: String) -> String? {
+        let suffix = text.suffix(10).lowercased()
+        return suggestions(for: text).first { action in
+            action == "@file" ? suffix.hasSuffix(action) : action == suffix
+        }
+    }
+    private func available(_ action: String) -> Bool {
+        switch action {
+        case "@history", "/history", "/prompt": return vaultExists && runner.attachment == nil
+        case "/temporary": return runner.attachment == nil
+        case "/review": return runner.attachment != nil
+        default: return true
+        }
     }
     private func complete(_ action: String) {
-        guard !runner.active, Self.suggestions(for: input).contains(action) else { return }
+        guard !runner.active, available(action), Self.suggestions(for: input).contains(action) else { return }
+        if action == "@file" || action == "/attach" {
+            let prefix = Self.filePrefix(input) ?? ""
+            if chooseAttachments() { input = prefix }
+            return
+        }
         input = ""
         switch action {
         case "/model": performCommand("Choose model")
-        case "/attach", "@file": attachText()
         case "/search": revealSearch()
         case "/commands": showPalette = true
-        case "@history": mode = .history
+        case "@history", "/history": mode = .history
+        case "/prompt": mode = .prompt
+        case "/temporary": mode = .temporary
+        case "/review": reviewFiles = true
+        case "/sidebar": toggleSidebar()
+        case "/inspector": toggleInspector()
         default: break
         }
     }
     @ViewBuilder private var completions: some View {
-        let items = Self.suggestions(for: input).filter { $0 != "@history" || (vaultExists && runner.attachment == nil) }
+        let items = Self.suggestions(for: input).filter { available($0) }
         if !items.isEmpty && !runner.active {
-            VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
                 ForEach(items, id: \.self) { action in
                     Button { complete(action) } label: {
                         HStack {
                             Text(action).font(DesignTokens.mono)
                             Spacer()
                             Text(action == "@history" ? "Include saved history on the next send" :
-                                (action == "@file" || action == "/attach" ? "Review text files" : "Open"))
+                                (action == "@file" || action == "/attach" ? "Choose files for review" : "Open"))
                                 .foregroundColor(DesignTokens.secondaryText)
                         }.frame(height: 28).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
-            }.padding(8).frame(maxWidth: DesignTokens.composerWidth).obsidianPanel()
+            }.frame(height: CGFloat(min(5, items.count)) * 36).padding(8).frame(maxWidth: DesignTokens.composerWidth).obsidianPanel()
         }
     }
     var composerBlock: some View {
@@ -3023,7 +3059,7 @@ struct Workspace: View {
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
             completions
-            ChatComposer(text: $input, isActive: runner.active, canSend: canSend, focused: $composerFocused,
+            ChatComposer(text: $input, isActive: runner.active, canSend: Self.exactAction(input).map { available($0) } ?? canSend, focused: $composerFocused,
                          onSend: sendFromComposer, onStop: { runner.stop() }, onAttach: attachText, selectedModel: model, openModels: { showModelPopover = true }) {
                 toolsMenuContent
             }
@@ -3069,6 +3105,10 @@ struct Workspace: View {
         Button("Load timeline") { loadTimeline() }
     }
     func sendFromComposer() {
+        if let action = Self.exactAction(input) {
+            complete(action)
+            return
+        }
         if runner.attachment != nil {
             confirmAttachment = true
         } else {
@@ -3094,15 +3134,17 @@ struct Workspace: View {
             Button("Done") { reviewFiles = false }.keyboardShortcut(.defaultAction)
         }.padding(20).frame(width: 560, height: 430)
     }
-    func attachText() {
-        guard !runner.active else { return }
+    func attachText() { _ = chooseAttachments() }
+    private func chooseAttachments() -> Bool {
+        guard !runner.active else { return false }
         let panel = NSOpenPanel()
         panel.resolvesAliases = false
         panel.allowsMultipleSelection = true
         panel.message = "Add up to eight text or source files, or one text PDF (24 pages), PNG or JPEG at a time (4 MiB, 12 MP). Only extracted text is shared. Review for OCR errors and missing pages. 64 KiB of text each, 192 KiB combined."
-        guard panel.runModal() == .OK else { return }
+        guard panel.runModal() == .OK else { return false }
         network = false
         runner.stage(panel.urls)
+        return true
     }
     var projectControls: some View {
         VStack(alignment: .leading, spacing: 6) {

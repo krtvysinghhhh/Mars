@@ -1,4 +1,4 @@
-//! Manual, first-page model discovery. No prompts or project data are sent.
+//! Manual, bounded model discovery. No prompts or project data are sent.
 use super::{client, network, retry_after, Endpoint, Error, Format, Value, LIMIT};
 use std::{collections::BTreeMap, time::Duration};
 
@@ -35,8 +35,16 @@ impl Endpoint {
                     return Err(Error::Protocol);
                 }
             }
-            let data = self.catalog_get(&url, key).await?;
-            parse(self.format, &data)
+            let mut pages = Pages::default();
+            let mut next = Some(url.clone());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while let Some(target) = next {
+                let data = tokio::time::timeout_at(deadline, self.catalog_get(&target, key))
+                    .await
+                    .map_err(|_| Error::Timeout)??;
+                next = pages.add(self.format, &data, &url)?;
+            }
+            Ok(pages.models)
         })
     }
 
@@ -63,7 +71,8 @@ impl Endpoint {
 }
 
 fn valid_router_key(data: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(data).is_ok_and(|body| body["data"]["label"].is_string())
+    serde_json::from_slice::<Value>(data)
+        .is_ok_and(|body| matches!(body["data"]["label"].as_str(), Some(s) if !s.is_empty()))
 }
 
 #[test]
@@ -74,8 +83,82 @@ fn router_key_response_requires_account_data() {
     }
 }
 
+#[derive(Default)]
+struct Pages {
+    models: BTreeMap<String, Value>,
+    cursors: std::collections::BTreeSet<String>,
+    bytes: usize,
+}
+
+impl Pages {
+    fn add(&mut self, format: Format, data: &[u8], base: &str) -> Result<Option<String>, Error> {
+        self.bytes += data.len();
+        if self.bytes > MAX_BYTES * 2 {
+            return Err(Error::Oversize);
+        }
+        let body: Value = serde_json::from_slice(data).map_err(|_| Error::Protocol)?;
+        for (id, info) in records(format, &body)? {
+            self.models.entry(id).or_insert(info);
+            if self.models.len() > 1024 {
+                return Err(Error::Oversize);
+            }
+        }
+        let (field, token) = match format {
+            Format::Chat => return Ok(None),
+            Format::Gemini if body["nextPageToken"].is_null() || body["nextPageToken"] == "" => {
+                return Ok(None);
+            }
+            Format::Gemini => ("pageToken", &body["nextPageToken"]),
+            Format::Claude => match &body["has_more"] {
+                Value::Null | Value::Bool(false) => return Ok(None),
+                Value::Bool(true) => ("after_id", &body["last_id"]),
+                _ => return Err(Error::Protocol),
+            },
+        };
+        let cursor = token.as_str().ok_or(Error::Protocol)?;
+        if cursor.is_empty() || cursor.len() > 2048 || cursor.chars().any(char::is_control) {
+            return Err(Error::Protocol);
+        }
+        if !self.cursors.insert(cursor.into()) {
+            return Err(Error::Protocol);
+        }
+        if self.cursors.len() >= 16 {
+            return Err(Error::Oversize);
+        }
+        // Ignore provider-supplied links. Only a query value may change.
+        let mut next = reqwest::Url::parse(base).map_err(|_| Error::Invalid)?;
+        next.query_pairs_mut().append_pair(field, cursor);
+        Ok(Some(next.into()))
+    }
+}
+
+#[test]
+fn discovery_is_origin_bound_and_atomic() {
+    let base = "https://api.anthropic.com/v1/models";
+    let mut pages = Pages::default();
+    let page = br#"{"data":[{"id":"a"}],"has_more":true,"last_id":"a&b=1"}"#;
+    let url = pages.add(Format::Claude, page, base).unwrap().unwrap();
+    assert_eq!(url, format!("{base}?after_id=a%26b%3D1"));
+    let last = br#"{"data":[{"id":"a"},{"id":"b"}],"has_more":false}"#;
+    assert_eq!(pages.add(Format::Claude, last, base), Ok(None));
+    assert_eq!(pages.models.len(), 2);
+    assert_eq!(pages.add(Format::Claude, page, base), Err(Error::Protocol));
+    let gem = br#"{"models":[],"nextPageToken":"abc+/="}"#;
+    let url = pages.add(Format::Gemini, gem, base).unwrap().unwrap();
+    assert_eq!(url, format!("{base}?pageToken=abc%2B%2F%3D"));
+    let broken = br#"{"data":[],"has_more":true}"#;
+    assert_eq!(pages.add(Format::Claude, broken, base), Err(Error::Protocol));
+    pages.bytes = MAX_BYTES * 2;
+    assert_eq!(pages.add(Format::Claude, last, base), Err(Error::Oversize));
+}
+
+#[cfg(test)]
 fn parse(format: Format, data: &[u8]) -> Result<BTreeMap<String, Value>, Error> {
     let body: Value = serde_json::from_slice(data).map_err(|_| Error::Protocol)?;
+    records(format, &body)
+}
+
+fn records(format: Format, body: &Value) -> Result<BTreeMap<String, Value>, Error> {
     let gemini = format == Format::Gemini;
     let rows = body[if gemini { "models" } else { "data" }]
         .as_array()

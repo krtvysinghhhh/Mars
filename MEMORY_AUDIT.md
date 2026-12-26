@@ -21,11 +21,13 @@ numbers below are structural facts, not measurements. Physical gates are listed 
 4. **Credential copies.** The vault key `Data` is zeroed after framing; provider tokens are
    copied into the packet buffer which is zeroed after write. Swift `String` copies of keys
    in the UI (`@State key`) are cleared on save and on provider/section change.
-5. **Model list.** `runner.models` retains the first page of model IDs (strings only),
-   cleared on provider change and on save. Bounded by provider page size.
-6. **Caches.** None in Swift. SQLite page cache is capped (`cache_size=-2048` ≈ 2 MiB) in
-   the Rust store. No image/attachment caches exist; text attachments ≤64 KiB are held as
-   one reviewed string.
+5. **Model list.** Discovery retains up to 1,024 unique IDs with allowlisted metadata.
+   Claude and Gemini can request up to 16 pages from the same endpoint within 30 seconds.
+   Response limits are 2 MiB per page and 4 MiB total. Parsing and IPC add allocations.
+6. **Caches.** Keychain snapshots are bounded at 512 KiB per account. SQLite page cache
+   stays at about 2 MiB. Up to eight staged text copies share a 192 KiB limit. PDFKit and
+   Vision run in a short-lived helper. The 4 MiB input limit does not bound decoded memory.
+   Count its physical footprint alongside the client during extraction.
 7. **Window duplication.** Each window owns a `Runner`. The direct-inference slot is static
    (one worker across all windows), but framed helpers are per-window; `active` guards stop
    a single window from queueing unbounded helpers.
