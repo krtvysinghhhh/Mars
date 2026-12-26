@@ -252,6 +252,7 @@ struct RunnerCheck {
             guard let catalog = runner.catalog else { fatalError("Catalog unavailable: " + runner.output) }
             precondition(catalog.models.contains(physical + "/probe.gguf"), "Missing canonical model")
             precondition(catalog.tools.contains(physical + "/llama-cli"), "Missing canonical executable")
+            precondition(catalog.mlx.isEmpty)
             precondition(!catalog.models.contains(where: { $0.contains("/parent-alias/") }))
         }
         runner.scanFolder(dir.appendingPathComponent("absent"))

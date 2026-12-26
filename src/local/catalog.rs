@@ -13,6 +13,7 @@ use std::{
 
 #[derive(Default)]
 struct Catalog {
+    mlx: Vec<String>,
     models: Vec<String>,
     tools: Vec<String>,
     examined: usize,
@@ -47,8 +48,12 @@ impl Catalog {
         }
         std::mem::forget(folder);
         let dir = Directory(ptr);
+        let mut config = false;
+        let mut weights = false;
+        let mut tokenizer = false;
         loop {
-            if self.examined >= 4096 || self.models.len() + self.tools.len() >= 64 {
+            if self.examined >= 4096 || self.models.len() + self.tools.len() + self.mlx.len() >= 64
+            {
                 self.partial = true;
                 return Ok(());
             }
@@ -82,6 +87,12 @@ impl Catalog {
                 continue;
             }
             let child = path.join(name);
+            // Metadata candidates only. Do not open or follow snapshot links.
+            if matches!(info.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFLNK) {
+                config |= name == "config.json";
+                tokenizer |= name == "tokenizer.json";
+                weights |= name.ends_with(".safetensors");
+            }
             match info.st_mode & libc::S_IFMT {
                 libc::S_IFDIR => {
                     if depth == 4 {
@@ -117,6 +128,15 @@ impl Catalog {
                 _ => {}
             }
         }
+        if config
+            && weights
+            && tokenizer
+            && self.models.len() + self.tools.len() + self.mlx.len() < 64
+        {
+            if let Some(full) = path.to_str().filter(|s| s.len() <= 4096) {
+                self.mlx.push(full.to_owned());
+            }
+        }
         Ok(())
     }
 }
@@ -146,5 +166,8 @@ pub fn catalog(root: &Path) -> io::Result<Value> {
     result.walk(folder, root, 0, device)?;
     result.models.sort();
     result.tools.sort();
-    Ok(json!({"models":result.models,"tools":result.tools,"partial":result.partial}))
+    result.mlx.sort();
+    Ok(
+        json!({"models":result.models,"mlx":result.mlx,"tools":result.tools,"partial":result.partial}),
+    )
 }

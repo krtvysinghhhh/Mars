@@ -174,3 +174,35 @@ pub fn select_variant(files: &[&str], memory: u64) -> io::Result<(usize, Plan, &
 mod catalog;
 #[cfg(unix)]
 pub use catalog::catalog;
+
+/// As for llama-cli, exec replaces this helper; cancellation addresses the
+/// inference PID itself. No interpreter discovery through PATH or shell.
+#[cfg(unix)]
+pub fn mlx_stdin(python: &Path, folder: &Path) -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        || !python.is_absolute()
+        || !python.is_file()
+        || !matches!(
+            python.file_name().and_then(|n| n.to_str()),
+            Some("python" | "python3")
+        )
+        || !folder.is_absolute()
+        || !folder.is_dir()
+        || folder.canonicalize()? != folder
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Err(Command::new(python)
+        .env_clear()
+        .current_dir("/")
+        .env("HF_HUB_OFFLINE", "1")
+        .env("TRANSFORMERS_OFFLINE", "1")
+        .env("HF_HUB_DISABLE_TELEMETRY", "1")
+        .env("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
+        .env("TOKENIZERS_PARALLELISM", "false")
+        .env("HF_HOME", "/dev/null")
+        .args(["-I", "-B", "-c", include_str!("local/mlx_worker.py")])
+        .arg(folder)
+        .exec())
+}

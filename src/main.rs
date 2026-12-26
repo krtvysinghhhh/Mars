@@ -466,6 +466,11 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             println!("{}",json!({"architecture":p.architecture,"context":p.context,"kv_bytes":p.kv_bytes,"estimate":p.estimate,"file_type":p.file_type}));
         }
         #[cfg(unix)]
+        ["mlx-stdin",python,folder]=>{
+            mars_core::local::mlx_stdin(python.as_ref(),folder.as_ref())
+                .map_err(|_| "Choose a local MLX model folder and trusted Python environment on Apple Silicon.")?;
+        }
+        #[cfg(unix)]
         ["gguf-stdin",binary,model,memory,backend @ ("cpu"|"metal")]=>{
             mars_core::local::run_stdin(binary.as_ref(),model.as_ref(),memory.parse().map_err(|_|"Invalid memory")?,*backend=="metal")
               .map_err(|e|format!("Local inference unavailable: {:?}",e.kind()))?;
@@ -831,7 +836,7 @@ fn main() {
     if native
         || matches!(
             env::args().nth(1).as_deref(),
-            Some("--vault" | "gguf-stdin")
+            Some("--vault" | "gguf-stdin" | "mlx-stdin")
         )
     {
         let limit = libc::rlimit {

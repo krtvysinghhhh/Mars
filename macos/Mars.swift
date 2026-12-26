@@ -273,6 +273,7 @@ final class Runner: ObservableObject {
     @Published var contextEstimate = ""
 
     struct LocalCatalog: Decodable {
+        let mlx: [String]
         let models: [String]
         let tools: [String]
         let partial: Bool
@@ -284,7 +285,7 @@ final class Runner: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.resolvesAliases = false
-        panel.message = "Choose a trusted local model folder. Mars lists GGUF files and llama-cli executables up to four folders deep. No downloads or execution."
+        panel.message = "Choose a trusted model folder. Scan for GGUF files, MLX candidates and llama-cli up to four folders deep. No downloads or execution."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         scanFolder(url)
     }
@@ -796,9 +797,9 @@ final class Runner: ObservableObject {
         process.executableURL = executable
         process.environment = [:]
         let op = args.first ?? ""
-        let streamText = ["chat", "ask", "gguf-stdin"].contains(op)
+        let streamText = ["chat", "ask", "gguf-stdin", "mlx-stdin"].contains(op)
         showResult = streamText || op == "attachments" || op == "attachment" || (op == "db" && args.dropFirst(3).first == "export")
-        let localWorker = op == "gguf-stdin"
+        let localWorker = op == "gguf-stdin" || op == "mlx-stdin"
         let planning = op == "gguf-plan"
         let selecting = op == "gguf-select"
         if op == "local-catalog" { catalog = nil }
@@ -910,7 +911,7 @@ final class Runner: ObservableObject {
             packet.append(contentsOf: input.utf8)
         }
         if localWorker {
-            // Direct llama.cpp consumes a raw pipe and takes over the helper PID.
+            // One-shot local workers consume a raw pipe and take over the helper PID.
             packet = Data(input.utf8)
             process.arguments = args
         } else {
@@ -926,6 +927,13 @@ final class Runner: ObservableObject {
         }
         do { try process.run() } catch { output = error.localizedDescription; return }
         if localWorker { Self.directWorker = process }
+        let pressure = localWorker ? DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main) : nil
+        pressure?.setEventHandler { [weak self, weak process] in
+            guard let self, let process, self.worker === process else { return }
+            self.stop()
+            self.output = "Local inference stopped under memory pressure."
+        }
+        pressure?.activate()
         worker = process
         output = ""
         active = true
@@ -956,7 +964,7 @@ final class Runner: ObservableObject {
                 try? await Task.sleep(nanoseconds: extracting ? 20_000_000_000 : 180_000_000_000)
                 if !Task.isCancelled && self.worker === process { self.stop() }
             }
-            defer { timeout.cancel() }
+            defer { timeout.cancel(); pressure?.cancel() }
             let data = await Task.detached(priority: .userInitiated) { [self] in
                 var data = Data()
                 var shown = ""
@@ -1015,7 +1023,9 @@ final class Runner: ObservableObject {
                 output = "Selection stopped or no compatible variants fit. Check the files or choose one GGUF."
             } else if process.terminationStatus != 0 {
                 let detail: String
-                if extracting {
+                if op == "mlx-stdin" {
+                    detail = "MLX stopped. Check memory pressure, trusted Python with mlx-lm, model compatibility and prompt length."
+                } else if extracting {
                     detail = "Unable to extract safe text. Check the file format, permissions and limits."
                 } else if (op == "chat" || op == "ask" || op == "agent" || discovering),
                           let issue = try? JSONDecoder().decode(ProviderFailure.self, from: status),
@@ -1076,7 +1086,7 @@ final class Runner: ObservableObject {
             } else if op == "local-catalog" {
                 catalog = try? JSONDecoder().decode(LocalCatalog.self, from: data)
                 if let catalog {
-                    output = "Found \(catalog.models.count) model candidates and \(catalog.tools.count) llama-cli candidates."
+                    output = "Found \(catalog.models.count) GGUF, \(catalog.mlx.count) MLX and \(catalog.tools.count) llama-cli candidates."
                     if catalog.partial { output += " Partial scan. Choose a smaller folder to inspect more files." }
                 } else { output = "Cannot read the folder results." }
             } else if planning || selecting {
@@ -2339,6 +2349,10 @@ struct Workspace: View {
     @State private var consent: Runner.CloudConsent?
     @State private var folder = ""
     @State private var localExecutable = ""
+    @State private var mlxPython = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".local/share/uv/tools/mlx-lm/bin/python").path
+    @State private var mlxFolder = ""
+    @State private var confirmMLX = false
     @State private var requestMetal = false
     @State private var confirmLocal = false
     @State private var serverPort = ""
@@ -3956,6 +3970,15 @@ struct Workspace: View {
         HStack {
             Button("Scan local folder…") { runner.chooseModelFolder() }
             if let catalog = runner.catalog {
+                #if arch(arm64)
+                if !catalog.mlx.isEmpty {
+                    Menu("MLX candidates") {
+                        ForEach(catalog.mlx, id: \.self) { path in
+                            Button(path) { mlxFolder = path }
+                        }
+                    }
+                }
+                #endif
                 if !catalog.models.isEmpty {
                     Menu("Found models") {
                         ForEach(catalog.models, id: \.self) { path in
@@ -4011,6 +4034,25 @@ struct Workspace: View {
         Text("Temporary text completion. Only run a trusted llama-cli. It runs with your account permissions. No history or cloud fallback.")
             .font(.callout)
         catalogControls
+        #if arch(arm64)
+        if !mlxFolder.isEmpty {
+            VStack(alignment: .leading) {
+                Text("Apple MLX · offline · 2,048 tokens including 256 reserved for output").font(.callout)
+                Text(mlxFolder).lineLimit(1).truncationMode(.middle)
+                TextField("Trusted Python environment with mlx-lm", text: $mlxPython)
+                HStack {
+                    Button("Run MLX once…") { confirmMLX = true }
+                        .disabled(runner.active || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  input.utf8.count > 32768 || !FileManager.default.isExecutableFile(atPath: mlxPython))
+                        .confirmationDialog("Run this trusted Python environment and model with your account permissions?",
+                                            isPresented: $confirmMLX, titleVisibility: .visible) {
+                            Button("Run once") { runner.run(["mlx-stdin", mlxPython, mlxFolder], input: input) }
+                        } message: { Text(mlxPython + "\n" + mlxFolder) }
+                    Button("Clear MLX selection") { mlxFolder = "" }
+                }
+            }.padding(8).obsidianPanel(DesignTokens.well)
+        }
+        #endif
         HStack {
             Button("Choose llama-cli…") { chooseLocal(engine: true) }
             Text(localExecutable).lineLimit(1).truncationMode(.middle)

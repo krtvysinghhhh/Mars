@@ -1,11 +1,11 @@
 """Run the compiled CLI in fresh processes with a disposable v1 database."""
-from contextlib import closing
 import json
 import os
 import sqlite3
 import subprocess
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,15 +43,39 @@ class CLI(unittest.TestCase):
         os.mkfifo(root / "pipe.gguf")
         def scan():
             return json.loads(subprocess.check_output([BIN, "local-catalog", root], cwd=root, timeout=5))
-        self.assertEqual(scan(), {"models": [str(model)], "tools": [str(tool)], "partial": False})
+        self.assertEqual(scan(), {"models": [str(model)], "mlx": [], "tools": [str(tool)], "partial": False})
+        mlx = root / "mlx"
+        mlx.mkdir()
+        for name in ("config.json", "tokenizer.json", "model.safetensors"):
+            (mlx / name).touch()
+        self.assertEqual(scan()["mlx"], [str(mlx)])
         self.assertFalse((root / "SHOULD_NOT_RUN").exists())
         for i in range(70):
             (root / f"{i}.gguf").write_bytes(bytes(24))
         listing = scan()
         self.assertTrue(listing["partial"])
-        self.assertEqual(len(listing["models"]) + len(listing["tools"]), 64)
-        self.assertNotEqual(subprocess.run([BIN, "local-catalog", root / "loop"],
+        self.assertEqual(len(listing["models"]) + len(listing["tools"]) + len(listing["mlx"]), 64)
+        self.assertNotEqual(subprocess.run([BIN, "local-catalog", root / "loop"], check=False,
                                            capture_output=True, timeout=5).returncode, 0)
+
+    def test_mlx_worker_rejects_unsafe_or_oversize_input(self):
+        import runpy
+        import sys
+        from io import BytesIO, TextIOWrapper
+        from unittest.mock import patch
+
+        generate = runpy.run_path(str(ROOT / "src/local/mlx_worker.py"))["generate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            config = folder / "config.json"
+            config.write_text('{"model_type":"llama","max_position_embeddings":2048}')
+            (folder / "model.safetensors").touch()
+            with patch.object(sys, "stdin", TextIOWrapper(BytesIO(b"a" * 32769))):
+                self.assertRaises(ValueError, generate, folder)
+            config.write_text('{"model_type":"llama","model_file":"unsafe.py"}')
+            self.assertRaises(ValueError, generate, folder)
+            (folder / "tokenizer.json").symlink_to(config)
+            self.assertRaises(ValueError, generate, folder)
 
     def call(self, *args, text=""):
         return json.loads(subprocess.check_output(
@@ -101,7 +125,7 @@ class CLI(unittest.TestCase):
         self.assertEqual(self.call("reap"), 0)
 
     def test_stream_commit_and_fault(self):
-        from http.server import HTTPServer, BaseHTTPRequestHandler
+        from http.server import BaseHTTPRequestHandler, HTTPServer
         from threading import Thread
 
         class Handler(BaseHTTPRequestHandler):
@@ -127,22 +151,22 @@ class CLI(unittest.TestCase):
             thread.start()
             try:
                 cmd = [BIN, "chat", self.db, "p", "s", f"local:{server.server_port}", "fake"]
-                result = subprocess.run(cmd, input="ok", text=True, capture_output=True, timeout=8)
+                result = subprocess.run(cmd, input="ok", text=True, capture_output=True, timeout=8, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, "answer")
                 self.assertEqual(self.call("history", "s")[0][1:], ["assistant", "answer"])
-                result = subprocess.run(cmd, input="fault", text=True, capture_output=True, timeout=8)
+                result = subprocess.run(cmd, input="fault", text=True, capture_output=True, timeout=8, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.call("draft", "s"), "answer")
                 self.assertEqual(self.call("history", "s")[0][1:], ["user", "fault"])
                 self.assertTrue(self.call("discard", "s"))
-                result = subprocess.run(cmd, input="cut", text=True, capture_output=True, timeout=8)
+                result = subprocess.run(cmd, input="cut", text=True, capture_output=True, timeout=8, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("output limit", result.stderr)
                 self.assertEqual(self.call("draft", "s"), "answer")
                 self.assertEqual(self.call("history", "s")[0][1:], ["user", "cut"])
                 self.assertTrue(self.call("discard", "s"))
-                result = subprocess.run([BIN, "ask", cmd[-2], "fake"], input="empty",
+                result = subprocess.run([BIN, "ask", cmd[-2], "fake"], input="empty", check=False,
                                         text=True, capture_output=True, timeout=8)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("No visible response", result.stderr)
@@ -151,7 +175,7 @@ class CLI(unittest.TestCase):
                 thread.join()
 
     def test_model_discovery_is_bounded_and_keyless_on_loopback(self):
-        from http.server import HTTPServer, BaseHTTPRequestHandler
+        from http.server import BaseHTTPRequestHandler, HTTPServer
         from threading import Thread
 
         requests = []
@@ -179,7 +203,7 @@ class CLI(unittest.TestCase):
             provider = f"local:{server.server_port}"
             try:
                 for error in [None, "Authentication failed", "Malformed", "exceeds the size limit"]:
-                    r = subprocess.run([BIN, "models", provider], text=True, capture_output=True,
+                    r = subprocess.run([BIN, "models", provider], text=True, capture_output=True, check=False,
                                        env={**os.environ, f"MARS_{provider.upper()}_KEY": "secret"}, timeout=8)
                     if error:
                         self.assertNotEqual(r.returncode, 0)
@@ -217,15 +241,15 @@ class CLI(unittest.TestCase):
         link = self.root / "link"
         link.symlink_to(path)
         for output in [path, link]:
-            self.assertNotEqual(subprocess.run([*cmd, output], capture_output=True).returncode, 0)
+            self.assertNotEqual(subprocess.run([*cmd, output], capture_output=True, check=False, timeout=8).returncode, 0)
         self.assertEqual(path.read_bytes(), raw)
         cmd[3] = "another-project"
         missing = self.root / "wrong.jsonl"
-        self.assertNotEqual(subprocess.run([*cmd, missing], capture_output=True).returncode, 0)
+        self.assertNotEqual(subprocess.run([*cmd, missing], capture_output=True, check=False, timeout=8).returncode, 0)
         self.assertFalse(missing.exists())
 
     def test_history_opt_in_and_temporary_prompt(self):
-        from http.server import HTTPServer, BaseHTTPRequestHandler
+        from http.server import BaseHTTPRequestHandler, HTTPServer
         from threading import Thread
 
         seen = []
@@ -269,7 +293,7 @@ class CLI(unittest.TestCase):
         prompt.write_text("local only")
         cmd = [BIN, "gguf", launcher, model, prompt]
         model.write_bytes(b"broken")
-        self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+        self.assertNotEqual(subprocess.run(cmd, capture_output=True, check=False, timeout=8).returncode, 0)
         model.write_bytes(b"GGUF" + bytes([3]) + bytes(19))
         env = dict(os.environ, MARS_TEST_KEY="fixture")
         self.assertEqual(subprocess.check_output(cmd, env=env), b"local only")
