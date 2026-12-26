@@ -20,10 +20,12 @@ pub(super) fn event(v: &Value, emit: &mut impl FnMut(&str)) -> Result<bool, Erro
         }
         "response.output_item.added" | "response.output_item.done" => check_item(&v["item"])?,
         "response.incomplete" => {
-            return Err(match v["response"]["incomplete_details"]["reason"].as_str() {
-                Some("max_output_tokens") => Error::Truncated,
-                _ => Error::Provider,
-            });
+            return Err(
+                match v["response"]["incomplete_details"]["reason"].as_str() {
+                    Some("max_output_tokens") => Error::Truncated,
+                    _ => Error::Provider,
+                },
+            );
         }
         "response.failed" | "response.refusal.delta" | "response.refusal.done" | "error" => {
             return Err(Error::Provider);
