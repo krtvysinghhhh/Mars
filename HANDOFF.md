@@ -2,7 +2,21 @@
 
 Branch `dev/headless-core`, [draft PR 1](https://github.com/krtvysinghhhh/Mars/pull/1). Keep it open. No merge or release.
 
-## Continuation from `8eda94f`
+## Reconciliation from `13915af`
+
+**Installed source: `b944faddf9536f590f4c07a83acfd2130b9493c6`.** `bash scripts/install.sh` built and installed `~/Applications/MARS.app` on ARM64. The full installed bundle matched `target/Mars.app`; all three executables passed ARM64 checks, the artwork matched the master, and both signatures verified. The running `.mars-previous.app` was identical to the outgoing build and stayed in place. No restart or launch; the running session remains on the prior build until the user quits and reopens MARS. The subsequent handoff edit is documentation only.
+
+Local `scripts/verify.sh`: 77 Rust tests passed, one manual test ignored, 71 Python test executions including release repeats, and native protocol replay passed. Swift RunnerCheck, PDF/OCR, image preflight and installer regression checks passed, including injected staging and rollback failures. Clippy, Ruff, ShellCheck, focused Semgrep rules and Gitleaks passed. SwiftLint reported 276 findings overall, none on changed lines. Check GitHub Actions for the pushed head separately.
+
+`707ef08` merged `origin/main` (`b8df1e1`) into development. Only README, CONTRIBUTING and SECURITY conflicted. The prototype workflow and original assets remain alongside the native checks and supplied MARS artwork. The old `13915af` Ubuntu job passed; its macOS job was cancelled before any steps ran.
+
+`6cd72d6` adds keyless OpenRouter browsing, not inference authorization. The opt-in Swift probe received 461 public IDs, with no account or capability metadata attached. A ~10 ms `proc_pid_rusage` sample during that request peaked at 14,189,480 bytes combined physical footprint for the headless runner and helper. This does **not** verify the 100 MB aggregate active-app target. No authenticated inference, user vault, or third-party MCP server was used.
+
+MCP now consumes complete SSE events without waiting for disconnect, shares the provider runtime and responds to cancellation during stdio and HTTP waits. Native agent Stop signals the helper to unwind. Loopback replay covered multiline SSE on a held-open connection and interruption during stalled discovery, including socket closure and persisted `interrupted` state. Check for external effects before retrying an interrupted tool; disconnect does not undo remote work.
+
+**Outstanding:** authenticated provider inference and real cursor pagination; user-approved MCP OAuth/Keychain and live server checks; cancellation during actual tool execution, native recovery under contention, live agent progress, full Git status and atomic restore. Physical UI, VoiceOver, soak and aggregate client footprint under active use still need a separate approved session. Historical evidence below is not current acceptance.
+
+## Earlier continuation from `8eda94f`
 
 The command sandbox, per-request approvals, read-only child tasks, selective text restore, context and instructions, MCP settings and MLX adapter are described in [architecture](ARCHITECTURE.md) and [security](SECURITY_REPORT.md). `Load latest run` restores the last report for the session. Select the original model and provider for approval or resume. Only opt in to `AGENTS.md` after reviewing it. Git labels describe HEAD, not repository status. Root instruction snapshots are not copied into ordinary saved user messages.
 
@@ -10,7 +24,7 @@ The command sandbox, per-request approvals, read-only child tasks, selective tex
 
 **Real inference:** on the M2, a local cached Qwen3.5-2B-MLX-4bit snapshot returned `Mars` for a short prompt via the installed uv mlx-lm environment. One debug-helper exec sample (`/usr/bin/time -l`) took 4.48 s and reached 1,635,731,280 bytes peak physical footprint for the inference process. A separate release sample measured 3,088.6 ms to first visible output, 144.9 ms for the following nine pipe chunks, and 39.1 ms from SIGTERM to wait returning -15. Chunks are not tokenizer tokens. No 100 MB client claim. No app launch, Bonsai retest, paid provider call or live third-party MCP server.
 
-Next: test authenticated MCP with a user-approved server and Keychain workflow, transport cancellation and native recovery under contention, agent live progress, full Git status and atomic restore. Exercise provider-specific paging against real endpoints (Chat/Responses currently recognize explicit `has_more` + `last_id` only). Run physical UI/footprint gates separately. Do not use the historical tests below as current acceptance.
+Chat/Responses currently recognize explicit `has_more` + `last_id` only.
 
 ## Provider path
 
