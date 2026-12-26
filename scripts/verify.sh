@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked
+cargo test --locked
+python3 tests/storage.py
+python3 tests/cli.py
+python3 tests/vault.py
+cargo build --release --locked
+PROFILE=release python3 tests/cli.py
+PROFILE=release python3 tests/vault.py
+python3 tests/runner_check.py --protocol
+python3 tests/attachment.py
+python3 tests/client_rss.py

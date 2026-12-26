@@ -1,0 +1,387 @@
+//! Manual, bounded model discovery. No prompts or project data are sent.
+use super::{client, network, retry_after, Endpoint, Error, Format, Value, LIMIT};
+use std::{collections::BTreeMap, time::Duration};
+
+const MAX_BYTES: usize = 2 * 1024 * 1024;
+const OPENROUTER_MODELS: &str = "https://openrouter.ai/api/v1/models";
+
+impl Endpoint {
+    fn catalog_url(&self) -> Result<String, Error> {
+        let prefix = match self.format {
+            Format::Responses => self.url.strip_suffix("/responses"),
+            Format::Chat => self.url.strip_suffix("/chat/completions"),
+            Format::Claude => self.url.strip_suffix("/messages"),
+            Format::Gemini => self.url.rsplit_once("/models/").map(|(prefix, _)| prefix),
+        }
+        .ok_or(Error::Invalid)?;
+        Ok(format!("{prefix}/models"))
+    }
+    pub fn models(&self, key: &str) -> Result<Vec<String>, Error> {
+        self.model_info(key)
+            .map(|records| records.into_keys().collect())
+    }
+
+    pub fn model_info(&self, key: &str) -> Result<BTreeMap<String, Value>, Error> {
+        self.discover(Some(key))
+    }
+
+    /// Public discovery never receives a key or grants verified capabilities.
+    pub fn public_openrouter_ids() -> Result<Vec<String>, Error> {
+        let endpoint = Self::named("openrouter", "catalog")?;
+        Ok(endpoint.discover(None)?.into_keys().collect())
+    }
+
+    fn discover(&self, key: Option<&str>) -> Result<BTreeMap<String, Value>, Error> {
+        let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
+        Self::runtime()?.block_on(async {
+            let url = self.catalog_url()?;
+            if key.is_none() && url != OPENROUTER_MODELS {
+                return Err(Error::Invalid);
+            }
+            // OpenRouter's model list is public. Check the selected key at the
+            // same origin first and never return account metadata to the UI.
+            if url == OPENROUTER_MODELS && key.is_some() {
+                let mut bytes = self
+                    .catalog_get("https://openrouter.ai/api/v1/key", key)
+                    .await?;
+                let valid = valid_router_key(&bytes);
+                zeroize::Zeroize::zeroize(&mut bytes);
+                if !valid {
+                    return Err(Error::Protocol);
+                }
+            }
+            let mut pages = Pages::default();
+            let mut next = Some(url.clone());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while let Some(target) = next {
+                let data = tokio::time::timeout_at(deadline, self.catalog_get(&target, key))
+                    .await
+                    .map_err(|_| Error::Timeout)??;
+                next = pages.add(self.format, &data, &url)?;
+            }
+            Ok(pages.models)
+        })
+    }
+
+    fn catalog_request(
+        &self,
+        url: &str,
+        key: Option<&str>,
+    ) -> Result<reqwest::RequestBuilder, Error> {
+        let req = client()?.get(url).timeout(Duration::from_secs(15));
+        match key {
+            Some(key) => self.authenticate(req, key),
+            None if url.split('?').next() == Some(OPENROUTER_MODELS) => Ok(req),
+            None => Err(Error::Invalid),
+        }
+    }
+
+    async fn catalog_get(&self, url: &str, key: Option<&str>) -> Result<Vec<u8>, Error> {
+        let mut res = self
+            .catalog_request(url, key)?
+            .send()
+            .await
+            .map_err(network)?;
+        if !res.status().is_success() {
+            let status = res.status().as_u16();
+            let retry = retry_after(res.headers());
+            return Err(Error::Http(status, retry));
+        }
+        if res.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
+            return Err(Error::Oversize);
+        }
+        let mut data = Vec::new();
+        while let Some(chunk) = res.chunk().await.map_err(network)? {
+            if chunk.len() > MAX_BYTES - data.len() {
+                return Err(Error::Oversize);
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Ok(data)
+    }
+}
+
+#[test]
+fn public_catalog_is_fixed_keyless_and_separate_from_account_checks() {
+    let endpoint = Endpoint::named("openrouter", "catalog").unwrap();
+    let req = endpoint
+        .catalog_request(OPENROUTER_MODELS, None)
+        .unwrap()
+        .build()
+        .unwrap();
+    assert!(req.headers().get("authorization").is_none());
+    assert!(req.body().is_none());
+    assert!(endpoint
+        .catalog_request("https://openrouter.ai/api/v1/key", None)
+        .is_err());
+    assert!(endpoint
+        .catalog_request(OPENROUTER_MODELS, Some(""))
+        .is_err());
+    assert_eq!(
+        Endpoint::named("openai", "catalog").unwrap().discover(None),
+        Err(Error::Invalid)
+    );
+}
+
+fn valid_router_key(data: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(data)
+        .is_ok_and(|body| matches!(body["data"]["label"].as_str(), Some(s) if !s.is_empty()))
+}
+
+#[test]
+fn router_key_response_requires_account_data() {
+    assert!(valid_router_key(br#"{"data":{"label":"fixture"}}"#));
+    for bad in ["", "{}", "null", r#"{"data":[]}"#, r#"{"error":"x"}"#] {
+        assert!(!valid_router_key(bad.as_bytes()));
+    }
+}
+
+#[derive(Default)]
+struct Pages {
+    models: BTreeMap<String, Value>,
+    cursors: std::collections::BTreeSet<String>,
+    bytes: usize,
+}
+
+impl Pages {
+    fn add(&mut self, format: Format, data: &[u8], base: &str) -> Result<Option<String>, Error> {
+        self.bytes += data.len();
+        if self.bytes > MAX_BYTES * 2 {
+            return Err(Error::Oversize);
+        }
+        let body: Value = serde_json::from_slice(data).map_err(|_| Error::Protocol)?;
+        for (id, info) in records(format, &body)? {
+            self.models.entry(id).or_insert(info);
+            if self.models.len() > 1024 {
+                return Err(Error::Oversize);
+            }
+        }
+        let (field, token) = match format {
+            // Follow only explicit cursor metadata. Never trust a server-
+            // supplied next URL with the selected provider credential.
+            Format::Chat | Format::Responses => match &body["has_more"] {
+                Value::Null | Value::Bool(false) => return Ok(None),
+                Value::Bool(true) => ("after", &body["last_id"]),
+                _ => return Err(Error::Protocol),
+            },
+            Format::Gemini if body["nextPageToken"].is_null() || body["nextPageToken"] == "" => {
+                return Ok(None);
+            }
+            Format::Gemini => ("pageToken", &body["nextPageToken"]),
+            Format::Claude => match &body["has_more"] {
+                Value::Null | Value::Bool(false) => return Ok(None),
+                Value::Bool(true) => ("after_id", &body["last_id"]),
+                _ => return Err(Error::Protocol),
+            },
+        };
+        let cursor = token.as_str().ok_or(Error::Protocol)?;
+        if cursor.is_empty() || cursor.len() > 2048 || cursor.chars().any(char::is_control) {
+            return Err(Error::Protocol);
+        }
+        if !self.cursors.insert(cursor.into()) {
+            return Err(Error::Protocol);
+        }
+        if self.cursors.len() >= 16 {
+            return Err(Error::Oversize);
+        }
+        // Ignore provider-supplied links. Only a query value may change.
+        let mut next = reqwest::Url::parse(base).map_err(|_| Error::Invalid)?;
+        next.query_pairs_mut().append_pair(field, cursor);
+        Ok(Some(next.into()))
+    }
+}
+
+#[test]
+fn discovery_is_origin_bound_and_atomic() {
+    let base = "https://api.anthropic.com/v1/models";
+    let mut pages = Pages::default();
+    let page = br#"{"data":[{"id":"a"}],"has_more":true,"last_id":"a&b=1"}"#;
+    for format in [Format::Chat, Format::Responses] {
+        let mut batch = Pages::default();
+        assert_eq!(
+            batch.add(format, page, base).unwrap().unwrap(),
+            format!("{base}?after=a%26b%3D1")
+        );
+        assert_eq!(batch.add(format, page, base), Err(Error::Protocol));
+    }
+    let url = pages.add(Format::Claude, page, base).unwrap().unwrap();
+    assert_eq!(url, format!("{base}?after_id=a%26b%3D1"));
+    let last = br#"{"data":[{"id":"a"},{"id":"b"}],"has_more":false}"#;
+    assert_eq!(pages.add(Format::Claude, last, base), Ok(None));
+    assert_eq!(pages.models.len(), 2);
+    assert_eq!(pages.add(Format::Claude, page, base), Err(Error::Protocol));
+    let gem = br#"{"models":[],"nextPageToken":"abc+/="}"#;
+    let url = pages.add(Format::Gemini, gem, base).unwrap().unwrap();
+    assert_eq!(url, format!("{base}?pageToken=abc%2B%2F%3D"));
+    let broken = br#"{"data":[],"has_more":true}"#;
+    assert_eq!(
+        pages.add(Format::Claude, broken, base),
+        Err(Error::Protocol)
+    );
+    pages.bytes = MAX_BYTES * 2;
+    assert_eq!(pages.add(Format::Claude, last, base), Err(Error::Oversize));
+}
+
+#[cfg(test)]
+fn parse(format: Format, data: &[u8]) -> Result<BTreeMap<String, Value>, Error> {
+    let body: Value = serde_json::from_slice(data).map_err(|_| Error::Protocol)?;
+    records(format, &body)
+}
+
+fn records(format: Format, body: &Value) -> Result<BTreeMap<String, Value>, Error> {
+    let gemini = format == Format::Gemini;
+    let rows = body[if gemini { "models" } else { "data" }]
+        .as_array()
+        .ok_or(Error::Protocol)?;
+    if rows.len() > 4096 {
+        return Err(Error::Oversize);
+    }
+    let mut ids = BTreeMap::new();
+    for row in rows {
+        // Ignore explicitly incompatible models. Absence of metadata does
+        // not imply that inference access has been granted.
+        if row["capabilities"]["completion_chat"].as_bool() == Some(false)
+            || row["architecture"]["output_modalities"]
+                .as_array()
+                .is_some_and(|outputs| !outputs.iter().any(|v| v == "text"))
+        {
+            continue;
+        }
+        let id = if gemini {
+            let Some(methods) = row["supportedGenerationMethods"].as_array() else { continue; };
+            if !methods.iter().any(|s| s == "generateContent") {
+                continue;
+            }
+            match row["name"].as_str().and_then(|s| s.strip_prefix("models/")) {
+                Some(id) => id,
+                None => continue,
+            }
+        } else {
+            match row["id"].as_str() {
+                Some(id) => id,
+                None => continue,
+            }
+        };
+        if Endpoint::named(if gemini { "gemini" } else { "openai" }, id).is_ok() {
+            // Do not forward arbitrary descriptions, URLs or nested account data.
+            let mut metadata = serde_json::Map::new();
+            for (field, key) in [
+                ("context_length", "context"),
+                ("inputTokenLimit", "input"),
+                ("outputTokenLimit", "output"),
+                ("max_output_tokens", "output"),
+            ] {
+                if let Some(n) = row[field]
+                    .as_u64()
+                    .filter(|n| (1..=1_000_000_000).contains(n))
+                {
+                    metadata.insert(key.into(), Value::from(n));
+                }
+            }
+            if let Some(fields) = row["supported_parameters"].as_array() {
+                for (field, key) in [
+                    ("tools", "tools"),
+                    ("reasoning", "reasoning"),
+                    ("structured_outputs", "structured"),
+                ] {
+                    if fields.iter().any(|v| v == field) {
+                        metadata.insert(key.into(), Value::Bool(true));
+                    }
+                }
+            }
+            if let Some(levels) = row["reasoning"]["supported_efforts"].as_array() {
+                let allowed: Vec<_> = super::EFFORTS
+                    .iter()
+                    .filter(|level| levels.iter().any(|v| v.as_str() == Some(**level)))
+                    .collect();
+                if !allowed.is_empty() {
+                    metadata.insert("efforts".into(), serde_json::json!(allowed));
+                }
+            }
+            if let Some(inputs) = row["architecture"]["input_modalities"].as_array() {
+                for field in ["image", "file"] {
+                    if inputs.iter().any(|v| v == field) {
+                        metadata.insert(field.into(), Value::Bool(true));
+                    }
+                }
+            }
+            ids.entry(id.to_owned()).or_insert(Value::Object(metadata));
+            if ids.len() > 1024 {
+                return Err(Error::Oversize);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+#[test]
+fn incompatible_models_are_filtered_before_publication() {
+    let body = serde_json::json!({"data":[
+        {"id":"embed","capabilities":{"completion_chat":false}},
+        {"id":"video","architecture":{"output_modalities":["video"]}},
+        {"id":"text-plus","architecture":{"output_modalities":["text","image"]}},
+        {"id":"unknown"}
+    ]});
+    let result = records(Format::Chat, &body).unwrap();
+    let ids: Vec<_> = result.into_keys().collect();
+    assert_eq!(ids, ["text-plus", "unknown"]);
+}
+
+#[test]
+fn catalog_routes_and_formats() {
+    for (provider, url) in [
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/models",
+        ),
+        ("anthropic", "https://api.anthropic.com/v1/models"),
+        ("openai-responses", "https://api.openai.com/v1/models"),
+        ("openrouter", "https://openrouter.ai/api/v1/models"),
+        ("cerebras", "https://api.cerebras.ai/v1/models"),
+        ("nvidia", "https://integrate.api.nvidia.com/v1/models"),
+        ("perplexity", "https://api.perplexity.ai/models"),
+        (
+            "perplexity-orchestrator",
+            "https://api.perplexity.ai/orchestrator/v1/models",
+        ),
+        (
+            "https://models.example.com/v1",
+            "https://models.example.com/v1/models",
+        ),
+    ] {
+        let ep = Endpoint::named(provider, "catalog").unwrap();
+        assert_eq!(ep.catalog_url().unwrap(), url);
+        assert_eq!(ep.models(""), Err(Error::Invalid));
+    }
+    assert_eq!(parse(Format::Gemini,br#"{"models":[{"name":"models/one","supportedGenerationMethods":["generateContent"]},{"name":"models/two","supportedGenerationMethods":["embedContent"]}]}"#).unwrap().into_keys().collect::<Vec<_>>(),["one"]);
+    assert_eq!(parse(Format::Gemini,br#"{"models":[{"supportedGenerationMethods":["generateContent"]},{"name":"models/one"}]}"#).unwrap().into_keys().collect::<Vec<_>>(),Vec::<String>::new());
+    assert_eq!(
+        parse(Format::Claude, br#"{"data":[{"id":"claude-example"}]}"#)
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>(),
+        ["claude-example"]
+    );
+    assert_eq!(
+        parse(Format::Chat, br#"{"data":[{}]}"#).unwrap().into_keys().collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn only_expose_explicit_catalog_metadata() {
+    let rows = parse(Format::Chat,br#"{"data":[{"id":"model","context_length":8192,"max_output_tokens":-1,"supported_parameters":["tools","reasoning"],"architecture":{"input_modalities":["image"]},"token":"not-for-ui"},{"id":"bare"}]}"#).unwrap();
+    assert_eq!(
+        rows["model"],
+        serde_json::json!({"context":8192,"tools":true,"reasoning":true,"image":true})
+    );
+    assert_eq!(rows["bare"], serde_json::json!({}));
+}
+
+#[test]
+fn only_list_explicit_known_efforts() {
+    let input = br#"{"data":[{"id":"a","reasoning":{"supported_efforts":["high","bad","high"]}},{"id":"b"}]}"#;
+    let rows = parse(Format::Chat, input).unwrap();
+    assert_eq!(rows["a"]["efforts"], serde_json::json!(["high"]));
+    assert!(rows["b"].get("efforts").is_none());
+}

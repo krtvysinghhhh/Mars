@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Mars" width="128">
+  <img src="assets/brand/mars-logo-master.png" alt="MARS" width="128">
 </p>
 
 <h1 align="center">Mars</h1>
@@ -21,9 +21,7 @@ Mars is an offline-first AI workspace built around a Rust core and a native Swif
 
 ## Current status
 
-The `main` branch contains the initial storage prototype and engineering specification. Active development is on [`dev/headless-core`](https://github.com/krtvysinghhhh/Mars/tree/dev/headless-core) (77 commits ahead of `main` at the time of this update) and is tracked in [PR #1](https://github.com/krtvysinghhhh/Mars/pull/1).
-
-The development branch passes the repository's Ubuntu and macOS GitHub Actions checks. Physical Mac acceptance, live cloud-provider verification, and aggregate non-inference memory validation remain open. The historical 43 MB idle physical footprint recorded in earlier evidence does not establish a 100 MB active-workload target.
+The `main` branch contains the initial storage prototype and engineering specification. Active development and verification evidence are on [`dev/headless-core`](https://github.com/krtvysinghhhh/Mars/tree/dev/headless-core), tracked in [PR #1](https://github.com/krtvysinghhhh/Mars/pull/1). This is not a release-ready distribution.
 
 ## What is implemented on `dev/headless-core`
 
@@ -33,12 +31,19 @@ The development branch passes the repository's Ubuntu and macOS GitHub Actions c
 | Native SwiftUI/AppKit macOS app | Implemented (development build) | Native workspace with project sidebar, conversation view, settings, and command/menu actions. |
 | Encrypted local storage | Implemented | SQLCipher-backed vault with migration, verification, backup, restore, and export flows. |
 | Project-scoped conversations | Implemented | Separate projects/sessions, history, drafts, recovery, and explicit deletion/export. |
-| Local inference | Implemented (experimental) | GGUF/llama.cpp workflows, explicit port selection, model planning, streaming, cancellation. |
+| Local inference | Implemented (experimental) | GGUF/llama.cpp, optional offline MLX via an installed `mlx-lm` environment, explicit port selection, streaming and cancellation. |
 | Cloud provider routing | Implemented (experimental) | Explicit provider selection, Keychain-stored credentials, bounded catalog checks, no automatic fallback. |
 | Streaming and cancellation | Implemented | Streamed responses with stop/cancel and draft recovery paths. |
 | Image input | Implemented (gated) | Vision/OCR and direct image-input paths are present; availability depends on model/provider support. |
 | Memory and task records | Implemented (development) | Project-scoped memory, task review, and literal research over stored documents. |
-| MCP / sandboxed agent execution | Not implemented in the published development branch | Present only as local work in progress; not claimed as shipped. |
+| MCP / sandboxed agent execution | Partial | Read-only child tasks, reviewed writes, sandboxed macOS filters and project MCP settings. MCP OAuth and live server acceptance remain open. |
+
+## Open acceptance gates
+
+- Physical Apple Silicon end-to-end acceptance (native conversation, cancellation/history/recovery/switching/multi-window, accessibility).
+- Live cloud-provider verification through the native composer.
+- Aggregate non-inference memory validation under active workload. The historical 43 MB idle physical footprint does not establish a 100 MB active-workload target.
+- Signed/notarized release packaging.
 
 ## Architecture
 
@@ -47,7 +52,7 @@ flowchart LR
     UI[SwiftUI macOS app] -->|framed JSON over stdio| Core[mars-core CLI / worker]
     Core --> Store[(SQLCipher vault)]
     Core --> Policy[Credential and routing policy]
-    Core --> Local[Local llama.cpp / GGUF runtime]
+    Core --> Local[Local llama.cpp / GGUF or MLX worker]
     Core --> Cloud[Explicit cloud provider APIs]
     Core --> Attach[Reviewed text / image / PDF extraction]
     Store --> Projects[Projects, sessions, messages, drafts, memory]
@@ -63,15 +68,25 @@ The native app owns presentation and user intent. The Rust core owns storage, ro
 - llama.cpp-compatible local inference paths for GGUF models.
 - Python 3 for development checks and measurement scripts.
 
-## Build from source (development branch)
+## Build and verify
 
-The runnable application and full test suite live on `dev/headless-core`.
+Requirements: Rust (rustfmt + clippy), Python 3 with SQLite FTS5, a C toolchain. Linux bundled-SQLCipher builds also require OpenSSL development headers/libcrypto.
 
 ```sh
-git clone https://github.com/krtvysinghhhh/Mars.git
+git clone --branch dev/headless-core https://github.com/krtvysinghhhh/Mars.git
 cd Mars
-git checkout dev/headless-core
 sh scripts/verify.sh
+```
+
+Run a local CLI smoke flow on a disposable database:
+
+```sh
+bin=target/release/mars-core
+db=$(mktemp -d)/demo.sqlite
+"$bin" db "$db" demo create first
+printf 'Which model is loaded?' | "$bin" db "$db" demo append first user
+"$bin" db "$db" demo history first
+"$bin" db "$db" demo find model
 ```
 
 macOS development app (requires Xcode and Rust 1.88):
@@ -85,7 +100,7 @@ The macOS script creates an ad hoc signed local development app. Use disposable 
 
 ## Quick start (storage prototype on `main`)
 
-The default branch contains the original storage prototype. It requires Python 3.9+ with SQLite FTS5.
+The original storage prototype requires Python 3.9+ with SQLite FTS5.
 
 ```sh
 python3 tests/storage.py -v
@@ -108,11 +123,11 @@ The benchmark uses a fresh temporary WAL database with 100,000 short synthetic m
 - Local models: managed outside Mars. Point the app/CLI at a trusted local OpenAI-compatible server or a trusted `llama.cpp` binary and GGUF file.
 - Cloud providers: credentials are provided explicitly (environment variables for CLI, Keychain flow in the macOS app). No automatic cloud fallback.
 - Storage: the development app stores data under `~/Library/Application Support/MarsDevelopment/` and uses a separate encrypted vault.
-- Network: only configured provider endpoints and trusted local loopback addresses are used by design.
+- Network: configure trusted providers, MCP endpoints and local loopback addresses explicitly.
 
-## Performance
+## Performance and evidence
 
-Measured evidence is recorded in the development branch (`PERFORMANCE_REPORT.md`, `reports/`). The repository includes Linux query benchmarks, encrypted-search measurements, and RSS probes for selected workflows.
+Measured evidence is recorded in this branch (`PERFORMANCE_REPORT.md`, `TEST_REPORT.md`, `reports/`). The repository includes Linux query benchmarks, encrypted-search measurements, and RSS probes for selected workflows.
 
 - The 100,000-message SQLite benchmark on `main` measures warm database query time only.
 - Application memory and model inference memory are separate concerns. Model weights and inference runtime memory are not counted as "small app memory".
@@ -123,14 +138,13 @@ Measured evidence is recorded in the development branch (`PERFORMANCE_REPORT.md`
 - Local-first by default; cloud requests require explicit configuration and action.
 - Credentials are intended to be stored in macOS Keychain in the native app flow; CLI uses explicit environment variables.
 - Encrypted vault data requires the corresponding device key; backup files alone are not sufficient for recovery on another Mac.
-- The project handles untrusted model output and untrusted attachment content as data, not instructions.
-- See the development-branch [SECURITY_REPORT.md](https://github.com/krtvysinghhhh/Mars/blob/dev/headless-core/SECURITY_REPORT.md) and [PRIVATE_STORAGE.md](https://github.com/krtvysinghhhh/Mars/blob/dev/headless-core/PRIVATE_STORAGE.md) for current evidence and limits.
+- Model output and attachment contents are treated as untrusted data, not instructions.
+- See [SECURITY_REPORT.md](SECURITY_REPORT.md), [PRIVATE_STORAGE.md](PRIVATE_STORAGE.md), and [DEPENDENCY_AUDIT.md](DEPENDENCY_AUDIT.md).
 
 ## Known limitations
 
 - No signed, notarized, or release-ready macOS distribution artifact is published.
 - Physical Apple Silicon acceptance (end-to-end native app soak, live cloud verification, accessibility pass) is not complete.
-- The default branch does not contain the native app; use `dev/headless-core`.
 - Local GGUF/llama.cpp workflows require trusted binaries/models and sufficient device memory.
 - No software license has been selected for this repository yet.
 
@@ -142,12 +156,19 @@ Near-term work is tracked in [PR #1](https://github.com/krtvysinghhhh/Mars/pull/
 
 - [Development branch](https://github.com/krtvysinghhhh/Mars/tree/dev/headless-core)
 - [PR #1: development workspace](https://github.com/krtvysinghhhh/Mars/pull/1)
-- [Engineering specification (main)](SPEC.md)
-- [Architecture (dev)](https://github.com/krtvysinghhhh/Mars/blob/dev/headless-core/ARCHITECTURE.md)
-- [Model compatibility (dev)](https://github.com/krtvysinghhhh/Mars/blob/dev/headless-core/MODEL_COMPATIBILITY.md)
-- [Provider matrix (dev)](https://github.com/krtvysinghhhh/Mars/blob/dev/headless-core/PROVIDER_MATRIX.md)
-- [Test report (dev)](https://github.com/krtvysinghhhh/Mars/blob/dev/headless-core/TEST_REPORT.md)
-- [Performance report (dev)](https://github.com/krtvysinghhhh/Mars/blob/dev/headless-core/PERFORMANCE_REPORT.md)
+- [Engineering specification](SPEC.md)
+- [Architecture](ARCHITECTURE.md)
+- [Native app architecture](NATIVE_APP_ARCHITECTURE.md)
+- [Development](DEVELOPMENT.md)
+- [Private storage](PRIVATE_STORAGE.md)
+- [Model compatibility](MODEL_COMPATIBILITY.md)
+- [Provider matrix](PROVIDER_MATRIX.md)
+- [Test report](TEST_REPORT.md)
+- [Performance report](PERFORMANCE_REPORT.md)
+- [Security report](SECURITY_REPORT.md)
+- [Remediation/status](REMEDIATION_STATUS.md)
+- [Release guide](RELEASE_GUIDE.md)
+- [Roadmap / handoff](HANDOFF.md)
 
 ## Contributing
 

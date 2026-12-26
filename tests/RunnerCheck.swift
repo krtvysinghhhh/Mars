@@ -1,0 +1,624 @@
+import Foundation
+import Darwin
+import SwiftUI
+import AppKit
+
+// The default suite uses only a disposable database and loopback.
+@main
+struct RunnerCheck {
+    @MainActor
+    static func main() async throws {
+        signal(SIGPIPE, SIG_IGN)
+        if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--bonsai" {
+            try await bonsai(port: CommandLine.arguments[2], model: CommandLine.arguments[3])
+            return
+        }
+        if CommandLine.arguments.contains("--snapshots") {
+            try await snapshots()
+            return
+        }
+        let runner = Runner()
+        if CommandLine.arguments.dropFirst() == ["--public-openrouter"] {
+            runner.run(["models", "openrouter", "public"])
+            try await finish(runner)
+            precondition(!runner.models.isEmpty && runner.errorText.isEmpty, runner.errorText)
+            precondition(runner.catalogAccount == nil && runner.modelInfo.isEmpty)
+            precondition(runner.catalogStatus.contains("unverified"))
+            print("Public OpenRouter: \(runner.models.count) IDs; no account or capabilities attached.")
+            return
+        }
+        runner.run(["models", "openrouter", "public"], cloud: "openrouter")
+        precondition(!runner.active && runner.errorText.contains("no credentials"))
+        runner.errorText = ""
+        let sample = String(repeating: "Z", count: 28)
+        precondition(CredentialKind.classify("sk-" + sample) == .ambiguous)
+        let google = CredentialKind.classify("AIza" + sample)
+        precondition(google == .sharedGoogle && google.permits("gemini"))
+        precondition(!google.permits("https://models.example.org/v1") && !google.permits("openai"))
+        let pplx = CredentialKind.classify("pplx-" + sample)
+        precondition(pplx.permits("perplexity") && pplx.permits("perplexity-orchestrator"))
+        precondition(!pplx.permits("openrouter"))
+        let projectKey = CredentialKind.classify("sk-proj-" + sample)
+        precondition(projectKey == .suggested("openai"))
+        precondition(projectKey.permits("openai") && projectKey.permits("openai-responses"))
+        precondition(!projectKey.permits("openrouter"))
+        precondition(ProviderAccount("openai-responses", slot: .work)?.address == "account.v1|Work|openai-responses")
+        precondition(!CredentialKind.classify("sk-ant-api03-" + sample).permits("openai"))
+        precondition(!CredentialKind.classify("sk-ant-oat01-" + sample).permits("anthropic"))
+        precondition(!CredentialKind.classify("Bearer " + sample).permits("openai"))
+        precondition(ProviderAccount("local:8080", slot: .work) == nil)
+        precondition(ProviderAccount("openai", slot: .primary)?.address == "openai")
+        runner.run(["models", "openai", "details"], cloud: "openai", candidate: "gsk_" + sample)
+        precondition(!runner.active && !runner.errorText.isEmpty && !runner.errorText.contains(sample))
+        runner.run(["ask", "openai", "fixture"], cloud: "openai", candidate: sample)
+        precondition(!runner.active && !runner.errorText.isEmpty)
+        precondition(ModelRoute.hint("sk-" + String(repeating: "x", count: 24)) == nil)
+        precondition(ModelRoute.hint("gsk_" + String(repeating: "x", count: 24)) == "groq")
+        precondition(ModelRoute.validModel("vendor/name:tag") && !ModelRoute.validModel("sk-" + String(repeating: "x", count: 20)))
+        let gateway = "https://models.example.org:8443/v1"
+        precondition(ModelRoute.gateway(gateway) == gateway && ModelRoute.routes(gateway).contains(gateway))
+        precondition(ModelRoute.routes("local", saved: gateway + ",http://bad," + gateway) == ModelRoute.cloud + [gateway])
+        for rejected in ["http://models.example.org/v1","https://127.0.0.1/v1","https://user@models.example.org/v1","https://models.example.org/v1?token=fake","https://models.example.org/v1/"] {
+            precondition(ModelRoute.gateway(rejected) == nil)
+        }
+        precondition(Workspace.width(90, available: 940) == 200)
+        precondition(Workspace.width(400, available: 760) == 300)
+        precondition(Workspace.width(800, available: 1200) == 320)
+        precondition(Workspace.inspectorSize(720, room: 1280) == 560)
+        precondition(Workspace.inspectorSize(420, room: 810) == 324)
+        precondition(Workspace.suggestions(for: "/mo") == ["/model"])
+        precondition(Workspace.exactAction("/temporary") == "/temporary")
+        precondition(Workspace.exactAction("/MODEL") == "/model")
+        precondition(Workspace.exactAction("/model abc") == nil)
+        precondition(Workspace.exactAction("Review this @file") == "@file")
+        precondition(Workspace.filePrefix("Review 🪐\n@fi") == "Review 🪐\n")
+        precondition(Workspace.filePrefix("a@file") == nil)
+        precondition(Workspace.filePrefix("Review @file/private") == nil)
+        precondition(Workspace.suggestions(for: "@f") == ["@file"])
+        precondition(Workspace.suggestions(for: "email@example.org").isEmpty)
+        precondition(Workspace.suggestions(for: "/search\n").isEmpty)
+        precondition(Credentials.valid("fixture-key"))
+        precondition(!Credentials.valid("fixture\nsecret") && !Credentials.valid(String(repeating: "A", count: 8193)))
+        precondition(Credentials.get("fixture") == nil && Credentials.put("fixture", "fake") != 0)
+        precondition(MessageBlock.parse("```swift\nlet x = 1") == [.code("swift", "let x = 1")])
+        precondition(MessageBlock.parse("|A|B|\n|---|---|\n|1|2|") == [.table([["A","B"],["1","2"]])])
+        precondition(MessageBlock.math("x^2 \\leq \\pi") == "x² ≤ π")
+        let large = String(repeating: "a", count: 32769)
+        precondition(MessageBlock.parse(large) == [.literal(large)])
+        let unicode = Data("a🌙".utf8)
+        for n in 1...4 { precondition(Runner.prefixEnd(Data(unicode.prefix(n)), from: 0) == 1) }
+        precondition(Runner.prefixEnd(unicode, from: 1) == 5)
+        precondition(Runner.prefixEnd(Data([255, 65]), from: 0) == 2)
+        let file = CommandLine.arguments[1]
+        let result = ReviewedChange("a\nb\nc", "a\nB\nc")!
+        precondition(result.start == 2 && result.removed == "- b" && result.added == "+ B")
+        precondition(ReviewedChange("a", "a") == nil && ReviewedChange("a", "x\0x") == nil)
+        precondition(ReviewedChange("", String(repeating: "x", count: 65537)) == nil)
+        precondition(ReviewedChange("a", "a\n")?.added == "+ ")
+        let copyURL = URL(fileURLWithPath: file + ".reviewed")
+        try result.saveCopy(copyURL)
+        do {
+            try ReviewedChange("a", "overwrite")!.saveCopy(copyURL)
+            fatalError("Overwrote an existing file")
+        } catch {}
+        let checked = try String(contentsOf: copyURL, encoding: .utf8)
+        precondition(checked == result.proposed)
+        let db = ["db", file, "demo"]
+        let address = CommandLine.arguments[2]
+        guard let provider = ModelRoute.loopback(String(address.dropFirst(6))) else { fatalError("Invalid port") }
+        precondition(provider == address)
+        let workEntry = ModelRoute.entry("groq", "model:tag", .work)
+        precondition(ModelRoute.selection(workEntry)?.slot == .work)
+        precondition(ModelRoute.selection("groq|test")?.slot == .primary)
+        precondition(ModelRoute.selection("local:8643|model:tag")?.model == "model:tag")
+        precondition(ModelRoute.selection("groq|model|bogus") == nil)
+        precondition(ModelRoute.selection("groq|AIza" + sample) == nil)
+        precondition(ModelRoute.recent(provider + "|model:tag") == [provider, "model:tag"])
+        precondition(ModelRoute.recent("ollama:model:tag") == ["ollama", "model:tag"])
+        for invalid in ["0", "65536", "-1", "127.0.0.1:80", "80/path", "+8080", ""] {
+            precondition(ModelRoute.loopback(invalid) == nil)
+        }
+        let chat = ["chat", file, "demo", "session", provider, "fixture"]
+        runner.run(chat, input: "refuse", cloud: "openai")
+        precondition(!runner.active && runner.output == "Provider does not match the selected credential.")
+        runner.run(db + ["remember", "blocked"], input: "refuse", cloud: "openai")
+        precondition(!runner.active && runner.output == "Unexpected provider credential.")
+        runner.run(["init", file])
+        try await finish(runner)
+        precondition(runner.output == "Encrypted storage created.")
+        runner.run(db + ["open-project"])
+        try await finish(runner)
+        precondition(runner.openedProject == "demo")
+        runner.openedProject = nil
+        runner.run(db + ["projects"])
+        try await finish(runner)
+        precondition(runner.projectIDs == ["demo"])
+        runner.run(db + ["remember", "editor"], input: "monospace")
+        try await finish(runner)
+        runner.run(db + ["memories"])
+        try await finish(runner)
+        precondition(runner.preferences.contains { $0.id == "editor" && $0.value == "monospace" && $0.source == "manual" })
+        runner.run(db + ["forget", "editor"])
+        try await finish(runner)
+        precondition(runner.preferences.isEmpty)
+        runner.run(db + ["schedule", "0", "0", "-"], input: "review")
+        try await finish(runner)
+        runner.run(db + ["tasks"])
+        try await finish(runner)
+        guard let task = runner.tasks.first else { fatalError("Missing task") }
+        precondition(task.label == "waiting" && task.excerpt == "review")
+        runner.run(db + ["finish", String(task.id), "cancelled"], input: "User cancelled")
+        try await finish(runner)
+        precondition(runner.tasks.isEmpty && runner.output == "Task cancelled.")
+        runner.run(db + ["events", String(task.id)])
+        try await finish(runner)
+        precondition(runner.output == "waiting → cancelled")
+        runner.run(db + ["import", "note"], input: "source text")
+        try await finish(runner)
+        runner.run(db + ["cite", "source"])
+        try await finish(runner)
+        precondition(runner.output.contains("note\nsource text"))
+        runner.run(db + ["create", "session"])
+        try await finish(runner)
+        precondition(runner.output.trimmingCharacters(in: .whitespacesAndNewlines) == "true")
+        runner.run(["models", provider])
+        try await finish(runner)
+        precondition(runner.models == ["fixture"])
+        runner.run(["models", provider, "details"])
+        try await finish(runner)
+        precondition(runner.models == ["fixture"] && runner.modelInfo["fixture"]?.description == "Capabilities unknown")
+        runner.clearCatalog()
+        precondition(runner.models.isEmpty && runner.modelInfo.isEmpty)
+        runner.run(chat, input: "one")
+        try await finish(runner)
+        precondition(runner.generation == .completed && runner.output == "reply 🌙")
+        precondition(runner.usage == "Reported tokens · input 5 · output 3 · total 8")
+        runner.run(db + ["timeline", "session", String(Int64.max)])
+        try await finish(runner)
+        precondition(runner.timeline.count == 2 && runner.timeline.last?.body == "reply 🌙")
+        precondition(!runner.usage.isEmpty)
+        runner.run(db + ["find", "one"])
+        try await finish(runner)
+        precondition(runner.matches?.first?.label == "session")
+        runner.run(db + ["fork-before", "session", "chat-fork", String(runner.timeline[0].id)])
+        try await finish(runner)
+        precondition(runner.openedBranch == "chat-fork")
+        runner.openedBranch = nil
+        runner.run(chat + ["--history"], input: "two")
+        for _ in 0..<500 {
+            if runner.output == "partial" || !runner.active { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        precondition(runner.active && runner.generation == .streaming && runner.output == "partial")
+        runner.stop()
+        try await finish(runner)
+        precondition(runner.generation == .cancelled)
+        runner.run(db + ["draft-state", "session"])
+        try await finish(runner)
+        guard let draft = runner.draftState else { fatalError("Missing interrupted turn") }
+        precondition(draft.bytes == 7 && draft.turn > 0)
+        runner.run(db + ["timeline", "session", String(Int64.max)])
+        try await finish(runner)
+        precondition(runner.retryPrompt?.body == "two")
+        runner.run(db + ["fork-before", "session", "retry-branch", String(draft.turn)])
+        try await finish(runner)
+        precondition(runner.openedBranch == "retry-branch")
+        runner.openedBranch = nil
+        runner.run(db + ["discard", "session", String(draft.turn), String(draft.bytes)])
+        try await finish(runner)
+        let notes = URL(fileURLWithPath: file).deletingLastPathComponent().appendingPathComponent("notes.md")
+        let codeFile = notes.deletingLastPathComponent().appendingPathComponent("example.swift")
+        try "let count = 2".write(to: codeFile, atomically: true, encoding: .utf8)
+        try await checkDocuments(runner, root: notes.deletingLastPathComponent())
+        try await checkImageStaging(runner, root: notes.deletingLastPathComponent())
+        runner.stage([notes, codeFile])
+        try await finish(runner)
+        precondition(runner.copies.count == 2 && runner.copies[1].contains("example.swift"))
+        let before = runner.attachment
+        runner.removeCopy(1)
+        runner.sendChat(["ask", provider, "fixture"], prompt: "stale", approved: before)
+        precondition(!runner.active && runner.copies.count == 1)
+        runner.stage([codeFile.appendingPathExtension("missing")])
+        try await finish(runner)
+        precondition(runner.copies.count == 1 && !runner.errorText.isEmpty)
+        runner.clearAttachment()
+        runner.run(["attachment", notes.deletingLastPathComponent().path, notes.lastPathComponent])
+        try await finish(runner)
+        guard let copy = runner.attachment else { fatalError("No preview") }
+        precondition(runner.output == copy)
+        try "mutated".write(to: notes, atomically: true, encoding: .utf8)
+        runner.sendChat(["ask", "invalid-fixture-provider", "fixture"], prompt: "review", approved: copy)
+        try await finish(runner)
+        precondition(!runner.errorText.isEmpty && runner.attachment == copy)
+        let temporary = ["ask", provider, "fixture"]
+        runner.sendChat(temporary, prompt: "review", approved: nil)
+        precondition(!runner.active && runner.attachment == copy)
+        runner.sendChat(temporary, prompt: "review", approved: copy)
+        try await finish(runner)
+        precondition(runner.attachment == nil && runner.output == "reply 🌙")
+        precondition(runner.usage == "Reported tokens · input 5 · output 3 · total 8")
+        runner.run(temporary, input: "whitespace")
+        try await finish(runner)
+        precondition(runner.output == "  indented 🌙\n\n")
+        runner.run(temporary, input: "tool block")
+        try await finish(runner)
+        precondition(runner.generation == .failed && runner.providerFailure?.kind == "tool_blocked")
+        precondition(runner.providerFailure?.draft == false && runner.errorText.contains("No tool was run"))
+        precondition(!runner.output.contains("private_test") && !runner.output.contains("secret_text"))
+        runner.run(db + ["export", "session", file + ".mars"])
+        try await finish(runner)
+        precondition(runner.output == "Exported 3 messages.")
+        let dir = URL(fileURLWithPath: file).deletingLastPathComponent()
+        let model = dir.appendingPathComponent("probe.gguf").path
+        let executable = dir.appendingPathComponent("llama-cli").path
+        let q4 = dir.appendingPathComponent("q4.gguf").path
+        let q6 = dir.appendingPathComponent("q6.gguf").path
+        // Python passes a POSIX-canonical temporary directory. Compare against
+        // that exact spelling, including /private on hosts that alias /var.
+        let physical = (file as NSString).deletingLastPathComponent
+        let alias = dir.appendingPathComponent("parent-alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: dir)
+        for root in [dir.resolvingSymlinksInPath(), alias] {
+            runner.scanFolder(root)
+            try await finish(runner)
+            guard let catalog = runner.catalog else { fatalError("Catalog unavailable: " + runner.output) }
+            precondition(catalog.models.contains(physical + "/probe.gguf"), "Missing canonical model")
+            precondition(catalog.tools.contains(physical + "/llama-cli"), "Missing canonical executable")
+            precondition(catalog.mlx.isEmpty)
+            precondition(!catalog.models.contains(where: { $0.contains("/parent-alias/") }))
+        }
+        runner.scanFolder(dir.appendingPathComponent("absent"))
+        precondition(!runner.active && runner.catalog == nil)
+        runner.run(["gguf-select", "8589934592", q4, q6])
+        try await finish(runner)
+        precondition(runner.localModel == q6 && runner.output.contains("Q6_K"))
+        runner.run(["gguf-select", "1024", q4, q6])
+        try await finish(runner)
+        precondition(runner.localModel.isEmpty)
+        runner.run(["gguf-plan", model, "8589934592"])
+        try await finish(runner)
+        precondition(runner.output.contains("2048 tokens"))
+        runner.run(["gguf-stdin", executable, model, "8589934592", "cpu"], input: "pipe only")
+        for _ in 0..<500 {
+            if runner.output == "worker-ready" || !runner.active { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        precondition(runner.active && runner.output == "worker-ready")
+        let other = Runner()
+        let next = ["gguf-stdin", executable, q6, "8589934592", "cpu"]
+        other.run(next, input: "restart")
+        precondition(!other.active && other.output.contains("another window"))
+        runner.stop()
+        try await finish(runner)
+        other.run(next, input: "restart")
+        try await finish(other)
+        precondition(other.output == "restarted")
+        runner.run(["verify", file])
+        try await finish(runner)
+        precondition(runner.output == "Vault checks passed.")
+        runner.run(db + ["timeline", "session", String(Int64.max)])
+        runner.resetScope()
+        try await finish(runner)
+        precondition(runner.timeline.isEmpty && runner.output.isEmpty && runner.matches == nil)
+        precondition(other.output == "restarted")
+        runner.run(db + ["find", "one"])
+        try await finish(runner)
+        precondition(runner.matches?.map { $0.label } == ["retry-branch", "session"])
+        // Renaming persists the normalized title; blank titles are refused.
+        runner.run(db + ["rename", "session", "  Renamed   probe "])
+        try await finish(runner)
+        runner.run(db + ["sessions"])
+        try await finish(runner)
+        precondition(runner.sessions.first(where: { $0.id == "session" })?.title == "Renamed probe")
+        runner.run(db + ["rename", "session", "   "])
+        try await finish(runner)
+        runner.run(db + ["sessions"])
+        try await finish(runner)
+        precondition(runner.sessions.first(where: { $0.id == "session" })?.title == "Renamed probe")
+        runner.run(db + ["duplicate", "session", "second"])
+        try await finish(runner)
+        precondition(runner.openedBranch == "second")
+        runner.openedBranch = nil
+        let otherDB = ["db", file, "other"]
+        runner.run(otherDB + ["open-project"])
+        try await finish(runner)
+        runner.run(db + ["move", "second", "other"])
+        try await finish(runner)
+        runner.run(otherDB + ["sessions"])
+        try await finish(runner)
+        precondition(runner.sessions.first?.id == "second")
+        // A dead loopback provider fails the turn and surfaces the error
+        // instead of leaving the conversation silently unchanged.
+        guard let dead = ModelRoute.loopback("1") else { fatalError("Dead route") }
+        runner.run(["chat", file, "demo", "probe-fail", dead, "fixture"], input: "nobody home")
+        try await finish(runner)
+        precondition(!runner.errorText.isEmpty)
+        runner.run(db + ["discard", "probe-fail"])
+        try await finish(runner)
+        runner.run(db + ["remove-session", "session", file + ".recovery"])
+        try await finish(runner)
+        precondition(runner.matches == nil && runner.output.hasPrefix("Session removed"))
+        // Deterministic native-composer submission: host the real workspace,
+        // let onAppear prime the composer state, and run the real send handler.
+        UserDefaults.standard.set(provider, forKey: "lastProvider")
+        Workspace.composerProbe = ("composer probe", provider, "fixture", file, "personal", "first")
+        let workspace = Workspace(home: dir)
+        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 920, height: 620),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.alphaValue = 0.01
+        let hosting = NSHostingView(rootView: workspace)
+        hosting.frame = NSRect(x: 0, y: 0, width: 920, height: 620)
+        window.contentView = hosting
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+        for _ in 0..<200 {
+            if Workspace.composerProbeRunner?.timeline.count == 2 || Workspace.composerProbeRunner?.output == "reply 🌙" { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        precondition(Workspace.composerProbeInputAfterSend == "", "Composer must clear after dispatch: \(Workspace.composerProbeInputAfterSend ?? "nil")")
+        try await finish(Workspace.composerProbeRunner!)
+        let personalDB = ["db", file, "personal"]
+        runner.run(personalDB + ["sessions"])
+        try await finish(runner)
+        let personalSessions = runner.sessions.map { "\($0.id)|\($0.title)|\($0.messages)" }
+        runner.run(db + ["sessions"])
+        try await finish(runner)
+        runner.run(personalDB + ["timeline", "first", String(Int64.max)])
+        try await finish(runner)
+        let personalFirst = runner.timeline.map { "\($0.role):\($0.body)" }
+        precondition(personalSessions.contains("first|first|2") && personalFirst == ["user:composer probe", "assistant:reply 🌙"], "probe session missing: route=\(Workspace.composerProbeRoute) personal=\(personalSessions) personalFirst=\(personalFirst)")
+        runner.run(personalDB + ["timeline", "first", String(Int64.max)])
+        try await finish(runner)
+        precondition(runner.timeline.count == 2 && runner.timeline.last?.body == "reply 🌙", "count=\(runner.timeline.count) last=\(runner.timeline.last?.body ?? "nil")")
+        // Agent flow through the Swift bridge: read, approved write, deny, cancel.
+        let agentWS = dir.appendingPathComponent("agent-ws")
+        try FileManager.default.createDirectory(at: agentWS, withIntermediateDirectories: true)
+        try "agent note\n".write(to: agentWS.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        runner.modelInfo["fixture"] = Runner.ModelInfo(
+            context: 128000, input: nil, output: 1024, tools: true,
+            structured: nil, reasoning: nil, image: nil, file: nil, efforts: nil)
+        runner.run(db + ["create", "agent-session"])
+        try await finish(runner)
+        let agentArgs = ["agent", file, "demo", "agent-session", provider, "fixture"]
+        runner.run(agentArgs + ["start", agentWS.path], input: "agent-write please")
+        try await finish(runner)
+        guard let startedAgent = runner.agent, let pendingWrite = startedAgent.pending.first else {
+            fatalError("Agent did not pause for approval: " + runner.output + runner.errorText)
+        }
+        precondition(startedAgent.state == "awaiting_approval" && pendingWrite.name == "write_file")
+        precondition(pendingWrite.diff.contains("+hello agent"))
+        precondition(startedAgent.activity.map(\.name) == ["read_file", "write_file"])
+        precondition(startedAgent.estimated > 0 && startedAgent.model == "fixture")
+        runner.run(agentArgs + ["latest"])
+        try await finish(runner)
+        precondition(runner.agent?.run == startedAgent.run)
+        precondition(!FileManager.default.fileExists(atPath: agentWS.appendingPathComponent("out.txt").path))
+        runner.run(agentArgs + ["approve", startedAgent.run, pendingWrite.call_id])
+        try await finish(runner)
+        precondition(runner.agent?.state == "completed" && runner.output.contains("agent done"))
+        let written = try String(contentsOf: agentWS.appendingPathComponent("out.txt"), encoding: .utf8)
+        precondition(written == "hello agent\n")
+        runner.run(agentArgs + ["start", agentWS.path], input: "agent-deny please")
+        try await finish(runner)
+        guard let deniedAgent = runner.agent, let pendingDeny = deniedAgent.pending.first else {
+            fatalError("Deny run did not pause: " + runner.output + runner.errorText)
+        }
+        runner.run(agentArgs + ["deny", deniedAgent.run, pendingDeny.call_id])
+        try await finish(runner)
+        precondition(runner.agent?.state == "completed" && runner.output.contains("denied ok"))
+        precondition(!FileManager.default.fileExists(atPath: agentWS.appendingPathComponent("denied.txt").path))
+        runner.run(agentArgs + ["start", agentWS.path], input: "agent-cancel-run please")
+        try await finish(runner)
+        guard let cancelAgent = runner.agent else { fatalError("Cancel run missing: " + runner.output) }
+        precondition(cancelAgent.state == "awaiting_approval")
+        runner.run(agentArgs + ["cancel", cancelAgent.run])
+        try await finish(runner)
+        precondition(runner.agent?.state == "cancelled")
+        let endpoint = "http://127.0.0.1:" + String(provider.dropFirst(6)) + "/mcp"
+        runner.run(db + ["mcp-add", "probe", "probe", "http", endpoint, "[]"])
+        try await finish(runner)
+        runner.run(db + ["agent-settings"])
+        try await finish(runner)
+        precondition(runner.agentSettings?.servers.first?.enabled == true)
+        runner.run(db + ["mcp-check", "probe"])
+        try await finish(runner)
+        precondition(runner.agentStatus.contains("mcp__probe__second"))
+        runner.run(db + ["mcp-remove", "probe"])
+        try await finish(runner)
+        precondition(!FileManager.default.fileExists(atPath: agentWS.appendingPathComponent("never.txt").path))
+        print("Swift runner integration passed")
+    }
+
+    @MainActor
+    static func finish(_ runner: Runner) async throws {
+        for _ in 0..<800 {
+            if !runner.active { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        runner.stop()
+        fatalError("Timed out waiting for helper")
+    }
+}
+
+// Hosted, disposable view capture. No existing user profile, providers or files.
+extension RunnerCheck {
+    @MainActor static func populate(_ runner: Runner) {
+        let sessions = #"[["first","SwiftUI split view focus",true,false,2],["test","Keychain permissions",true,false,3],["design","Reading preferences",false,false,4],["build","Build diagnostics",false,false,6],["old","Earlier experiment",false,true,2]]"#
+        let timeline = #"""
+        [[1,"user","How can I keep the composer focused when I toggle a sidebar?",false],
+         [2,"assistant","Keep the composer in the same view hierarchy. Use **FocusState** to restore focus after a layout change.\n\n```swift\n@FocusState private var composing: Bool\n\nButton(\"Focus message\") {\n    composing = true\n}\n```\n\nCheck keyboard navigation at both window sizes.",false]]
+        """#
+        runner.sessions = try! JSONDecoder().decode([Runner.SessionItem].self, from: Data(sessions.utf8))
+        runner.timeline = try! JSONDecoder().decode([Runner.TimelineMessage].self, from: Data(timeline.utf8))
+    }
+
+    @MainActor static func snapshots() async throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for dark in [false, true] {
+            let size = NSSize(width: dark ? 1280 : 920, height: dark ? 840 : 620)
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let view = NSHostingView(rootView: Workspace(home: root)
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .frame(width: size.width, height: size.height))
+            window.contentView = view
+            window.orderFrontRegardless()
+            try await Task.sleep(nanoseconds: 600_000_000)
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CocoaError(.fileWriteUnknown) }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            guard let data = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+            let name = dark ? "dark" : "light"
+            try data.write(to: URL(fileURLWithPath: "target/" + name + ".png"))
+            print("Native capture", name, bitmap.pixelsWide, bitmap.pixelsHigh, data.count)
+            window.close()
+        }
+    }
+}
+
+// Explicit physical regression against the user's already running loopback
+// server. Test-only vault key, fresh directory, no discovery outside this port.
+extension RunnerCheck {
+    @MainActor static func bonsai(port: String, model: String) async throws {
+        guard let route = ModelRoute.loopback(port), ModelRoute.validModel(model),
+              model.lowercased().contains("bonsai") else { throw CocoaError(.fileReadInvalidFileName) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.resolvingSymlinksInPath().appendingPathComponent("test.mars").path
+        let probe = Runner()
+        probe.run(["models", route, "details"])
+        try await finish(probe)
+        guard probe.models.contains(model) else { throw CocoaError(.fileNoSuchFile) }
+        probe.run(["init", file])
+        try await finish(probe)
+        precondition(probe.output == "Encrypted storage created.")
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let prompt = "Write one short haiku about Mars. Only return the poem."
+        Workspace.composerProbe = (prompt, route, model, file, "personal", "first")
+        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 1000, height: 700),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Workspace(home: root))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        for _ in 0..<1200 {
+            if let submitted = Workspace.composerProbeRunner, !submitted.active,
+               [.completed, .failed, .cancelled].contains(submitted.generation) { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard let submitted = Workspace.composerProbeRunner, submitted.generation == .completed,
+              Workspace.composerProbeInputAfterSend == "" else {
+            Workspace.composerProbeRunner?.stop()
+            throw CocoaError(.fileReadUnknown)
+        }
+        let reopened = Runner()
+        reopened.run(["db", file, "personal", "timeline", "first", String(Int64.max)])
+        try await finish(reopened)
+        let rows = reopened.timeline
+        precondition(rows.count == 2 && rows[0].role == "user" && rows[0].body == prompt &&
+                     rows[1].role == "assistant" && !rows[1].body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        print("Bonsai composer regression passed. Confirm the serving model separately on the physical Mac.")
+    }
+}
+
+extension RunnerCheck {
+    @MainActor static func checkImageStaging(_ runner: Runner, root: URL) async throws {
+        let advertised = Runner.ModelInfo(context: 8192, input: nil, output: 1024,
+                                          tools: nil, structured: nil, reasoning: nil,
+                                          image: true, file: nil, efforts: nil)
+        guard let limits = advertised.limitsJSON,
+              let object = try JSONSerialization.jsonObject(with: Data(limits.utf8)) as? [String: Any] else {
+            fatalError("Missing limits JSON")
+        }
+        precondition(object["context"] as? Int == 8192 && object["output"] as? Int == 1024)
+        precondition(object["image"] as? Bool == true && object["input"] == nil && object["tools"] == nil)
+        let unknown = Runner.ModelInfo(context: nil, input: nil, output: nil,
+                                       tools: nil, structured: nil, reasoning: nil,
+                                       image: nil, file: nil, efforts: nil)
+        precondition(unknown.limitsJSON == nil)
+        precondition(!Runner.supportsAgent(unknown) && !Runner.supportsAgent(nil))
+        let tooling = Runner.ModelInfo(context: nil, input: nil, output: nil,
+                                       tools: true, structured: nil, reasoning: nil,
+                                       image: nil, file: nil, efforts: nil)
+        precondition(Runner.supportsAgent(tooling))
+        let reportJSON = Data("""
+        {"run":"run-1","state":"awaiting_approval","step":2,"text":"","error":"",
+         "activity":[],"workspace":"/fixture","provider":"local","model":"fixture",
+         "estimated":32,"compacted":0,"instructions":"",
+         "pending":[{"step":2,"call_id":"call-1","name":"write_file","diff":"diff"}]}
+        """.utf8)
+        let report = try JSONDecoder().decode(Runner.AgentReport.self, from: reportJSON)
+        precondition(report.state == "awaiting_approval" && report.pending.first?.call_id == "call-1")
+
+        let png = root.appendingPathComponent("direct.png")
+        let bytes = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) + Data("sample".utf8)
+        try bytes.write(to: png)
+        runner.stageImage(png)
+        try await finish(runner)
+        precondition(runner.stagedImages.count == 1 && runner.stagedImages[0].name == "direct.png")
+        precondition(runner.stagedImages[0].mime == "image/png" && runner.stagedImages[0].data == bytes)
+        let notImage = root.appendingPathComponent("direct.txt")
+        try Data("not an image".utf8).write(to: notImage)
+        runner.stageImage(notImage)
+        try await finish(runner)
+        precondition(runner.stagedImages.count == 1 && !runner.errorText.isEmpty)
+        runner.sendChat(["ask", "local:1", "fixture"], prompt: "look", approved: nil,
+                        images: runner.stagedImages)
+        precondition(!runner.active && runner.errorText.contains("image input"))
+        runner.clearImages()
+        precondition(runner.stagedImages.isEmpty)
+        print("Native direct image staging and capability preflight passed")
+    }
+
+    @MainActor static func checkDocuments(_ runner: Runner, root: URL) async throws {
+        let pdf = root.appendingPathComponent("sample.pdf")
+        let image = root.appendingPathComponent("sample.png")
+        let string = NSAttributedString(string: "MARS SAMPLE TEXT", attributes: [
+            .font: NSFont.systemFont(ofSize: 48, weight: .bold), .foregroundColor: NSColor.black
+        ])
+        _ = NSApplication.shared
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 640, height: 128))
+        view.textStorage?.setAttributedString(string)
+        try view.dataWithPDF(inside: view.bounds).write(to: pdf)
+        runner.stage([pdf])
+        try await finish(runner)
+        precondition(runner.copies.count == 1 && runner.copies[0].contains("MARS SAMPLE TEXT"))
+        precondition(!runner.copies[0].contains(root.path))
+        let saved = runner.attachment
+        let alias = root.appendingPathComponent("alias.pdf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: pdf)
+        runner.stage([alias])
+        try await finish(runner)
+        precondition(!runner.errorText.isEmpty && runner.attachment == saved)
+        try Data("not an image".utf8).write(to: image)
+        runner.stage([image])
+        try await finish(runner)
+        precondition(!runner.errorText.isEmpty && runner.attachment == saved)
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 128,
+                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.white.setFill()
+        NSBezierPath(rect: NSRect(x: 0, y: 0, width: 640, height: 128)).fill()
+        string.draw(at: NSPoint(x: 40, y: 32))
+        NSGraphicsContext.restoreGraphicsState()
+        try rep.representation(using: .png, properties: [:])!.write(to: image)
+        runner.stage([image])
+        try await finish(runner)
+        precondition(runner.copies.count == 2 && runner.copies[1].localizedCaseInsensitiveContains("SAMPLE"))
+        runner.clearAttachment()
+        print("Native PDF, OCR, alias rejection and staging recovery passed")
+    }
+}

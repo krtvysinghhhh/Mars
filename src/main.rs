@@ -1,0 +1,899 @@
+use mars_core::context::{Limits, Plan};
+use mars_core::image::{self, ImageInput};
+use mars_core::store::vault::{self, Key};
+use serde_json::json;
+use zeroize::Zeroizing;
+const VAULT_FAILURE:&str="Private storage unavailable. Check the key, file integrity and destination. Existing files are never replaced.";
+fn storage(path: &str, key: Option<&Key>) -> Result<Store, String> {
+    if let Some(k) = key {
+        Store::unlock(path.as_ref(), k).map_err(|_| VAULT_FAILURE.into())
+    } else {
+        Store::open(path).map_err(|e| e.to_string())
+    }
+}
+fn secret<const N: usize>() -> Result<Zeroizing<[u8; N]>, String> {
+    let mut value = Zeroizing::new([0u8; N]);
+    io::stdin()
+        .read_exact(&mut *value)
+        .map_err(|_| "Missing private input")?;
+    Ok(value)
+}
+
+fn number(s: &str) -> Result<i64, String> {
+    s.parse().map_err(|_| "Expected integer".into())
+}
+fn now() -> Result<i64, String> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "Clock error")?
+        .as_secs() as i64)
+}
+fn credential(
+    provider: &str,
+    endpoint: &Endpoint,
+    piped: bool,
+) -> Result<Zeroizing<String>, String> {
+    if piped {
+        if endpoint.is_local() {
+            return Err("Credentials forbidden for loopback".into());
+        }
+        let n = u16::from_be_bytes(*secret::<2>()?) as usize;
+        if !(1..=8192).contains(&n) {
+            return Err("Invalid credential length".into());
+        }
+        let mut token = Zeroizing::new(vec![0u8; n]);
+        io::stdin()
+            .read_exact(&mut token)
+            .map_err(|_| "Missing credential")?;
+        if !token.iter().all(u8::is_ascii_graphic) {
+            return Err("Invalid credential".into());
+        }
+        return Ok(Zeroizing::new(
+            std::str::from_utf8(&token)
+                .map_err(|_| "Invalid credential")?
+                .to_owned(),
+        ));
+    }
+    if provider.starts_with("https://") {
+        return Err("Gateway requires an explicitly supplied credential".into());
+    }
+    if env::args().nth(1).as_deref() == Some("--native") && !endpoint.is_local() {
+        return Err("Native provider requires an explicit credential".into());
+    }
+    Ok(Zeroizing::new(credential_env(provider, endpoint)?))
+}
+fn credential_env(provider: &str, endpoint: &Endpoint) -> Result<String, String> {
+    Ok(if endpoint.is_local() {
+        String::new()
+    } else {
+        let route = provider.to_ascii_uppercase().replace('-', "_");
+        env::var(format!("MARS_{route}_KEY")).map_err(|_| "Missing provider-specific key")?
+    })
+}
+fn output(out: &mut impl Write, s: &str) -> bool {
+    let safe: String = s
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    out.write_all(safe.as_bytes())
+        .and_then(|_| out.flush())
+        .is_ok()
+}
+use mars_core::{provider::Endpoint, store::Store};
+use std::{
+    env,
+    io::{self, Read, Write},
+    sync::atomic::AtomicBool,
+};
+fn input() -> Result<String, String> {
+    let mut s = String::new();
+    io::stdin()
+        .take(262145)
+        .read_to_string(&mut s)
+        .map_err(|_| "UTF-8 input required")?;
+    if s.len() > 262144 || s.trim().is_empty() {
+        return Err("Expected 1–262144 bytes".into());
+    }
+    Ok(s)
+}
+fn usage_report(usage: mars_core::provider::Usage, plan: Option<&Plan>) {
+    if env::args().nth(1).as_deref() == Some("--native")
+        && (usage != Default::default() || plan.is_some())
+    {
+        let mut report = serde_json::Map::new();
+        if usage != Default::default() {
+            report.insert("input".into(), json!(usage.input));
+            report.insert("output".into(), json!(usage.output));
+            report.insert("total".into(), json!(usage.total));
+            report.insert("cache_read".into(), json!(usage.cache_read));
+            report.insert("cache_write".into(), json!(usage.cache_write));
+        }
+        if let Some(plan) = plan {
+            // Local text-only estimate. Never merged into reported provider usage.
+            report.insert(
+                "estimate".into(),
+                json!({
+                    "basis": "utf8_bytes_div_4_text_only",
+                    "input_bytes": plan.input_bytes,
+                    "input_tokens": plan.input_tokens_estimate,
+                    "limit_tokens": plan.limit_tokens,
+                    "output_reserved": plan.output_reserved,
+                    "history_bytes": plan.history_bytes,
+                    "history_pairs": plan.history_pairs,
+                    "dropped_pairs": plan.dropped_pairs
+                }),
+            );
+        }
+        eprintln!("{}", serde_json::Value::Object(report));
+    }
+}
+
+/// Read the versioned prompt frame and optional bounded image parts.
+fn framed_prompt(image_count: usize) -> Result<(String, Vec<ImageInput>), String> {
+    let mut head = [0u8; 4];
+    io::stdin()
+        .read_exact(&mut head)
+        .map_err(|_| "Incomplete request")?;
+    let len = u32::from_be_bytes(head) as usize;
+    if !(1..=262144).contains(&len) {
+        return Err("Expected 1–262144 bytes".into());
+    }
+    let mut bytes = vec![0u8; len];
+    io::stdin()
+        .read_exact(&mut bytes)
+        .map_err(|_| "Incomplete request")?;
+    let prompt = String::from_utf8(bytes).map_err(|_| "UTF-8 input required".to_string())?;
+    if prompt.trim().is_empty() {
+        return Err("Expected 1–262144 bytes".into());
+    }
+    let mut images = Vec::with_capacity(image_count);
+    let mut total = 0usize;
+    for _ in 0..image_count {
+        let mut frame = [0u8; 5];
+        io::stdin()
+            .read_exact(&mut frame)
+            .map_err(|_| "Incomplete image")?;
+        let mime = image::mime_from_code(frame[0]).ok_or("Unsupported image type")?;
+        let size = u32::from_be_bytes([frame[1], frame[2], frame[3], frame[4]]) as usize;
+        if size == 0 || size > image::MAX_IMAGE_BYTES || total + size > image::MAX_IMAGE_TOTAL {
+            return Err("Invalid image size".into());
+        }
+        let mut data = vec![0u8; size];
+        io::stdin()
+            .read_exact(&mut data)
+            .map_err(|_| "Incomplete image")?;
+        if image::sniff(&data) != Some(mime) {
+            return Err("Image content does not match its declared type".into());
+        }
+        total += size;
+        images.push(ImageInput { mime, data });
+    }
+    Ok((prompt, images))
+}
+// A helper serves exactly one request. Install only after input is complete,
+// so a blocked pipe can still be terminated normally. Unwind the agent to
+// release child process groups and record the interrupted provider turn.
+fn agent_cancel_flag(native: bool) -> Result<&'static AtomicBool, String> {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    extern "C" fn stop(_: libc::c_int) {
+        STOP.store(true, std::sync::atomic::Ordering::Release);
+    }
+    // SAFETY: the handler has C signal ABI and only performs a lock-free store.
+    if native
+        && unsafe { libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t) }
+            == libc::SIG_ERR
+    {
+        return Err("Cannot configure agent cancellation.".into());
+    }
+    Ok(&STOP)
+}
+
+fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
+    let mut versioned = false;
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    let native = args == ["--native"];
+    let mut effort: Option<String> = None;
+    let mut limits: Option<Limits> = None;
+    let mut image_count = 0usize;
+    let mut images_seen = false;
+    let mut framed = false;
+    if native {
+        let n = u32::from_be_bytes(*secret::<4>()?) as usize;
+        if !(1..=65536).contains(&n) {
+            return Err("Invalid request size".into());
+        }
+        let mut header = Zeroizing::new(vec![0u8; n]);
+        io::stdin()
+            .read_exact(&mut header)
+            .map_err(|_| "Incomplete request")?;
+        args = serde_json::from_slice(&header).map_err(|_| "Invalid request")?;
+        // Legacy local callers use an unversioned array. New clients bind the
+        // credential destination to the operation before we read any secret.
+        if args.first().is_some_and(|s| s.starts_with("mars.")) {
+            let version = args[0].clone();
+            if version == "mars.v2" {
+                // Contiguous options precede flags and the operation.
+                while let Some(flag) = args.get(2).cloned() {
+                    if let Some(value) = flag.strip_prefix("--effort=") {
+                        if effort.replace(value.to_owned()).is_some() {
+                            return Err("Duplicate option".into());
+                        }
+                        args.remove(2);
+                    } else if let Some(value) = flag.strip_prefix("--limits=") {
+                        if limits.is_some() {
+                            return Err("Duplicate option".into());
+                        }
+                        limits = Some(
+                            Limits::parse(value).map_err(|_| "Invalid model limits".to_string())?,
+                        );
+                        args.remove(2);
+                    } else if let Some(value) = flag.strip_prefix("--images=") {
+                        if images_seen {
+                            return Err("Duplicate option".into());
+                        }
+                        images_seen = true;
+                        image_count = value
+                            .parse()
+                            .map_err(|_| "Invalid image count".to_string())?;
+                        if image_count > 4 {
+                            return Err("Too many images".into());
+                        }
+                        args.remove(2);
+                    } else {
+                        break;
+                    }
+                }
+                framed = true;
+            } else if version == "mars.v1" {
+                if let Some(value) = args.get(2).and_then(|s| s.strip_prefix("--effort=")) {
+                    effort = Some(value.to_owned());
+                    args.remove(2);
+                }
+            } else {
+                return Err("Unsupported native protocol".into());
+            }
+            let [_, destination, rest @ ..] = args.as_slice() else {
+                return Err("Incomplete native envelope".into());
+            };
+            let rest = if rest.first().is_some_and(|s| s == "--vault") {
+                &rest[1..]
+            } else {
+                rest
+            };
+            if rest.first().is_some_and(|s| s == "--token") {
+                if effort.is_some()
+                    && (destination != "openrouter" || rest.get(1).is_some_and(|s| s == "models"))
+                {
+                    return Err("Unsupported reasoning option".into());
+                }
+                let route = match rest.get(1).map(String::as_str) {
+                    Some("chat") => rest.get(5),
+                    Some("ask" | "models") => rest.get(2),
+                    Some("agent") => rest.get(5),
+                    _ => None,
+                };
+                if destination.is_empty() || route != Some(destination) {
+                    return Err("Credential destination mismatch".into());
+                }
+            } else if !destination.is_empty() || effort.is_some() {
+                return Err("Missing route credential".into());
+            }
+            versioned = true;
+            args.drain(..2);
+        }
+        let private = args.first().is_some_and(|s| s == "--vault");
+        let operation = args
+            .iter()
+            .find(|s| !s.starts_with("--"))
+            .map(String::as_str);
+        if image_count > 0 && !matches!(operation, Some("chat" | "ask")) {
+            return Err("Images are only supported for chat and ask".into());
+        }
+        if limits.is_some() && !matches!(operation, Some("chat" | "ask" | "agent")) {
+            return Err("Limits are only supported for chat, ask and agent".into());
+        }
+        match operation {
+            Some(
+                "db" | "chat" | "agent" | "init" | "backup" | "restore" | "verify" | "migrate",
+            ) if private => {}
+            Some(
+                "models" | "ask" | "download" | "preview" | "attachments" | "attachment" | "image"
+                | "gguf-select" | "local-catalog" | "gguf-plan",
+            ) if !private => {}
+            _ => return Err("Unsupported native operation".into()),
+        }
+    }
+    let mut failure = |error: mars_core::provider::Error, operation: &str, draft: bool| {
+        use mars_core::provider::Error;
+        let message = error.describe();
+        if versioned {
+            let kind = match error {
+                Error::ToolRequested => "tool_blocked",
+                Error::Truncated => "truncated",
+                Error::Http(401 | 403, _) => "authentication",
+                Error::Http(429, _) => "rate_limit",
+                Error::Http(_, _) => "http",
+                Error::Network | Error::Connect | Error::Timeout => "connection",
+                Error::Interrupted | Error::Cancelled => "interrupted",
+                Error::Oversize => "size",
+                Error::Empty => "empty",
+                Error::UnsupportedImage => "unsupported",
+                Error::ContextOverflow => "context",
+                _ => "provider",
+            };
+            *report = Some(json!({
+                "version": "mars.v1", "kind": kind, "message": message, "draft": draft
+            }));
+        }
+        if operation == "models" {
+            format!("Model discovery failed: {message}")
+        } else if draft {
+            format!("Request failed: {message} Inspect draft.")
+        } else {
+            format!("Request failed: {message}")
+        }
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut args = args.as_slice();
+    let key = if let Some(rest) = args.strip_prefix(&["--vault"]) {
+        args = rest;
+        Some(secret::<32>()?)
+    } else {
+        None
+    };
+    let private = key.as_deref();
+    let piped = args.first() == Some(&"--token");
+    if piped {
+        // Reject a misplaced token before its length and bytes can be read as user content.
+        if !matches!(args.get(1), Some(&("models" | "chat" | "ask" | "agent"))) {
+            return Err("Unexpected credential".into());
+        }
+        args = &args[1..];
+    }
+    if let Some(k) = private {
+        let result = match args {
+            ["init", dest] => Some(vault::snapshot(None, dest.as_ref(), k, None)),
+            [op @ ("migrate" | "backup" | "restore"), src, dest] => Some(vault::snapshot(
+                Some((src.as_ref(), *op != "migrate")),
+                dest.as_ref(),
+                k,
+                None,
+            )),
+            ["verify", src] => Some(Store::verify(src.as_ref(), k).map(|_| 0)),
+            ["db", src, p, "remove-session", s, dest] => {
+                Some(vault::remove_session(src.as_ref(), k, p, s, dest.as_ref()))
+            }
+            ["db", src, p, "export", s, dest] => Some(vault::snapshot(
+                Some((src.as_ref(), true)),
+                dest.as_ref(),
+                k,
+                Some((p, s)),
+            )),
+            ["db" | "chat" | "agent", ..] => None,
+            _ => return Err("Unknown private operation".into()),
+        };
+        if let Some(result) = result {
+            let count = result.map_err(|_| VAULT_FAILURE)?;
+            println!("{count}");
+            return Ok(());
+        }
+    }
+    match args {
+        ["download", dir, sha, size] => {
+            let url = input()?;
+            let path = mars_core::download::download(
+                url.trim(),
+                dir.as_ref(),
+                sha,
+                size.parse().map_err(|_| "Invalid size")?,
+            )
+            .map_err(|e| format!("Download failed: {e:?}"))?;
+            println!("{}", json!(path));
+        }
+        ["chat", path, p, s, provider, model]
+        | ["chat", path, p, s, provider, model, "--history"] => {
+            let endpoint = Endpoint::named(provider, model)
+                .and_then(|ep| ep.with_effort(effort.as_deref()))
+                .map_err(|_| "Unknown destination or reasoning option")?
+                .with_limits(limits);
+            let key = credential(provider, &endpoint, piped)?;
+            let (request, images) = if framed {
+                framed_prompt(image_count)?
+            } else {
+                (input()?, Vec::new())
+            };
+            if !images.is_empty() && !endpoint.supports_images() {
+                return Err(failure(
+                    mars_core::provider::Error::UnsupportedImage,
+                    "chat",
+                    false,
+                ));
+            }
+            let mut db = storage(path, private)?;
+            let (turn, history) = db
+                .start_chat(p, s, &request, args.len() == 7)
+                .map_err(|_| "Cannot start turn. Check session or recover existing draft.")?;
+            let cancel = AtomicBool::new(false);
+            let mut answer = String::new();
+            let mut last = std::time::Instant::now();
+            let mut out = io::stdout().lock();
+            let mut failed = false;
+            let result = endpoint.stream_metered_parts(
+                model,
+                &key,
+                mars_core::provider::Content {
+                    prompt: &request,
+                    history: &history,
+                    images: &images,
+                },
+                &cancel,
+                |delta| {
+                    if answer.len() + delta.len() > 1048576 {
+                        failed = true;
+                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                        return;
+                    }
+                    let first = answer.is_empty();
+                    answer.push_str(delta);
+                    if first || last.elapsed() >= std::time::Duration::from_millis(500) {
+                        if !matches!(db.checkpoint(p, s, turn, &answer), Ok(true)) {
+                            failed = true;
+                            cancel.store(true, std::sync::atomic::Ordering::Release);
+                            return;
+                        }
+                        last = std::time::Instant::now();
+                    }
+                    if !output(&mut out, delta) {
+                        failed = true;
+                        cancel.store(true, std::sync::atomic::Ordering::Release)
+                    }
+                },
+            );
+            if !db
+                .checkpoint(p, s, turn, &answer)
+                .map_err(|e| e.to_string())?
+                || failed
+            {
+                return Err("Turn interrupted. Inspect draft.".into());
+            }
+            let (usage, plan) = result.map_err(|e| failure(e, "chat", true))?;
+            if answer.is_empty() {
+                return Err("Empty response. Inspect draft.".into());
+            }
+            db.close_turn(p, s, Some(turn), true)
+                .map_err(|e| e.to_string())?;
+            usage_report(usage, plan.as_ref());
+        }
+
+        #[cfg(unix)]
+        ["local-catalog", folder]=>{
+            let listing=mars_core::local::catalog(folder.as_ref()).map_err(|_|"Cannot scan this local folder")?;
+            println!("{listing}");
+        }
+        #[cfg(unix)]
+        ["gguf-select", memory, files @ ..]=>{
+            let (index, plan, label) = mars_core::local::select_variant(files, memory.parse().map_err(|_|"Invalid memory")?)
+                .map_err(|_| "Cannot select GGUF variants")?;
+            println!("{}",json!({"index":index, "quantization":label, "architecture":plan.architecture,
+                "context":plan.context,"kv_bytes":plan.kv_bytes,"estimate":plan.estimate}));
+        }
+        #[cfg(unix)]
+        ["gguf-plan", model, memory]=>{
+            let p=mars_core::local::configuration(model.as_ref(), memory.parse().map_err(|_|"Invalid memory")?)
+                .map_err(|e|format!("Model planning failed: {:?}",e.kind()))?;
+            println!("{}",json!({"architecture":p.architecture,"context":p.context,"kv_bytes":p.kv_bytes,"estimate":p.estimate,"file_type":p.file_type}));
+        }
+        #[cfg(unix)]
+        ["mlx-stdin",python,folder]=>{
+            mars_core::local::mlx_stdin(python.as_ref(),folder.as_ref())
+                .map_err(|_| "Choose a local MLX model folder and trusted Python environment on Apple Silicon.")?;
+        }
+        #[cfg(unix)]
+        ["gguf-stdin",binary,model,memory,backend @ ("cpu"|"metal")]=>{
+            mars_core::local::run_stdin(binary.as_ref(),model.as_ref(),memory.parse().map_err(|_|"Invalid memory")?,*backend=="metal")
+              .map_err(|e|format!("Local inference unavailable: {:?}",e.kind()))?;
+        }
+        ["gguf", binary, model, prompt] => {
+            mars_core::local::complete(binary.as_ref(), model.as_ref(), prompt.as_ref())
+                .map_err(|e| e.to_string())?
+        }
+        ["models","openrouter","public"] if !piped=>{
+            let ids=Endpoint::public_openrouter_ids().map_err(|e|failure(e,"models",false))?;
+            println!("{}",json!(ids));
+        }
+        ["models",provider,"details"]=>{
+            let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
+            let key=credential(provider,&endpoint,piped)?;
+            let info=endpoint.model_info(&key).map_err(|e|failure(e, "models", false))?;
+            println!("{}",json!(info));
+        }
+        ["models",provider]=>{
+            let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
+            let key=credential(provider,&endpoint,piped)?;
+            let ids=endpoint.models(&key).map_err(|e|failure(e, "models", false))?;
+            println!("{}",json!(ids));
+        }
+        ["ask", provider, model] => {
+            let endpoint = Endpoint::named(provider, model)
+                .and_then(|ep| ep.with_effort(effort.as_deref()))
+                .map_err(|_| "Invalid provider or model")?
+                .with_limits(limits);
+            let key = credential(provider, &endpoint, piped)?;
+            let (request, images) = if framed {
+                framed_prompt(image_count)?
+            } else {
+                (input()?, Vec::new())
+            };
+            if !images.is_empty() && !endpoint.supports_images() {
+                return Err(failure(
+                    mars_core::provider::Error::UnsupportedImage,
+                    "ask",
+                    false,
+                ));
+            }
+            let cancel = AtomicBool::new(false);
+            let mut out = io::stdout().lock();
+            let (usage, plan) = endpoint
+                .stream_metered_parts(
+                    model,
+                    &key,
+                    mars_core::provider::Content {
+                        prompt: &request,
+                        history: &[],
+                        images: &images,
+                    },
+                    &cancel,
+                    |s| {
+                        if !output(&mut out, s) {
+                            cancel.store(true, std::sync::atomic::Ordering::Release)
+                        }
+                    },
+                )
+                .map_err(|e| failure(e, "ask", false))?;
+            usage_report(usage, plan.as_ref());
+            // Only the terminal CLI adds its own line ending. Swift consumes raw deltas.
+            if !native {
+                writeln!(out).map_err(|e| e.to_string())?;
+            }
+        }
+        ["agent", path, p, s, provider, model, sub, rest @ ..] => {
+            let build = || -> Result<Endpoint, String> {
+                Endpoint::named(provider, model)
+                    .and_then(|ep| ep.with_effort(effort.as_deref()))
+                    .map(|ep| ep.with_limits(limits.clone()))
+                    .map_err(|_| "Unknown destination or reasoning option".to_string())
+            };
+            if *sub == "runs" && rest.is_empty() {
+                let db = storage(path, private)?;
+                let rows = db
+                    .agent_recent(p, s)
+                    .map_err(|_| "Agent state is unavailable.".to_string())?;
+                println!(
+                    "{}",
+                    json!(rows
+                        .iter()
+                        .map(|(run, state, step)| json!({"run": run, "state": state, "step": step}))
+                        .collect::<Vec<_>>())
+                );
+            } else {
+                if let ("resume" | "approve" | "deny", [run, ..]) = (*sub, rest) {
+                    let db = storage(path, private)?;
+                    let saved = db.agent_get(p, s, run)
+                        .map_err(|_| "Agent state is unavailable.")?
+                        .ok_or("Agent run not found.")?;
+                    if saved.provider != *provider || saved.model != *model {
+                        return Err("Select the original agent provider and model before continuing.".into());
+                    }
+                }
+                let outcome: Result<mars_core::agent::Report, String> = match (*sub, rest) {
+                    ("start" | "start-guided", [workspace]) => build().and_then(|endpoint| {
+                        let key = credential(provider, &endpoint, piped)?;
+                        let prompt = if framed {
+                            framed_prompt(0)?.0
+                        } else {
+                            input()?
+                        };
+                        let mut db = storage(path, private)?;
+                        mars_core::agent::begin(
+                            &mut db,
+                            &mars_core::agent::Start {
+                                guided: *sub == "start-guided",
+                                p,
+                                s,
+                                workspace,
+                                provider,
+                                model,
+                                prompt: &prompt,
+                                limits: limits.as_ref(),
+                                endpoint: &endpoint,
+                                key: &key,
+                                cancel: agent_cancel_flag(native)?,
+                            },
+                        )
+                    }),
+                    ("resume", [run]) => build().and_then(|endpoint| {
+                        let key = credential(provider, &endpoint, piped)?;
+                        let mut db = storage(path, private)?;
+                        mars_core::agent::advance(&mut db, p, s, run, &endpoint, &key, agent_cancel_flag(native)?)
+                    }),
+                    ("approve", [run, call_id]) | ("deny", [run, call_id]) => {
+                        let allow = *sub == "approve";
+                        build().and_then(|endpoint| {
+                            let key = credential(provider, &endpoint, piped)?;
+                            let mut db = storage(path, private)?;
+                            let cancel = agent_cancel_flag(native)?;
+                            mars_core::agent::approve(
+                                &mut db, p, s, run, call_id, allow, cancel,
+                            )?;
+                            mars_core::agent::advance(
+                                &mut db, p, s, run, &endpoint, &key, cancel,
+                            )
+                        })
+                    }
+                    ("cancel", [run]) => {
+                        let db = storage(path, private)?;
+                        mars_core::agent::cancel(&db, p, s, run)
+                    }
+                    ("report", [run]) => {
+                        let db = storage(path, private)?;
+                        mars_core::agent::report(&db, p, s, run)
+                    }
+                    ("latest", []) => {
+                        let db = storage(path, private)?;
+                        let run = db.agent_recent(p,s).map_err(|_| "Cannot load agent runs.")?
+                            .into_iter().next().ok_or("No previous agent run in this session.")?.0;
+                        mars_core::agent::report(&db,p,s,&run)
+                    }
+                    ("rollback", [run,step,call]) => {
+                        let db = storage(path,private)?;
+                        mars_core::agent::rollback(&db,&mars_core::store::agent::AgentScope { p,s,run },number(step)?,call)
+                    }
+                    _ => Err("Unknown agent operation or arguments".to_string()),
+                };
+                let report =
+                    outcome.map_err(|message| format!("Request failed: {message}"))?;
+                println!("{}", report.to_json());
+            }
+        }
+        ["image", root, file] => {
+            let (bytes, mime) = image::read(std::path::Path::new(root), file).map_err(|_| {
+                "Image refused. Choose a PNG, JPEG, WebP or GIF up to 8 MiB.".to_string()
+            })?;
+            println!(
+                "{}",
+                json!({"name":file,"mime":mime,"bytes":bytes.len(),"base64":image::encode(&bytes)})
+            );
+        }
+        ["attachments", files @ ..] => {
+            if files.is_empty() || files.len()>8 {return Err("Select one to eight files.".into());}
+            let mut copies=Vec::new();
+            let mut total=0;
+            for file in files {
+                let path=std::path::Path::new(file);
+                if !path.is_absolute() {return Err("Invalid selection".into());}
+                let parent=path.parent().ok_or("Invalid selection")?;
+                let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid name")?;
+                let copy=mars_core::policy::attachment(parent,name).map_err(|_|"Attachment refused. Use a regular UTF-8 text or source file up to 64 KiB.")?;
+                total+=copy.len();
+                if total>196608 {return Err("Combined attachment data exceeds 192 KiB.".into());}
+                copies.push(copy);
+            }
+            println!("{}",json!(copies));
+        }
+        ["attachment", root, file] => println!("{}", serde_json::json!(mars_core::policy::attachment(root.as_ref(),file).map_err(|_| "Attachment refused")?)),
+        ["preview", root, file] => println!(
+            "{}",
+            serde_json::json!(mars_core::policy::preview(root.as_ref(), file.as_ref())
+                .map_err(|e| e.to_string())?)
+        ),
+        ["db", path, p, op, rest @ ..] => {
+            let mut db = storage(path, private)?;
+            let result = match (*op, rest) {
+                ("export",[s,destination])=>{
+                    let count=db.export(p,s,destination.as_ref()).map_err(|e|format!("Export failed. Use a new file and check for an incomplete transcript. {e}"))?;
+                    println!("{count}");
+                    return Ok(());
+                }
+                ("read", [id]) => db.message(p, number(id)?).map(|x| json!(x)),
+                ("edit", [id]) => db.edit(p, number(id)?, &input()?).map(|x| json!(x)),
+                ("duplicate",[s,target]) => db.duplicate(p,s,target).map(|_|json!(true)),
+                ("move",[s,dest]) => db.move_session(p,s,dest).map(|ok|json!(ok)),
+                ("fork-before", [s,new,id]) => db.fork_before(p,s,new,number(id)?).map(|_|json!(true)),
+                ("branch", [s, new, id]) => db.branch(p, s, new, number(id)?).map(|_| json!(true)),
+                ("flags", [s, pin, archive]) => db
+                    .flags(
+                        p,
+                        s,
+                        pin.parse().map_err(|_| "Expected boolean")?,
+                        archive.parse().map_err(|_| "Expected boolean")?,
+                    )
+                    .map(|x| json!(x)),
+                ("rename", [s, title]) => db.rename(p, s, title).map(|x| json!(x)),
+                ("page", [s, before]) => db.page(p, s, number(before)?).map(|x| json!(x)),
+                ("timeline", [s, before]) => db.timeline(p, s, number(before)?).map(|x| json!(x)),
+                ("draft-state", [s]) => db.draft_state(p, s).map(|x| json!(x)),
+                ("recover" | "discard", [s, turn, bytes]) => db
+                    .resolve_draft(p, s, (number(turn)?, number(bytes)?), *op == "recover")
+                    .map(|_| json!(true)),
+                ("draft", [s]) => db.draft(p, s).map(|x| json!(x)),
+                ("recover", [s]) => db.close_turn(p, s, None, true).map(|_| json!(true)),
+                ("discard", [s]) => db.close_turn(p, s, None, false).map(|_| json!(true)),
+                ("open-project", []) => db.ensure_project(p).map(|_|json!(true)),
+                ("projects", []) => db.projects().map(|x|json!(x)),
+                ("tasks", []) => db.recent_tasks(p).map(|x|json!(x)),
+                ("memories", []) => db.memories(p, now()?).map(|x| json!(x)),
+                ("schedule", [due, priority, dep]) => db
+                    .enqueue(
+                        p,
+                        &input()?,
+                        number(due)?,
+                        priority.parse().map_err(|_| "Invalid priority")?,
+                        if *dep == "-" {
+                            None
+                        } else {
+                            Some(number(dep)?)
+                        },
+                    )
+                    .map(|id| json!(id)),
+                ("claim", []) => db.claim(p, now()?).map(|x| json!(x)),
+                ("events", [id]) => db.events(p, number(id)?).map(|x| json!(x)),
+                ("reap", []) => db.recover(p, now()?).map(|x| json!(x)),
+                ("finish", [id, state]) => db
+                    .finish(p, number(id)?, state, &input()?)
+                    .map(|x| json!(x)),
+
+                ("sessions", []) => db.sessions(p).map(|x| json!(x)),
+                ("create", [s]) => db.create(p, s, s).map(|_| serde_json::json!(true)),
+                ("append", [s, role]) => db
+                    .append(p, s, role, &input()?)
+                    .map(|id| serde_json::json!(id)),
+                ("history", [s]) => db.page(p, s, i64::MAX).map(|v| serde_json::json!(v)),
+                ("find", [term]) => db.search(p, term).map(|v| serde_json::json!(v)),
+                ("remember", [key]) => db
+                    .remember(p, key, input()?.trim(), "manual", None)
+                    .map(|_| serde_json::json!(true)),
+                ("recall", [key]) => db
+                    .recall(
+                        p,
+                        key,
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_err(|_| "Clock error")?
+                            .as_secs() as i64,
+                    )
+                    .map(|v| serde_json::json!(v)),
+                ("forget", [key]) => db.forget(p, key).map(|v| serde_json::json!(v)),
+                ("import", [title]) => db
+                    .document(p, title, &input()?)
+                    .map(|v| serde_json::json!(v)),
+                ("cite", [term]) => db.excerpts(p, term).map(|v| serde_json::json!(v)),
+                ("policy-list", []) => db.policy_list(p).map(|rows| json!(rows)),
+                ("policy-set", [action, target, decision]) => {
+                    if !["write", "execute", "external"].contains(action)
+                        || !["allow", "deny"].contains(decision)
+                        || target.is_empty()
+                        || target.len() > 4096
+                        || target.chars().any(char::is_control)
+                    {
+                        return Err("Invalid policy action, target or decision".into());
+                    }
+                    db.policy_set(p, action, target, decision)
+                        .map(|_| json!(true))
+                }
+                ("policy-remove", [action, target]) => {
+                    if !["write", "execute", "external"].contains(action) {
+                        return Err("Invalid policy action".into());
+                    }
+                    db.policy_remove(p, action, target).map(|x| json!(x))
+                }
+                ("automation-list", []) => db.automation_list(p).map(|x| json!(x)),
+                ("automation-add", [id, name, interval, due, enabled]) => {
+                    let interval = number(interval)?;
+                    let due = if *due == "-" { now()? } else { number(due)? };
+                    let enabled: bool =
+                        enabled.parse().map_err(|_| "Expected boolean".to_string())?;
+                    db.automation_add(&mars_core::store::agent::AutomationInput {
+                        p,
+                        id,
+                        name,
+                        prompt: &input()?,
+                        interval,
+                        next_due: due,
+                        enabled,
+                    })
+                    .map(|_| json!(true))
+                }
+                ("automation-set", [id, enabled, due]) => {
+                    let enabled = if *enabled == "-" {
+                        None
+                    } else {
+                        Some(enabled.parse::<bool>().map_err(|_| "Expected boolean".to_string())?)
+                    };
+                    let due = if *due == "-" { None } else { Some(number(due)?) };
+                    db.automation_set(p, id, enabled, due).map(|x| json!(x))
+                }
+                ("automation-remove", [id]) => db.automation_remove(p, id).map(|x| json!(x)),
+                ("automation-due", []) => db.automation_due(p, now()?).map(|x| json!(x)),
+                ("automation-advance", [id]) => db
+                    .automation_advance(p, id, now()?)
+                    .map(|x| json!(x)),
+                ("mcp-list", []) => db.mcp_list(p).map(|x| json!(x)),
+                ("agent-settings", []) => {
+                    let servers = db.mcp_list(p).map_err(|_|"Cannot list MCP servers.")?
+                        .into_iter().map(|(id,name,transport,target,_,enabled)|json!({
+                            "id":id,"name":name,"transport":transport,"target":target,"enabled":enabled
+                        })).collect::<Vec<_>>();
+                    db.policy_list(p).map(|rows|json!({"servers":servers,"rules":rows}))
+                }
+                ("mcp-check", [id]) => Ok(json!(mars_core::mcp::check_http(&db,p,id)?)),
+                ("mcp-add", [id, name, transport, target, args]) => {
+                    let args = mars_core::mcp::validate_config(name, transport, target, args)
+                        .map_err(|_| "Invalid MCP configuration".to_string())?;
+                    db.mcp_add(&mars_core::store::agent::McpInput {
+                        p,
+                        id,
+                        name,
+                        transport,
+                        target,
+                        args: &args,
+                        enabled: true,
+                    })
+                    .map(|_| json!(true))
+                }
+                ("mcp-set", [id, enabled]) => {
+                    let enabled: bool =
+                        enabled.parse().map_err(|_| "Expected boolean".to_string())?;
+                    db.mcp_set(p, id, enabled).map(|x| json!(x))
+                }
+                ("mcp-remove", [id]) => db.mcp_remove(p, id).map(|x| json!(x)),
+                _ => return Err("Unknown db operation or arguments".into()),
+            }
+            .map_err(|e| e.to_string())?;
+            println!("{result}");
+        }
+        _ => {
+            return Err(
+                "Usage: mars-core models PROVIDER | chat PATH PROJECT SESSION PROVIDER MODEL [--history] | ask PROVIDER MODEL | preview ROOT FILE | db PATH PROJECT OP ARGS"
+                    .into(),
+            )
+        }
+    }
+    Ok(())
+}
+fn main() {
+    let native = env::args().nth(1).as_deref() == Some("--native");
+    #[cfg(unix)]
+    if native
+        || matches!(
+            env::args().nth(1).as_deref(),
+            Some("--vault" | "gguf-stdin" | "mlx-stdin")
+        )
+    {
+        let limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: this affects only this helper and any child it starts.
+        unsafe {
+            libc::setrlimit(libc::RLIMIT_CORE, &limit);
+        }
+    }
+    let mut report = None;
+    if let Err(e) = run(&mut report) {
+        if let Some(failure) = report {
+            eprintln!("{failure}");
+        } else if native
+            && !e.starts_with("Request failed: ")
+            && !e.starts_with("Model discovery failed: ")
+            && e != "Invalid credential"
+            && e != "Unsupported reasoning option"
+            && e != "Unknown destination or reasoning option"
+            && e != VAULT_FAILURE
+        {
+            eprintln!("Operation failed. Check storage, permissions and input.");
+        } else {
+            eprintln!("{e}");
+        }
+        std::process::exit(1)
+    }
+}

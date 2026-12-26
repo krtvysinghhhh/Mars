@@ -1,6 +1,6 @@
 # Security
 
-Mars is in active development. Do not use the development builds as a sole store for irreplaceable data.
+Mars is in active development. Do not use development builds as the sole store for irreplaceable data.
 
 ## Reporting
 
@@ -13,4 +13,4 @@ If you find a security issue, do not open a public issue with exploit details. C
 - Model output and attachment contents are treated as untrusted data.
 - No formal security audit or production hardening claim is made.
 
-See the development-branch [SECURITY_REPORT.md](https://github.com/krtvysinghhhh/Mars/blob/dev/headless-core/SECURITY_REPORT.md) for implementation-level evidence and open items.
+See [SECURITY_REPORT.md](SECURITY_REPORT.md) and [PRIVATE_STORAGE.md](PRIVATE_STORAGE.md) for implementation-level evidence and open items.

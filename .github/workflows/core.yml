@@ -1,0 +1,58 @@
+name: Headless checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.88.0 --profile minimal --component rustfmt,clippy
+      - run: sh scripts/verify.sh
+        env:
+          RUSTUP_TOOLCHAIN: 1.88.0
+      - name: Compile and validate local SwiftUI app
+        if: runner.os == 'macOS'
+        run: sh scripts/mac.sh
+        env:
+          RUSTUP_TOOLCHAIN: 1.88.0
+      - name: Check installer rollback on disposable bundles
+        if: runner.os == 'macOS'
+        run: python3 tests/install.py
+      - name: Keep hosted native view captures
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Mars-native-views-${{ github.sha }}
+          path: |
+            target/light.png
+            target/dark.png
+          if-no-files-found: error
+          retention-days: 7
+      - name: Archive the checked development app
+        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/dev/headless-core'
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent target/Mars.app target/Mars-development.zip
+          ditto -x -k target/Mars-development.zip "$RUNNER_TEMP/mars-check"
+          codesign --verify --strict --deep "$RUNNER_TEMP/mars-check/Mars.app"
+          cd target
+          shasum -a 256 Mars-development.zip > Mars-development.zip.sha256
+      - name: Keep the ad hoc build for acceptance testing
+        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/dev/headless-core'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Mars-development-${{ github.sha }}
+          path: |
+            target/Mars-development.zip
+            target/Mars-development.zip.sha256
+          if-no-files-found: error
+          retention-days: 7

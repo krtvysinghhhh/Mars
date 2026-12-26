@@ -1,0 +1,30 @@
+pub mod agent;
+pub mod context;
+pub mod exec;
+pub mod image;
+pub mod mcp;
+pub mod policy;
+pub mod provider;
+mod routing;
+pub mod store;
+pub mod tools;
+pub mod workspace;
+
+#[no_mangle]
+pub extern "C" fn mars_abi_version() -> u32 {
+    1
+}
+
+/// Client footprint in decimal bytes. Inference accounting belongs in a separate report.
+#[no_mangle]
+pub extern "C" fn mars_pressure(bytes: u64) -> u8 {
+    match bytes {
+        0..75_000_000 => 0,
+        75_000_000..85_000_000 => 1,
+        85_000_000..92_000_000 => 2,
+        92_000_000..=100_000_000 => 3,
+        _ => 4,
+    }
+}
+pub mod download;
+pub mod local;
