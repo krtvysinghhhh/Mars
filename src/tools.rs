@@ -33,6 +33,7 @@ pub struct ToolResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Permission {
+    Delegate,
     Read,
     Write,
     Execute,
@@ -133,6 +134,7 @@ impl ToolResult {
 
 pub fn permission(name: &str) -> Option<Permission> {
     match name {
+        "delegate" => Some(Permission::Delegate),
         "list_dir" | "read_file" | "search_text" => Some(Permission::Read),
         "write_file" => Some(Permission::Write),
         "run_command" => Some(Permission::Execute),
@@ -143,6 +145,11 @@ pub fn permission(name: &str) -> Option<Permission> {
 
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![
+        ToolDefinition {
+            name: "delegate".into(),
+            description: "Delegate a focused research question to an isolated child using the same model. No chat history, commands, external tools, writes or further delegation. At most two parallel tasks; four reads per child.".into(),
+            parameters: json!({"type":"object","properties":{"task":{"type":"string","maxLength":4096}},"required":["task"],"additionalProperties":false}),
+        },
         ToolDefinition {
             name: "list_dir".into(),
             description: "List regular entries in a workspace-relative directory. Hidden and sensitive names are omitted.".into(),

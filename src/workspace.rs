@@ -185,6 +185,33 @@ pub fn read_file(root: &Path, relative: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "File is not valid UTF-8 text.".into())
 }
 
+/// Inspect only a local repository's HEAD. Never run Git, follow gitdir
+/// indirections, load hooks, or follow a ref out of the pinned repository.
+pub fn git_head(root: &Path) -> Option<String> {
+    let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let git = open_child(
+        &open_root_path(root).ok()?,
+        ".git",
+        flags | libc::O_DIRECTORY,
+        0,
+    )
+    .ok()?;
+    let head = read_open(open_child(&git, "HEAD", flags, 0).ok()?, 512).ok()?;
+    let head = std::str::from_utf8(&head).ok()?.trim();
+    if let Some(branch) = head.strip_prefix("ref: refs/heads/") {
+        if branch.is_empty()
+            || !branch
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
+        {
+            return None;
+        }
+        return Some(format!("Git branch: {branch}"));
+    }
+    (matches!(head.len(), 40 | 64) && head.bytes().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("Git HEAD: {head}"))
+}
+
 #[cfg(unix)]
 fn dir_entries(dir: &File) -> io::Result<Vec<(String, bool, bool)>> {
     use std::ffi::CStr;
@@ -377,7 +404,7 @@ fn walk_search(
     Ok(())
 }
 
-fn precondition(bytes: Option<&[u8]>) -> String {
+pub(crate) fn precondition(bytes: Option<&[u8]>) -> String {
     match bytes {
         None => "absent".into(),
         Some(bytes) => {
@@ -511,7 +538,9 @@ pub fn execute_write(
                     return Err("File is not a writable regular file.".into());
                 }
                 let mut old = Vec::with_capacity(meta.len() as usize);
-                file.read_to_end(&mut old)
+                Read::by_ref(&mut file)
+                    .take(MAX_WRITE_BYTES as u64 + 1)
+                    .read_to_end(&mut old)
                     .map_err(|_| "File is not readable.".to_string())?;
                 if old.len() > MAX_WRITE_BYTES {
                     return Err("File is larger than the edit limit.".into());
@@ -526,7 +555,11 @@ pub fn execute_write(
                 file.set_len(0)
                     .map_err(|_| "File is not writable.".to_string())?;
                 if file.write_all(bytes).is_err() || file.sync_all().is_err() {
-                    let _ = file.set_len(0);
+                    let _ = file
+                        .rewind()
+                        .and_then(|_| file.write_all(&old))
+                        .and_then(|_| file.set_len(old.len() as u64))
+                        .and_then(|_| file.sync_all());
                     return Err("Could not write the file completely.".into());
                 }
                 Ok(format!("Updated {relative} ({} bytes).", bytes.len()))

@@ -105,7 +105,13 @@ impl Pages {
             }
         }
         let (field, token) = match format {
-            Format::Chat | Format::Responses => return Ok(None),
+            // Follow only explicit cursor metadata. Never trust a server-
+            // supplied next URL with the selected provider credential.
+            Format::Chat | Format::Responses => match &body["has_more"] {
+                Value::Null | Value::Bool(false) => return Ok(None),
+                Value::Bool(true) => ("after", &body["last_id"]),
+                _ => return Err(Error::Protocol),
+            },
             Format::Gemini if body["nextPageToken"].is_null() || body["nextPageToken"] == "" => {
                 return Ok(None);
             }
@@ -138,6 +144,14 @@ fn discovery_is_origin_bound_and_atomic() {
     let base = "https://api.anthropic.com/v1/models";
     let mut pages = Pages::default();
     let page = br#"{"data":[{"id":"a"}],"has_more":true,"last_id":"a&b=1"}"#;
+    for format in [Format::Chat, Format::Responses] {
+        let mut batch = Pages::default();
+        assert_eq!(
+            batch.add(format, page, base).unwrap().unwrap(),
+            format!("{base}?after=a%26b%3D1")
+        );
+        assert_eq!(batch.add(format, page, base), Err(Error::Protocol));
+    }
     let url = pages.add(Format::Claude, page, base).unwrap().unwrap();
     assert_eq!(url, format!("{base}?after_id=a%26b%3D1"));
     let last = br#"{"data":[{"id":"a"},{"id":"b"}],"has_more":false}"#;

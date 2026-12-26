@@ -1248,7 +1248,7 @@ fn parsed_arguments(call: &ToolCall) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn transcript_bytes(messages: &[TurnMessage]) -> usize {
+pub(crate) fn transcript_bytes(messages: &[TurnMessage]) -> usize {
     let mut total = 0usize;
     for message in messages {
         match message {

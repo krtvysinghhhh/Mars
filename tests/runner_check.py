@@ -7,10 +7,11 @@ import sys
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Event, Thread
+from threading import Barrier, Event, Thread
 
 stop = Event()
 requests = []
+children = Barrier(2, timeout=5)
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -22,14 +23,33 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         assert self.path == "/v1/chat/completions" and not self.headers.get("Authorization")
-        messages = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        messages = body["messages"]
         requests.append([message.get("content") for message in messages])
         joined = json.dumps(messages)
         current = next((m.get("content") for m in reversed(messages) if m.get("role") == "user"), "")
         joined = current if isinstance(current, str) else joined
         tool_results = sum(message.get("role") == "tool" for message in messages)
         tool = None
-        if "agent-cancel-run" in joined:
+        if "agent-parallel" in joined and not tool_results:
+            assert "Project fixture" in joined
+            calls = [{"index": i, "id": f"child_{i}", "type": "function",
+                      "function": {"name": "delegate", "arguments": json.dumps({"task": task})}}
+                     for i, task in enumerate(["inspect note", "try forbidden write"])]
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {'tool_calls': calls}}]})}\n\n".encode())
+            self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+            return
+        if joined.startswith("Read-only research task.") and not tool_results:
+            assert len(messages) == 1 and "Project fixture" not in joined
+            assert {x["function"]["name"] for x in body["tools"]} == {"list_dir", "read_file", "search_text"}
+            children.wait()
+            tool = ("read_file", {"path": "note.txt"}) if "inspect note" in joined else (
+                "write_file", {"path": "forbidden.txt", "content": "no"})
+        elif "agent-parallel" in joined and tool_results == 2:
+            tool = ("write_file", {"path": "note.txt", "content": "updated note\n"})
+        elif "agent-cancel-run" in joined:
             tool = ("write_file", {"path": "never.txt", "content": "no\n"})
         elif "agent-write" in joined:
             if tool_results == 0:
@@ -49,7 +69,11 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n')
             self.wfile.write(b"data: [DONE]\n\n")
             return
-        if "agent-write" in joined and tool_results >= 2:
+        if joined.startswith("Read-only research task.") and tool_results:
+            text = "inspected note"
+        elif "agent-parallel" in joined and tool_results == 3:
+            text = "parallel done"
+        elif "agent-write" in joined and tool_results >= 2:
             text = "agent done"
         elif "agent-deny" in joined and tool_results >= 1:
             text = "denied ok"
@@ -124,7 +148,7 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 
         assert requests[:2] == [["one"], ["one", "reply 🌙", "two"]]
         # The native driver adds bounded and image requests; the Swift probe
         # adds the hosted composer request instead.
-        assert len(requests) == (12 if native else 13), requests
+        assert len(requests) == (12 if native else 19), requests
         assert len(requests[2]) == 1 and requests[3] == ["whitespace"], requests
         if native:
             assert requests[5] == ["composer probe"], requests

@@ -376,6 +376,11 @@ struct RunnerCheck {
         }
         precondition(startedAgent.state == "awaiting_approval" && pendingWrite.name == "write_file")
         precondition(pendingWrite.diff.contains("+hello agent"))
+        precondition(startedAgent.activity.map(\.name) == ["read_file", "write_file"])
+        precondition(startedAgent.estimated > 0 && startedAgent.model == "fixture")
+        runner.run(agentArgs + ["latest"])
+        try await finish(runner)
+        precondition(runner.agent?.run == startedAgent.run)
         precondition(!FileManager.default.fileExists(atPath: agentWS.appendingPathComponent("out.txt").path))
         runner.run(agentArgs + ["approve", startedAgent.run, pendingWrite.call_id])
         try await finish(runner)

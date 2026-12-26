@@ -150,7 +150,11 @@ fn layout(version: i64) -> [(i64, &'static str, &'static str, &'static str); 15]
         (
             5,
             "agent_run",
-            "id,project_id,session_id,workspace,provider,model,prompt,limits,error,state,step,turn_id,created,updated",
+            if version >= 6 {
+                "id,project_id,session_id,workspace,provider,model,prompt,limits,error,state,step,turn_id,created,updated,instructions,estimated,compacted"
+            } else {
+                "id,project_id,session_id,workspace,provider,model,prompt,limits,error,state,step,turn_id,created,updated"
+            },
             "project_id=?1 AND session_id=?2",
         ),
         (
@@ -162,7 +166,11 @@ fn layout(version: i64) -> [(i64, &'static str, &'static str, &'static str); 15]
         (
             5,
             "agent_call",
-            "run_id,step,call_id,name,arguments,digest,state,diff,precondition,result,is_error",
+            if version >= 6 {
+                "run_id,step,call_id,name,arguments,digest,state,diff,precondition,result,is_error,checkpoint,restored"
+            } else {
+                "run_id,step,call_id,name,arguments,digest,state,diff,precondition,result,is_error"
+            },
             "EXISTS(SELECT 1 FROM agent_run r WHERE r.id=run_id AND r.project_id=?1 AND r.session_id=?2)",
         ),
         (
@@ -188,7 +196,7 @@ fn layout(version: i64) -> [(i64, &'static str, &'static str, &'static str); 15]
 
 fn validate(db: &Connection) -> Result<i64> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if !(1..=5).contains(&version) {
+    if !(1..=6).contains(&version) {
         return Err("unsupported schema".into());
     }
     // Reject future or foreign tables rather than silently omit user data.
@@ -442,7 +450,7 @@ fn write_snapshot(
     db.execute_batch("INSERT INTO search(search,rank) VALUES('integrity-check',1);")?;
     db.close().map_err(|(_, e)| e)?;
     let check = connect(&tmp, Some(key), false)?;
-    if validate(&check)? != 5 {
+    if validate(&check)? != 6 {
         return Err("invalid schema".into());
     }
     if let Some((version, digest)) = expected {
@@ -482,7 +490,10 @@ impl Store {
     fn open_once(path: &Path, key: &Key) -> Result<Self> {
         let db = connect(path, Some(key), true)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version != 5 {
+        if version == 5 {
+            validate(&db)?;
+            Self::migrate(&db)?;
+        } else if version != 6 {
             return Err("invalid vault version".into());
         }
         Ok(Self(db))

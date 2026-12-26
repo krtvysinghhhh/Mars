@@ -51,7 +51,7 @@ impl Store {
     }
     fn migrate(db: &Connection) -> Result<()> {
         let version: i32 = db.query_row("pragma user_version", [], |r| r.get(0))?;
-        if version > 5 {
+        if version > 6 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version == 0 {
@@ -68,6 +68,9 @@ impl Store {
         }
         if version < 5 {
             db.execute_batch(include_str!("005.sql"))?;
+        }
+        if version < 6 {
+            db.execute_batch(include_str!("006.sql"))?;
         }
         Ok(())
     }

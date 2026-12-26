@@ -15,6 +15,9 @@ pub struct AgentRun {
     pub state: String,
     pub step: i64,
     pub turn_id: i64,
+    pub instructions: String,
+    pub estimated: u64,
+    pub compacted: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +32,8 @@ pub struct AgentCall {
     pub precondition: String,
     pub result: String,
     pub is_error: bool,
+    pub checkpoint: Option<String>,
+    pub restored: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,14 +102,24 @@ fn call_row(row: &rusqlite::Row<'_>) -> Result<AgentCall> {
         precondition: row.get(7)?,
         result: row.get(8)?,
         is_error: row.get::<_, i64>(9)? == 1,
+        checkpoint: row.get(10)?,
+        restored: row.get(11)?,
     })
 }
 
 impl super::Store {
     pub fn agent_start(&self, new: &NewAgentRun<'_>) -> Result<()> {
+        self.agent_start_with_instructions(new, "")
+    }
+
+    pub fn agent_start_with_instructions(
+        &self,
+        new: &NewAgentRun<'_>,
+        instructions: &str,
+    ) -> Result<()> {
         self.0.execute(
-            "INSERT INTO agent_run(id,project_id,session_id,workspace,provider,model,prompt,limits,state,step,turn_id)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'running',0,?9)",
+            "INSERT INTO agent_run(id,project_id,session_id,workspace,provider,model,prompt,limits,state,step,turn_id,instructions)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'running',0,?9,?10)",
             params![
                 new.id,
                 new.p,
@@ -114,7 +129,7 @@ impl super::Store {
                 new.model,
                 new.prompt,
                 new.limits,
-                new.turn
+                new.turn, instructions
             ],
         )?;
         Ok(())
@@ -154,7 +169,7 @@ impl super::Store {
     pub fn agent_get(&self, p: &str, s: &str, id: &str) -> Result<Option<AgentRun>> {
         self.0
             .query_row(
-                "SELECT id,workspace,provider,model,prompt,limits,error,state,step,turn_id FROM agent_run WHERE project_id=?1 AND session_id=?2 AND id=?3",
+                "SELECT id,workspace,provider,model,prompt,limits,error,state,step,turn_id,instructions,estimated,compacted FROM agent_run WHERE project_id=?1 AND session_id=?2 AND id=?3",
                 params![p, s, id],
                 |row| {
                     Ok(AgentRun {
@@ -168,6 +183,9 @@ impl super::Store {
                         state: row.get(7)?,
                         step: row.get(8)?,
                         turn_id: row.get(9)?,
+                        instructions: row.get(10)?,
+                        estimated: row.get(11)?,
+                        compacted: row.get(12)?,
                     })
                 },
             )
@@ -183,7 +201,7 @@ impl super::Store {
         step: i64,
     ) -> Result<bool> {
         Ok(self.0.execute(
-            "UPDATE agent_run SET state=?4,step=?5,updated=unixepoch() WHERE project_id=?1 AND session_id=?2 AND id=?3",
+            "UPDATE agent_run SET state=?4,updated=unixepoch() WHERE project_id=?1 AND session_id=?2 AND id=?3 AND step=?5 AND state IN ('running','awaiting_approval')",
             params![p, s, id, state, step],
         )? == 1)
     }
@@ -191,7 +209,7 @@ impl super::Store {
     pub fn agent_fail(&self, p: &str, s: &str, id: &str, state: &str, error: &str) -> Result<bool> {
         let bounded: String = error.chars().take(2048).collect();
         Ok(self.0.execute(
-            "UPDATE agent_run SET state=?4,error=?5,updated=unixepoch() WHERE project_id=?1 AND session_id=?2 AND id=?3",
+            "UPDATE agent_run SET state=?4,error=?5,updated=unixepoch() WHERE project_id=?1 AND session_id=?2 AND id=?3 AND state IN ('running','awaiting_approval')",
             params![p, s, id, state, bounded],
         )? == 1)
     }
@@ -279,7 +297,7 @@ impl super::Store {
         Ok(self.0.execute(
             "UPDATE agent_call SET state='approved',result=''
              WHERE run_id=?1 AND step=?2 AND call_id=?3 AND state='pending'
-             AND EXISTS(SELECT 1 FROM agent_run r WHERE r.id=agent_call.run_id AND r.project_id=?4 AND r.session_id=?5 AND r.id=?1)",
+             AND EXISTS(SELECT 1 FROM agent_run r WHERE r.id=agent_call.run_id AND r.project_id=?4 AND r.session_id=?5 AND r.step=?2 AND r.state='awaiting_approval')",
             params![run, step, call_id, p, s],
         )? == 1)
     }
@@ -296,16 +314,51 @@ impl super::Store {
         let (p, s, run) = (scope.p, scope.s, scope.run);
         Ok(self.0.execute(
             "UPDATE agent_call SET state=?4,result=?5,is_error=?6
-             WHERE run_id=?1 AND step=?2 AND call_id=?3
+             WHERE run_id=?1 AND step=?2 AND call_id=?3 AND state IN ('unprocessed','pending','approved')
+             AND (?4!='denied' OR state!='approved')
              AND EXISTS(SELECT 1 FROM agent_run r WHERE r.id=agent_call.run_id AND r.project_id=?7 AND r.session_id=?8 AND r.id=?1)",
             params![run, step, call_id, state, result, is_error as i64, p, s],
         )? == 1)
     }
 
+    pub fn agent_budget(
+        &self,
+        scope: &AgentScope<'_>,
+        estimated: u64,
+        compacted: usize,
+    ) -> Result<()> {
+        self.0.execute("UPDATE agent_run SET estimated=?4,compacted=?5 WHERE project_id=?1 AND session_id=?2 AND id=?3 AND state='running'",
+            params![scope.p,scope.s,scope.run,estimated,compacted])?;
+        Ok(())
+    }
+
+    pub fn agent_claim_child(&self, scope: &AgentScope<'_>, call: &AgentCall) -> Result<bool> {
+        Ok(self.0.execute("UPDATE agent_call SET state='approved' WHERE run_id=?1 AND step=?2 AND call_id=?3 AND name='delegate' AND state='unprocessed'
+            AND EXISTS(SELECT 1 FROM agent_run WHERE id=?1 AND project_id=?4 AND session_id=?5 AND state='running' AND step=?2)",
+            params![scope.run,call.step,call.call_id,scope.p,scope.s])? == 1)
+    }
+
+    pub fn agent_checkpoint(
+        &self,
+        scope: &AgentScope<'_>,
+        call: &AgentCall,
+        old: &str,
+    ) -> Result<bool> {
+        Ok(self.0.execute("UPDATE agent_call SET checkpoint=?4 WHERE run_id=?1 AND step=?2 AND call_id=?3 AND name='write_file' AND state='approved' AND checkpoint IS NULL
+            AND EXISTS(SELECT 1 FROM agent_run WHERE id=?1 AND project_id=?5 AND session_id=?6 AND state='awaiting_approval')",
+            params![scope.run,call.step,call.call_id,old,scope.p,scope.s])? == 1)
+    }
+
+    pub fn agent_mark_restored(&self, scope: &AgentScope<'_>, call: &AgentCall) -> Result<bool> {
+        Ok(self.0.execute("UPDATE agent_call SET restored=1 WHERE run_id=?1 AND step=?2 AND call_id=?3 AND checkpoint IS NOT NULL AND restored=0
+            AND EXISTS(SELECT 1 FROM agent_run WHERE id=?1 AND project_id=?4 AND session_id=?5)",
+            params![scope.run,call.step,call.call_id,scope.p,scope.s])? == 1)
+    }
+
     pub fn agent_calls(&self, scope: &AgentScope<'_>, step: i64) -> Result<Vec<AgentCall>> {
         let (p, s, run) = (scope.p, scope.s, scope.run);
         let mut query = self.0.prepare(
-            "SELECT c.step,c.call_id,c.name,c.arguments,c.digest,c.state,c.diff,c.precondition,c.result,c.is_error
+            "SELECT c.step,c.call_id,c.name,c.arguments,c.digest,c.state,c.diff,c.precondition,c.result,c.is_error,c.checkpoint,c.restored
              FROM agent_call c JOIN agent_run r ON r.id=c.run_id
              WHERE r.project_id=?1 AND r.session_id=?2 AND c.run_id=?3 AND c.step=?4 ORDER BY c.rowid",
         )?;
@@ -316,7 +369,7 @@ impl super::Store {
     pub fn agent_pending(&self, scope: &AgentScope<'_>) -> Result<Vec<AgentCall>> {
         let (p, s, run) = (scope.p, scope.s, scope.run);
         let mut query = self.0.prepare(
-            "SELECT c.step,c.call_id,c.name,c.arguments,c.digest,c.state,c.diff,c.precondition,c.result,c.is_error
+            "SELECT c.step,c.call_id,c.name,c.arguments,c.digest,c.state,c.diff,c.precondition,c.result,c.is_error,c.checkpoint,c.restored
              FROM agent_call c JOIN agent_run r ON r.id=c.run_id
              WHERE r.project_id=?1 AND r.session_id=?2 AND c.run_id=?3 AND c.state='pending' ORDER BY c.step,c.rowid",
         )?;

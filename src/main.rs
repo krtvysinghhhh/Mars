@@ -560,7 +560,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                     }
                 }
                 let outcome: Result<mars_core::agent::Report, String> = match (*sub, rest) {
-                    ("start", [workspace]) => build().and_then(|endpoint| {
+                    ("start" | "start-guided", [workspace]) => build().and_then(|endpoint| {
                         let key = credential(provider, &endpoint, piped)?;
                         let prompt = if framed {
                             framed_prompt(0)?.0
@@ -571,6 +571,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                         mars_core::agent::begin(
                             &mut db,
                             &mars_core::agent::Start {
+                                guided: *sub == "start-guided",
                                 p,
                                 s,
                                 workspace,
@@ -609,6 +610,16 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                     ("report", [run]) => {
                         let db = storage(path, private)?;
                         mars_core::agent::report(&db, p, s, run)
+                    }
+                    ("latest", []) => {
+                        let db = storage(path, private)?;
+                        let run = db.agent_recent(p,s).map_err(|_| "Cannot load agent runs.")?
+                            .into_iter().next().ok_or("No previous agent run in this session.")?.0;
+                        mars_core::agent::report(&db,p,s,&run)
+                    }
+                    ("rollback", [run,step,call]) => {
+                        let db = storage(path,private)?;
+                        mars_core::agent::rollback(&db,&mars_core::store::agent::AgentScope { p,s,run },number(step)?,call)
                     }
                     _ => Err("Unknown agent operation or arguments".to_string()),
                 };

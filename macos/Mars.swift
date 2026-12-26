@@ -544,6 +544,15 @@ final class Runner: ObservableObject {
         var id: String { "\(step)-\(call_id)" }
     }
     struct AgentReport: Decodable {
+        struct Activity: Decodable, Identifiable {
+            let step: Int64
+            let call_id, name, state, detail, diff: String
+            let rollback, restored: Bool
+            var id: String { "\(step)-\(call_id)" }
+        }
+        let activity: [Activity]
+        let estimated, compacted: Int
+        let instructions, workspace, provider, model: String
         let run: String
         let state: String
         let step: Int64
@@ -2316,6 +2325,8 @@ struct Workspace: View {
     enum ChatMode: Hashable { case prompt, history, temporary }
     @State private var mode: ChatMode = .prompt
     @State private var agentMode = false
+    @State private var useInstructions = false
+    @State private var restoring: Runner.AgentReport.Activity?
     @AppStorage("agentWorkspace") private var agentFolder = ""
     @State private var confirmAttachment = false
     @State private var confirmRemoval = false
@@ -3392,7 +3403,7 @@ struct Workspace: View {
                     .font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
                     .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
-            Text(agentMode ? "Agent tools run only in the chosen workspace. Writes, commands and external calls need approval." :
+            Text(agentMode ? "Shares recent history and workspace reads with this model. Read-only children may make additional requests. Writes, commands and external calls need approval." :
                  mode == .temporary ? "Temporary chat — nothing is saved on this Mac." :
                  mode == .history ? "History will be shared with \(provider) for this message." :
                  "History stays local. The selected provider receives the current prompt.")
@@ -3412,6 +3423,51 @@ struct Workspace: View {
             && (!remote.contains(provider) || consent != nil)
     }
     @ViewBuilder var agentPanel: some View {
+        HStack {
+            Toggle("Include root AGENTS.md", isOn: $useInstructions)
+                .disabled(agentFolder.isEmpty)
+                .onChange(of: useInstructions) { _ in consent = nil }
+                .onChange(of: agentFolder) { _ in useInstructions = false }
+            Spacer()
+            Button("Load latest run") {
+                runner.run(["agent", db[1], project, session, provider, model, "latest"])
+            }.disabled(runner.active || !vaultExists)
+        }.font(.system(size: 12)).frame(maxWidth: DesignTokens.composerWidth)
+        if let report = runner.agent {
+            DisclosureGroup("\(report.state.capitalized) · step \(report.step)/12 · \(report.activity.count) tools · ~\(report.estimated) input tokens") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(report.provider) / \(report.model) · \(report.workspace)").textSelection(.enabled)
+                        if report.compacted > 0 { Text("\(report.compacted) earlier tool exchanges omitted from context") }
+                        if !report.instructions.isEmpty {
+                            DisclosureGroup("AGENTS.md snapshot") { Text(report.instructions).textSelection(.enabled) }
+                        }
+                        ForEach(report.activity) { item in
+                            HStack {
+                                Image(systemName: item.name == "delegate" ? "arrow.triangle.branch" : "wrench")
+                                Text("\(item.step) · \(item.name) · \(item.detail) · \(item.restored ? "restored" : item.state)")
+                                Spacer()
+                                if item.rollback {
+                                    Button("Restore…") { restoring = item }.disabled(runner.active)
+                                }
+                            }
+                            if !item.diff.isEmpty {
+                                DisclosureGroup("Review diff") { Text(item.diff).font(DesignTokens.mono).textSelection(.enabled) }
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 180)
+            }
+            .font(.system(size: 12)).frame(maxWidth: DesignTokens.composerWidth)
+            .confirmationDialog("Restore this file from the checkpoint?", isPresented: Binding(
+                get: { restoring != nil }, set: { if !$0 { restoring = nil } }
+            ), titleVisibility: .visible, presenting: restoring) { item in
+                Button("Restore \(item.detail)") {
+                    runner.run(["agent", db[1], project, session, provider, model, "rollback", report.run, String(item.step), item.call_id])
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in Text("Restores only if the file still matches this edit. No provider request.") }
+        }
         HStack(spacing: 8) {
             Image(systemName: "wrench.and.screwdriver").foregroundColor(DesignTokens.secondaryText)
             if agentFolder.isEmpty {
@@ -3433,18 +3489,20 @@ struct Workspace: View {
     }
     func approvalPanel(_ report: Runner.AgentReport) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Approval needed · run \(report.run) · step \(report.step)").font(.system(size: 12, weight: .semibold))
+            Text("Approval needed · \(report.workspace) · step \(report.step)").font(.system(size: 12, weight: .semibold))
+            ScrollView {
             ForEach(report.pending) { pending in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(pending.name + " · " + pending.call_id).font(DesignTokens.mono)
                     Text(pending.diff).font(DesignTokens.mono).textSelection(.enabled)
-                        .lineLimit(16).frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     HStack {
-                        Button("Approve") { decideAgent(pending, approve: true) }
+                        Button("Approve once") { decideAgent(pending, approve: true) }
                         Button("Deny", role: .destructive) { decideAgent(pending, approve: false) }
                     }.font(.system(size: 12)).disabled(runner.active)
                 }
             }
+            }.frame(maxHeight: 220)
             Button("Cancel run") { cancelAgent() }.font(.system(size: 12)).disabled(runner.active)
         }
         .padding(10)
@@ -3870,7 +3928,7 @@ struct Workspace: View {
         }
         if !model.contains(",") { entries.insert(entry, at: 0) }
 
-        let args = agentMode ? ["agent", db[1], project, session, provider, model, "start", agentFolder] :
+        let args = agentMode ? ["agent", db[1], project, session, provider, model, useInstructions ? "start-guided" : "start", agentFolder] :
             (mode == .temporary ? ["ask", provider, model] :
             ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : []))
         runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent, images: agentMode ? [] : runner.stagedImages)

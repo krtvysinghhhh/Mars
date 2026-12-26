@@ -186,4 +186,31 @@ runs = run_agent(agent_args + ["runs"])
 assert runs.returncode == 0, runs.stderr
 assert {row["state"] for row in json.loads(runs.stdout)} == {"completed", "cancelled"}
 
+(workspace / "AGENTS.md").write_text("Project fixture")
+(workspace / ".git").mkdir()
+(workspace / ".git/HEAD").write_text("ref: refs/heads/test-branch\n")
+parallel = run_agent(agent_args + ["start-guided", str(workspace.resolve())], "agent-parallel")
+assert parallel.returncode == 0, parallel.stderr
+report = json.loads(parallel.stdout)
+assert report["instructions"] == "Project fixture" and report["estimated"] > 0
+assert [row["state"] for row in report["activity"]] == ["executed", "failed", "pending"], report
+assert not (workspace / "forbidden.txt").exists()
+assert "Git branch: test-branch" in report["pending"][0]["diff"]
+assert json.loads(run_agent(agent_args + ["latest"]).stdout)["run"] == report["run"]
+decision = ["approve", report["run"], report["pending"][0]["call_id"]]
+assert run_agent(agent_args[:-1] + ["different"] + decision).returncode != 0
+assert run(db + ["policy-set", "write", "note.txt", "deny"]) == "true"
+assert run_agent(agent_args + decision).returncode != 0
+assert run(db + ["policy-remove", "write", "note.txt"]) == "true"
+approved = run_agent(agent_args + decision)
+assert approved.returncode == 0, approved.stderr
+edit = json.loads(approved.stdout)["activity"][-1]
+assert edit["rollback"] and (workspace / "note.txt").read_text() == "updated note\n"
+rollback = agent_args + ["rollback", report["run"], str(edit["step"]), edit["call_id"]]
+(workspace / "note.txt").write_text("user edit\n")
+assert run_agent(rollback).returncode != 0 and (workspace / "note.txt").read_text() == "user edit\n"
+(workspace / "note.txt").write_text("updated note\n")
+assert json.loads(run_agent(rollback).stdout)["activity"][-1]["restored"]
+assert (workspace / "note.txt").read_text() == "agent note\n"
+assert run_agent(rollback).returncode != 0
 run(["verify", path])
