@@ -2,9 +2,23 @@
 
 Branch `dev/headless-core`, [draft PR 1](https://github.com/krtvysinghhhh/Mars/pull/1). Keep it open. No merge or release.
 
+## Native product refinement and critical fixes
+
+Head commit: `0c4d25f` (“Fix Gemini catalog robustness, vault key decoding and clean the native UI”).
+
+- Gemini model discovery now skips individual rows that lack required identifiers or generation methods instead of failing the whole response with “Malformed provider response.”
+- The private-storage Keychain value is read as a 64-character hex string and decoded to the required 32 raw bytes, matching the existing vault key. New keys are stored in the same hex form.
+- Sidebar cleanup: the Commands row, the divider before search, and the bottom project-folder row and divider were removed.
+- Composer cleanup: icon-only controls in the required order, no visible “Image/Attach/Tools/Send” labels, updated placeholder to “Ask Mars anything...”.
+- Welcome heading now uses the first name from `NSFullUserName()` (for example, “Welcome, Kartavya.”).
+- Attachment OpenPanel explanatory messages were removed.
+- Cloud-request banner text and the “History stays local…” line were removed; the contextual send-approval button remains.
+
+The corrected build is present at `target/Mars.app` and has `CFBundleName = Mars`, `CFBundleDisplayName = Mars`, `CFBundleExecutable = Mars`. Installation was **deferred** because an active `Mars.app` process is running; it was not restarted or killed. The previous installed bundle remains in place. Run `bash scripts/install.sh` only after you quit the active session.
+
 ## Reconciliation from `13915af`
 
-**Installed source: `b944faddf9536f590f4c07a83acfd2130b9493c6`.** `bash scripts/install.sh` built and installed `~/Applications/MARS.app` on ARM64. The full installed bundle matched `target/Mars.app`; all three executables passed ARM64 checks, the artwork matched the master, and both signatures verified. The running `.mars-previous.app` was identical to the outgoing build and stayed in place. No restart or launch; the running session remains on the prior build until the user quits and reopens MARS. The subsequent handoff edit is documentation only.
+The last successful install was `b944faddf9536f590f4c07a83acfd2130b9493c6`; that bundle remains at `~/Applications/Mars.app`. The later corrected build is present at `target/Mars.app` but was not installed because an active `Mars.app` process is running. No restart or launch was performed; the running session remains on the prior build until the user quits and reopens MARS.
 
 Local `scripts/verify.sh`: 77 Rust tests passed, one manual test ignored, 71 Python test executions including release repeats, and native protocol replay passed. Swift RunnerCheck, PDF/OCR, image preflight and installer regression checks passed, including injected staging and rollback failures. Clippy, Ruff, ShellCheck, focused Semgrep rules and Gitleaks passed. SwiftLint reported 276 findings overall, none on changed lines. Check GitHub Actions for the pushed head separately.
 
