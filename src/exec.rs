@@ -2,7 +2,7 @@
 //! sanitized environment, workspace cwd, bounded output and an owned process
 //! group that is terminated on cancellation, timeout or overflow.
 use std::{
-    io::Read,
+    io::{Read, Write},
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
@@ -67,31 +67,19 @@ pub fn prepare(
     let canonical = path
         .canonicalize()
         .map_err(|_| invalid("Program path is not accessible."))?;
-    let name = canonical
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if [
-        "sh",
-        "bash",
-        "zsh",
-        "dash",
-        "ksh",
-        "csh",
-        "tcsh",
-        "fish",
-        "env",
-        "xargs",
-        "sudo",
-        "su",
-        "doas",
-        "osascript",
-        "open",
-    ]
-    .contains(&name.as_str())
-    {
-        return Err(invalid("Shell and launcher programs are not permitted."));
+    if !cfg!(target_os = "macos") {
+        return Err(invalid("Agent commands require the macOS sandbox."));
+    }
+    // Only sealed system binaries, not user-writable executables checked by
+    // path before spawn. Filters never receive a filename or options.
+    match program {
+        "/bin/echo" => {}
+        "/bin/sleep" if args.len() == 1 && args[0].parse::<u8>().is_ok() => {}
+        "/usr/bin/wc" | "/usr/bin/head" | "/usr/bin/tail" | "/bin/cat" if args.len() == 1 => {}
+        _ => return Err(invalid("Unsupported sandbox command or arguments.")),
+    }
+    if canonical != path {
+        return Err(invalid("Program path must be canonical."));
     }
     let timeout = timeout_seconds.unwrap_or(30);
     if !(1..=MAX_TIMEOUT_SECONDS).contains(&timeout) {
@@ -180,13 +168,57 @@ fn read_bounded(
     })
 }
 
+// The literal "/" is required by dyld; it is NOT a recursive grant.
+const PROFILE: &str = r#"(version 1)
+(deny default)
+(allow process-exec (literal (param "BIN")))
+(allow file-map-executable file-read* (literal "/") (literal (param "BIN"))
+    (subpath "/usr/lib") (subpath "/System/Library"))"#;
+
+fn snapshot(root: &Path, program: &str, args: &[String]) -> Result<Option<String>, String> {
+    match program {
+        "/bin/echo" | "/bin/sleep" => Ok(None),
+        _ => crate::workspace::read_file(root, &args[0]).map(Some),
+    }
+}
+
+fn binding(
+    program: &str,
+    args: &[String],
+    timeout: u64,
+    input: Option<&str>,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&(program, program_digest(program)?, args, timeout, input))
+        .map_err(|_| invalid("Cannot bind command."))?;
+    Ok(crate::policy::hex(&Sha256::digest(bytes)))
+}
+
+pub fn preview(
+    root: &Path,
+    program: &str,
+    args: &[String],
+    timeout: u64,
+) -> Result<(String, String), String> {
+    prepare(program, args, Some(timeout))?;
+    let input = snapshot(root, program, args)?;
+    let digest = binding(program, args, timeout, input.as_deref())?;
+    let mode = if input.is_some() {
+        "workspace file → stdin"
+    } else {
+        "argv"
+    };
+    Ok((format!("Sandbox · once · {timeout}s · no writes, network or subprocesses\n{program} · {mode}: {}\nSHA-256: {digest}", serde_json::json!(args)), digest))
+}
+
 /// Execute one prepared program. The child runs in a new process group; all
-/// exits after spawn terminate the group before returning.
+/// filter input is a bounded, digest-bound snapshot, never a reopened path.
 pub fn run(
     root: &Path,
     program: &str,
     args: &[String],
     timeout_seconds: u64,
+    expected: &str,
     cancel: &AtomicBool,
 ) -> Result<Outcome, String> {
     if cancel.load(Ordering::Acquire) {
@@ -200,17 +232,28 @@ pub fn run(
             duration_ms: 0,
         });
     }
-    let mut command = Command::new(program);
+    prepare(program, args, Some(timeout_seconds))?;
+    let input = snapshot(root, program, args)?;
+    if binding(program, args, timeout_seconds, input.as_deref())? != expected {
+        return Err(invalid("Command or input changed. Review it again."));
+    }
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command.args(["-D", &format!("BIN={program}"), "-p", PROFILE, program]);
+    if input.is_none() {
+        command.args(args);
+    }
     command
-        .args(args)
-        .current_dir(root)
+        .current_dir("/")
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("LANG", "C.UTF-8")
         .env("LC_ALL", "C.UTF-8")
         .env("TERM", "dumb")
-        .env("HOME", root)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // SAFETY: setpgid is async-signal-safe in the child before exec.
@@ -229,6 +272,10 @@ pub fn run(
         .map_err(|error| format!("Could not start command: {}", error.kind()))?;
     let pid = child.id();
     let mut guard = GroupGuard { pid, armed: true };
+    let writer = input.map(|text| {
+        let mut stdin = child.stdin.take().expect("piped filter input");
+        std::thread::spawn(move || stdin.write_all(text.as_bytes()))
+    });
     let exceeded = Arc::new(AtomicBool::new(false));
     let out_thread = read_bounded(
         child.stdout.take().ok_or("Could not capture output.")?,
@@ -270,6 +317,10 @@ pub fn run(
         status = child.wait().ok();
     }
     guard.disarm();
+    if let Some(writer) = writer {
+        // head can close the pipe after its first ten lines.
+        let _ = writer.join();
+    }
     let (stdout, out_truncated) = out_thread.join().unwrap_or_default();
     let (stderr, err_truncated) = err_thread.join().unwrap_or_default();
     let truncated = out_truncated || err_truncated || overflow;
@@ -291,6 +342,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_unrestricted_fallback() {
+        assert!(prepare("/bin/sh", &[], None).is_err());
+        assert!(prepare("/usr/bin/env", &[], None).is_err());
+        if !cfg!(target_os = "macos") {
+            assert!(prepare("/bin/echo", &[], None).is_err());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn direct_command_has_clean_environment_and_bounded_output() {
         let dir = std::env::temp_dir().join(format!(
             "mars-exec-{}-{}",
@@ -307,7 +368,8 @@ mod tests {
             prepare(echo.to_str().unwrap(), &["hello".into()], Some(2)).unwrap();
         assert!(args.len() == 1 && timeout == 2);
         let cancel = AtomicBool::new(false);
-        let out = run(&dir, &program, &args, timeout, &cancel).unwrap();
+        let (_, digest) = preview(&dir, &program, &args, timeout).unwrap();
+        let out = run(&dir, &program, &args, timeout, &digest, &cancel).unwrap();
         assert_eq!(out.exit_code, Some(0));
         assert_eq!(out.stdout.trim(), "hello");
         assert!(!out.timed_out && !out.cancelled && !out.truncated);
@@ -320,9 +382,37 @@ mod tests {
         let sleep_bin = std::fs::canonicalize("/bin/sleep").unwrap();
         let (sleep, args, _) =
             prepare(sleep_bin.to_str().unwrap(), &["30".into()], Some(30)).unwrap();
-        cancel.store(true, Ordering::Release);
-        let stopped = run(&dir, &sleep, &args, 30, &cancel).unwrap();
+        let (_, digest) = preview(&dir, &sleep, &args, 30).unwrap();
+        let stopped = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                cancel.store(true, Ordering::Release);
+            });
+            run(&dir, &sleep, &args, 30, &digest, &cancel).unwrap()
+        });
         assert!(stopped.cancelled && stopped.duration_ms < 2000);
+        cancel.store(false, Ordering::Release);
+        let args = ["note.txt".to_string()];
+        let file = dir.join("note.txt");
+        std::fs::write(&file, "test\n").unwrap();
+        let (_, digest) = preview(&dir, "/bin/cat", &args, 2).unwrap();
+        assert_eq!(
+            run(&dir, "/bin/cat", &args, 2, &digest, &cancel)
+                .unwrap()
+                .stdout,
+            "test\n"
+        );
+        std::fs::write(&file, "changed").unwrap();
+        assert!(run(&dir, "/bin/cat", &args, 2, &digest, &cancel).is_err());
+        assert!(preview(&dir, "/bin/cat", &[".env".into()], 2).is_err());
+        for bin in ["/bin/cat", "/usr/bin/touch"] {
+            let blocked = Command::new("/usr/bin/sandbox-exec")
+                .args(["-D", &format!("BIN={bin}"), "-p", PROFILE, bin])
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(!blocked.status.success() && blocked.stdout.is_empty());
+        }
         // Approval digests bind exact program bytes and change with content.
         let script = dir.join("tool.bin");
         std::fs::write(&script, b"one").unwrap();

@@ -113,10 +113,8 @@ impl ToolCall {
 impl ToolResult {
     pub fn bounded(mut self) -> Self {
         if self.content.len() > MAX_TOOL_RESULT_BYTES {
-            self.content.truncate(MAX_TOOL_RESULT_BYTES);
-            while !self.content.is_char_boundary(self.content.len()) {
-                self.content.pop();
-            }
+            self.content
+                .truncate(self.content.floor_char_boundary(MAX_TOOL_RESULT_BYTES));
             self.content.push_str("\n[result truncated]");
             self.is_error = true;
         }
@@ -193,7 +191,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "run_command".into(),
-            description: "Run one executable directly inside the workspace with no shell, sanitized environment, bounded output and a timeout. Requires explicit approval.".into(),
+            description: "macOS sandbox, approval per call. /usr/bin/wc, /usr/bin/head, /usr/bin/tail or /bin/cat take exactly one workspace-relative text file as input via stdin. /bin/echo takes text, /bin/sleep takes integer seconds. No writes, network, shell or subprocesses.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

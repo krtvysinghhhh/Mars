@@ -550,6 +550,15 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                         .collect::<Vec<_>>())
                 );
             } else {
+                if let ("resume" | "approve" | "deny", [run, ..]) = (*sub, rest) {
+                    let db = storage(path, private)?;
+                    let saved = db.agent_get(p, s, run)
+                        .map_err(|_| "Agent state is unavailable.")?
+                        .ok_or("Agent run not found.")?;
+                    if saved.provider != *provider || saved.model != *model {
+                        return Err("Select the original agent provider and model before continuing.".into());
+                    }
+                }
                 let outcome: Result<mars_core::agent::Report, String> = match (*sub, rest) {
                     ("start", [workspace]) => build().and_then(|endpoint| {
                         let key = credential(provider, &endpoint, piped)?;

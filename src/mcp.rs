@@ -126,7 +126,7 @@ impl StdioClient {
                 }
             }
         });
-        let (line_tx, line_rx) = mpsc::channel();
+        let (line_tx, line_rx) = mpsc::sync_channel(2);
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -237,9 +237,7 @@ impl StdioClient {
                 "clientInfo": {"name": "mars", "version": "0.1.0"}
             }),
         )?;
-        if !result.is_object() {
-            return Err(invalid("Malformed MCP initialize response."));
-        }
+        negotiate(&result)?;
         self.notify("notifications/initialized")?;
         Ok(())
     }
@@ -388,6 +386,15 @@ fn http_post(
     })
 }
 
+fn negotiate(result: &Value) -> Result<(), String> {
+    if result["protocolVersion"] != "2024-11-05" || !result["capabilities"]["tools"].is_object() {
+        return Err(invalid(
+            "MCP server did not negotiate the supported tools protocol.",
+        ));
+    }
+    Ok(())
+}
+
 fn http_initialize(target: &str, deadline: Instant) -> Result<(), String> {
     let result = http_post(
         target,
@@ -401,9 +408,7 @@ fn http_initialize(target: &str, deadline: Instant) -> Result<(), String> {
         1,
         deadline,
     )?;
-    if !result.is_object() {
-        return Err(invalid("Malformed MCP initialize response."));
-    }
+    negotiate(&result)?;
     let _ = http_post(
         target,
         &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -531,7 +536,7 @@ pub fn definitions(store: &Store, project: &str, root: &Path) -> Vec<ToolDefinit
             _ => continue,
         }
         for tool in found {
-            if out.len() >= 64 {
+            if out.len() >= 32 - tools::definitions().len() {
                 break;
             }
             if let Some(definition) = definition(&server.name, &tool) {
@@ -595,10 +600,7 @@ fn format_result(result: &Value) -> Result<String, String> {
     let mut text = parts.join("\n");
     let mut truncated = false;
     if text.len() > tools::MAX_TOOL_RESULT_BYTES {
-        text.truncate(tools::MAX_TOOL_RESULT_BYTES);
-        while !text.is_char_boundary(text.len()) {
-            text.pop();
-        }
+        text.truncate(text.floor_char_boundary(tools::MAX_TOOL_RESULT_BYTES));
         text.push_str("\n[result truncated]");
         truncated = true;
     }
@@ -611,8 +613,7 @@ fn format_result(result: &Value) -> Result<String, String> {
 
 /// Invoke one enabled MCP tool with validated JSON arguments.
 pub fn call_tool(
-    store: &Store,
-    project: &str,
+    server: crate::store::agent::McpConfigRow,
     root: &Path,
     tool: &str,
     arguments: &Value,
@@ -620,8 +621,7 @@ pub fn call_tool(
     if !arguments.is_object() {
         return Err("MCP arguments must be a JSON object.".into());
     }
-    let (_, name, transport, target, args) =
-        owner(store, project, tool)?.ok_or_else(|| "MCP tool is not available.".to_string())?;
+    let (_, name, transport, target, args) = server;
     let raw_tool = tool
         .strip_prefix(&format!("mcp__{name}__"))
         .ok_or_else(|| "MCP tool is not available.".to_string())?;
@@ -657,7 +657,7 @@ pub fn validate_config(
     target: &str,
     args: &str,
 ) -> Result<String, String> {
-    if !tools::valid_name(name) || name.len() > 32 {
+    if !tools::valid_name(name) || name.len() > 32 || name.contains("__") || name.ends_with('_') {
         return Err("Invalid MCP server name.".into());
     }
     if target.is_empty() || target.len() > 4096 || target.contains('\0') {
@@ -679,5 +679,27 @@ pub fn validate_config(
             Ok("[]".into())
         }
         _ => Err("Unsupported MCP transport.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn requires_tools_and_supported_version() {
+        let mut response = json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}}});
+        assert!(negotiate(&response).is_ok());
+        response["capabilities"] = json!({});
+        assert!(negotiate(&response).is_err());
+        assert!(
+            negotiate(&json!({"protocolVersion":"future","capabilities":{"tools":{}}})).is_err()
+        );
+        assert!(validate_config("one__two", "http", "http://localhost:9999", "[]").is_err());
+        let text = "€".repeat(100000);
+        assert!(
+            format_result(&json!({"content":[{"type":"text","text":text}]}))
+                .unwrap_err()
+                .ends_with("[result truncated]")
+        );
     }
 }
