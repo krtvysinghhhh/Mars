@@ -1,10 +1,10 @@
 """Hosted Mac only. Exercise two independent Swift processes and disposable items."""
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import uuid
+from pathlib import Path
 
 
 def check(binary):

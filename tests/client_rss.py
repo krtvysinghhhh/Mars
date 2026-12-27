@@ -1,10 +1,10 @@
 """RSS accounting and evidence boundaries."""
-from pathlib import Path
 import sys
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from client_rss import LIMIT, snapshot, summarize, tree_sample, tree_report
+from client_rss import LIMIT, snapshot, summarize, tree_report, tree_sample
 
 
 class Accounting(unittest.TestCase):

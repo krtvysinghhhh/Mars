@@ -26,7 +26,7 @@ def setup(path):
     return db
 
 def find(db, project, term):
-    return db.execute(SEARCH, dict(project=project, query=term)).fetchall()
+    return db.execute(SEARCH, {'project': project, 'query': term}).fetchall()
 
 class Storage(unittest.TestCase):
     def setUp(self):
@@ -66,8 +66,8 @@ def bench():
         try:
             with db:
                 db.executemany(INSERT, (('a','user',f'item{i} group{i%1000} '+ 'sample '*30) for i in range(100000)))
-            result = dict(system=platform.system(),arch=platform.machine(),sqlite=sqlite3.sqlite_version,
-                          rows=100000,samples=200,unit='ms')
+            result = {'system': platform.system(),'arch': platform.machine(),'sqlite': sqlite3.sqlite_version,
+                          'rows': 100000,'samples': 200,'unit': 'ms'}
             for name, query, expected in [('page',lambda i: db.execute(PAGE,('a',100001-i*50)).fetchall(),50),
                                           ('search',lambda i: find(db,'a',f'group{i}'),50)]:
                 times = []
@@ -78,7 +78,7 @@ def bench():
                     if len(rows)!=expected:
                         raise RuntimeError('Unexpected result count')
                 times.sort()
-                result[name] = dict(p50=times[99],p95=times[189],maximum=times[-1])
+                result[name] = {'p50': times[99],'p95': times[189],'maximum': times[-1]}
             print(json.dumps(result,indent=2))
         finally:
             db.close()

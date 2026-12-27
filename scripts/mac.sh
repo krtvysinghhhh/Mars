@@ -17,6 +17,8 @@ xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O macos/Ex
 cp target/release/mars-core target/release/mars-extract "$app/Contents/MacOS/"
 # Use the exact master artwork in the app UI and derive every icon size from it.
 cp "$logo" "$app/Contents/Resources/BrandMark.png"
+target/release/mars-core providers > target/release/Providers.json
+cp target/release/Providers.json "$app/Contents/Resources/"
 mkdir -p target/AppIcon.iconset
 for size in 16 32 64 128 256 512; do
   sips -z "$size" "$size" "$logo" --out "target/AppIcon.iconset/icon_${size}x${size}.png" >/dev/null
@@ -41,9 +43,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/Mars.swift -o "$app/Contents/MacOS/Mars"
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign - "$app/Contents/MacOS/mars-core"
-codesign --force --sign - "$app/Contents/MacOS/mars-extract"
-codesign --force --sign - "$app"
+identity=${MARS_SIGN_IDENTITY:--}
+codesign --force --sign "$identity" "$app/Contents/MacOS/mars-core"
+codesign --force --sign "$identity" "$app/Contents/MacOS/mars-extract"
+codesign --force --sign "$identity" "$app"
 codesign --verify --strict --deep "$app"
 
 # Keep the test entry point out of the app bundle.

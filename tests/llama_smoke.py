@@ -2,14 +2,14 @@
 import http.client
 import json
 import os
-from pathlib import Path
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
-server, model = map(lambda value: Path(value).resolve(strict=True), sys.argv[1:])
+server, model = (Path(value).resolve(strict=True) for value in sys.argv[1:])
 core = Path("target/release/mars-core").resolve(strict=True)
 key = os.urandom(32)
 

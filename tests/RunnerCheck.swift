@@ -14,12 +14,45 @@ struct RunnerCheck {
         precondition(VaultKey.normalize(VaultKey.hexString(keyBytes)) == keyBytes)
         precondition(VaultKey.normalize(Data(repeating: 43, count: 64)) == nil)
         precondition(VaultKey.normalize(Data(repeating: 48, count: 63)) == nil)
+        precondition(RouterAuthorization.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") ==
+                     "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        let callback = "GET /mars/session?code=test HTTP/1.1\r\nHost: localhost:1234\r\n\r\n"
+        precondition(RouterAuthorization.code(callback, port: 1234, state: "session") == "test")
+        precondition(RouterAuthorization.code(callback, port: 1234, state: "wrong") == nil)
+        precondition(RouterAuthorization.code(callback, port: 1235, state: "session") == nil)
+        let duplicate = callback.replacingOccurrences(of: "test", with: "test&code=two")
+        precondition(RouterAuthorization.code(duplicate, port: 1234, state: "session") == nil)
+        await checkRedemption()
+        let domain = "dev.mars.test." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: domain)!
+        defer { prefs.removePersistentDomain(forName: domain) }
+        prefs.set("fixture-model", forKey: "lastModel")
+        prefs.set("local|fixture-model,ollama|fixture-model-v2", forKey: "recentModels")
+        prefs.set("gemini|fixture-model|Work,openai|real", forKey: "mars.favoriteModels")
+        ModelRoute.cleanSelections(prefs)
+        precondition(prefs.string(forKey: "lastModel") == nil)
+        precondition(prefs.string(forKey: "recentModels") == "ollama|fixture-model-v2")
+        precondition(prefs.string(forKey: "mars.favoriteModels") == "openai|real")
+        let theme = MarsTheme(prefs: prefs)
+        theme.state.style = .custom
+        theme.palette.density = 1.2
+        theme.palette.glow = 0x1555FF
+        theme.state.style = .black
+        precondition(theme.palette.main == 0 && theme.palette.intensity == 0)
+        theme.state.style = .custom
+        let restored = MarsTheme(prefs: prefs)
+        precondition(restored.spacing == 1.2 && restored.palette.glow == 0x1555FF)
+        precondition(Set(ModelRoute.cloud).count == ModelRoute.cloud.count && ModelRoute.cloud.contains("gemini"))
         if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--bonsai" {
             try await bonsai(port: CommandLine.arguments[2], model: CommandLine.arguments[3])
             return
         }
         if CommandLine.arguments.contains("--snapshots") {
             try await snapshots()
+            return
+        }
+        if CommandLine.arguments.contains("--footprint") {
+            try await footprint()
             return
         }
         let runner = Runner()
@@ -53,6 +86,8 @@ struct RunnerCheck {
         precondition(!CredentialKind.classify("Bearer " + sample).permits("openai"))
         precondition(ProviderAccount("local:8080", slot: .work) == nil)
         precondition(ProviderAccount("openai", slot: .primary)?.address == "openai")
+        precondition(ProviderAccount.savedSlots("gemini", in: ["account.v1|Work|gemini"]) == [.work])
+        precondition(ProviderAccount.savedSlots("gemini", in: ["catalog.v1|gemini"]).isEmpty)
         runner.run(["models", "openai", "details"], cloud: "openai", candidate: "gsk_" + sample)
         precondition(!runner.active && !runner.errorText.isEmpty && !runner.errorText.contains(sample))
         runner.run(["ask", "openai", "fixture"], cloud: "openai", candidate: sample)
@@ -345,18 +380,17 @@ struct RunnerCheck {
         precondition(runner.matches == nil && runner.output.hasPrefix("Session removed"))
         // Deterministic native-composer submission: host the real workspace,
         // let onAppear prime the composer state, and run the real send handler.
-        UserDefaults.standard.set(provider, forKey: "lastProvider")
+        UserDefaults.standard.setVolatileDomain(["lastProvider": provider], forName: UserDefaults.argumentDomain)
         Workspace.composerProbe = ("composer probe", provider, "fixture", file, "personal", "first")
         let workspace = Workspace(home: dir)
         let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 920, height: 620),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.alphaValue = 0.01
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
         let hosting = NSHostingView(rootView: workspace)
         hosting.frame = NSRect(x: 0, y: 0, width: 920, height: 620)
         window.contentView = hosting
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        NSApp.setActivationPolicy(.prohibited)
         hosting.layoutSubtreeIfNeeded()
         for _ in 0..<200 {
             if Workspace.composerProbeRunner?.timeline.count == 2 || Workspace.composerProbeRunner?.output == "reply 🌙" { break }
@@ -449,6 +483,77 @@ struct RunnerCheck {
 
 // Hosted, disposable view capture. No existing user profile, providers or files.
 extension RunnerCheck {
+    @MainActor static weak var mountedRunner: Runner?
+    @MainActor static func footprint() async throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        app.finishLaunching()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: Workspace(home: root))
+        window.contentView = view
+        for phase in ["idle", "light", "dark", "resized"] {
+            let dark = phase == "dark"
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.setContentSize(dark ? NSSize(width: 1280, height: 840) : NSSize(width: 920, height: 620))
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(nanoseconds: 400_000_000)
+            guard let runner = mountedRunner, !window.isVisible, !runner.active else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            precondition(runner.timeline.count == (phase == "idle" ? 0 : 1000))
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            precondition(result == KERN_SUCCESS)
+            print("Offscreen physical footprint", phase, info.phys_footprint)
+            if phase == "idle" {
+                let rows: [[Any]] = (1...1000).map {
+                    [$0, $0.isMultiple(of: 2) ? "assistant" : "user", String(repeating: "Example **content**. ", count: 16), false]
+                }
+                let data = try JSONSerialization.data(withJSONObject: rows)
+                runner.timeline = try JSONDecoder().decode([Runner.TimelineMessage].self, from: data)
+            }
+        }
+    }
+
+    @MainActor static func checkRedemption() async {
+        let auth = RouterAuthorization()
+        var received = false
+        let key = "sk-or-v1-" + String(repeating: "Z", count: 16)
+        await auth.redeem("sample", verifier: "verification", transport: { request in
+            precondition(request.url?.absoluteString == "https://openrouter.ai/api/v1/auth/keys")
+            precondition(request.httpMethod == "POST")
+            let fields = try JSONDecoder().decode([String: String].self, from: request.httpBody!)
+            precondition(fields == ["code": "sample", "code_verifier": "verification", "code_challenge_method": "S256"])
+            return try JSONEncoder().encode(["key": key])
+        }, connected: { received = $0 == key }).value
+        precondition(received && !auth.active && auth.error.isEmpty)
+        for body in [Data("{}".utf8), Data(repeating: 32, count: 16385)] {
+            await auth.redeem("sample", verifier: "verification", transport: { _ in body },
+                              connected: { _ in fatalError("Invalid response accepted") }).value
+            precondition(!auth.active && !auth.error.isEmpty)
+        }
+        await auth.redeem("sample", verifier: "verification", transport: { _ in throw URLError(.timedOut) },
+                          connected: { _ in fatalError("Timeout accepted") }).value
+        precondition(!auth.active && !auth.error.isEmpty)
+        let task = auth.redeem("sample", verifier: "verification", transport: { _ in
+            fatalError("Cancelled exchange ran")
+        }, connected: { _ in fatalError("Cancelled response accepted") })
+        auth.cancel()
+        await task.value
+        precondition(!auth.active && auth.error.isEmpty)
+    }
+
     @MainActor static func populate(_ runner: Runner) {
         let sessions = #"[["first","SwiftUI split view focus",true,false,2],["test","Keychain permissions",true,false,3],["design","Reading preferences",false,false,4],["build","Build diagnostics",false,false,6],["old","Earlier experiment",false,true,2]]"#
         let timeline = #"""
@@ -475,7 +580,6 @@ extension RunnerCheck {
                 .environment(\.colorScheme, dark ? .dark : .light)
                 .frame(width: size.width, height: size.height))
             window.contentView = view
-            window.orderFrontRegardless()
             try await Task.sleep(nanoseconds: 600_000_000)
             view.layoutSubtreeIfNeeded()
             view.displayIfNeeded()

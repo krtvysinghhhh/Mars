@@ -4,9 +4,17 @@ use std::{collections::BTreeMap, time::Duration};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const OPENROUTER_MODELS: &str = "https://openrouter.ai/api/v1/models";
+const COHERE_MODELS: &str = "https://api.cohere.com/v1/models?endpoint=chat";
+const OPENCODE_MODELS: &str = "https://opencode.ai/inference/v1/models";
 
 impl Endpoint {
     fn catalog_url(&self) -> Result<String, Error> {
+        if self.url == "https://opencode.ai/inference/openai/v1/chat/completions" {
+            return Ok(OPENCODE_MODELS.into());
+        }
+        if self.url == "https://api.cohere.ai/compatibility/v1/chat/completions" {
+            return Ok(COHERE_MODELS.into());
+        }
         let prefix = match self.format {
             Format::Responses => self.url.strip_suffix("/responses"),
             Format::Chat => self.url.strip_suffix("/chat/completions"),
@@ -31,11 +39,19 @@ impl Endpoint {
         Ok(endpoint.discover(None)?.into_keys().collect())
     }
 
+    pub fn public_opencode_ids() -> Result<Vec<String>, Error> {
+        let endpoint = Self::named("opencode", "catalog")?;
+        Ok(endpoint.discover(None)?.into_keys().collect())
+    }
+
     fn discover(&self, key: Option<&str>) -> Result<BTreeMap<String, Value>, Error> {
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         Self::runtime()?.block_on(async {
             let url = self.catalog_url()?;
-            if key.is_none() && url != OPENROUTER_MODELS {
+            if url == OPENCODE_MODELS && key.is_some() {
+                return Err(Error::Invalid);
+            }
+            if key.is_none() && url != OPENROUTER_MODELS && url != OPENCODE_MODELS {
                 return Err(Error::Invalid);
             }
             // OpenRouter's model list is public. Check the selected key at the
@@ -50,6 +66,13 @@ impl Endpoint {
                     return Err(Error::Protocol);
                 }
             }
+            // Gemini defaults to only 50 records; keep pageSize fixed for
+            // every cursor and avoid exhausting the bounded page budget.
+            let url = if self.format == Format::Gemini {
+                format!("{url}?pageSize=100")
+            } else {
+                url
+            };
             let mut pages = Pages::default();
             let mut next = Some(url.clone());
             let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -71,6 +94,7 @@ impl Endpoint {
         let req = client()?.get(url).timeout(Duration::from_secs(15));
         match key {
             Some(key) => self.authenticate(req, key),
+            None if url == OPENCODE_MODELS => Ok(req),
             None if url.split('?').next() == Some(OPENROUTER_MODELS) => Ok(req),
             None => Err(Error::Invalid),
         }
@@ -149,7 +173,31 @@ impl Pages {
         if self.bytes > MAX_BYTES * 2 {
             return Err(Error::Oversize);
         }
-        let body: Value = serde_json::from_slice(data).map_err(|_| Error::Protocol)?;
+        let mut body: Value = serde_json::from_slice(data).map_err(|_| Error::Protocol)?;
+        if base == OPENCODE_MODELS {
+            // Console exposes several incompatible APIs. The public metadata
+            // may select rows but must never control the destination.
+            let rows = body["data"].as_array_mut().ok_or(Error::Protocol)?;
+            rows.retain(|row| {
+                row["type"] == "chat"
+                    && row["api"]["chat-completions"]["base_url"]
+                        == "https://opencode.ai/inference/openai/v1"
+            });
+        }
+        if base == COHERE_MODELS {
+            let rows = body["models"].as_array().ok_or(Error::Protocol)?;
+            if rows.len() > 1000 {
+                return Err(Error::Oversize);
+            }
+            body["data"] = Value::Array(
+                rows.iter()
+                    .filter_map(|row| {
+                        let name = row["name"].as_str()?;
+                        Some(serde_json::json!({"id":name, "context_length":row["context_length"]}))
+                    })
+                    .collect(),
+            );
+        }
         for (id, info) in records(format, &body)? {
             self.models.entry(id).or_insert(info);
             if self.models.len() > 1024 {
@@ -157,6 +205,11 @@ impl Pages {
             }
         }
         let (field, token) = match format {
+            Format::Chat if base == COHERE_MODELS => match &body["next_page_token"] {
+                Value::Null => return Ok(None),
+                Value::String(s) if s.is_empty() => return Ok(None),
+                token => ("page_token", token),
+            },
             // Follow only explicit cursor metadata. Never trust a server-
             // supplied next URL with the selected provider credential.
             Format::Chat | Format::Responses => match &body["has_more"] {
@@ -188,6 +241,66 @@ impl Pages {
         let mut next = reqwest::Url::parse(base).map_err(|_| Error::Invalid)?;
         next.query_pairs_mut().append_pair(field, cursor);
         Ok(Some(next.into()))
+    }
+}
+
+#[test]
+fn console_public_chat_catalog_excludes_other_protocols() {
+    let mut pages = Pages::default();
+    let data = br#"{"data":[{"id":"one","type":"chat","api":{"chat-completions":{"base_url":"https://opencode.ai/inference/openai/v1"}}},
+        {"id":"two","type":"chat","api":{"messages":{}}},{"id":"three","type":"speech"}]}"#;
+    pages.add(Format::Chat, data, OPENCODE_MODELS).unwrap();
+    assert_eq!(pages.models.into_keys().collect::<Vec<_>>(), ["one"]);
+    let endpoint = Endpoint::named("opencode", "catalog").unwrap();
+    assert!(endpoint.model_info("not-a-real-key").is_err());
+}
+
+#[test]
+fn cohere_uses_the_chat_catalog_and_preserves_its_filter() {
+    let endpoint = Endpoint::named("cohere", "catalog").unwrap();
+    let base = endpoint.catalog_url().unwrap();
+    let mut pages = Pages::default();
+    let first =
+        br#"{"models":[{"name":"command-r","context_length":128000},{}],"next_page_token":"a&b"}"#;
+    assert_eq!(
+        pages.add(endpoint.format, first, &base).unwrap().unwrap(),
+        "https://api.cohere.com/v1/models?endpoint=chat&page_token=a%26b"
+    );
+    assert_eq!(pages.models["command-r"]["context"], 128000);
+    assert_eq!(
+        Endpoint::named("sambanova", "catalog")
+            .unwrap()
+            .catalog_url()
+            .unwrap(),
+        "https://api.sambanova.ai/v1/models"
+    );
+}
+
+#[test]
+fn gemini_discovery_preserves_generation_models_across_sparse_pages() {
+    let endpoint = Endpoint::named("gemini", "catalog").unwrap();
+    let base = format!("{}?pageSize=100", endpoint.catalog_url().unwrap());
+    let mut pages = Pages::default();
+    let first = br#"{"models":[null,{},{"name":"models/embed","supportedGenerationMethods":["embedContent"]},
+        {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent","countTokens"],"inputTokenLimit":1048576},
+        {"name":"models/invalid/path","supportedGenerationMethods":["generateContent"]}],
+        "nextPageToken":"a+b/="}"#;
+    let next = pages.add(Format::Gemini, first, &base).unwrap().unwrap();
+    assert_eq!(next, format!("{base}&pageToken=a%2Bb%2F%3D"));
+    let last = br#"{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"],"outputTokenLimit":null}]}"#;
+    assert_eq!(pages.add(Format::Gemini, last, &base), Ok(None));
+    assert_eq!(pages.models.len(), 2);
+    assert_eq!(pages.models["gemini-2.5-flash"]["input"], 1048576);
+    assert_eq!(pages.models["gemini-2.5-pro"], serde_json::json!({}));
+    for id in pages.models.keys() {
+        let route = Endpoint::named("gemini", id).unwrap();
+        assert_eq!(
+            route.url,
+            format!(
+                "{}/{id}:streamGenerateContent?alt=sse",
+                endpoint.catalog_url().unwrap()
+            )
+        );
     }
 }
 

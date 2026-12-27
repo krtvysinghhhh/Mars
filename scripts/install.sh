@@ -126,6 +126,13 @@ if grep -Fxiq "$DEST/Contents/MacOS/Mars" <<<"$running" ||
     fail "quit Mars before installing"
 fi
 if [ -n "$original" ]; then
+    # An unset build variable must not downgrade a signed installation.
+    if codesign -dv "$original" 2>&1 | grep '^Authority=' >/dev/null; then
+        requirement=$(codesign -d -r- "$original" 2>&1 | sed -n 's/^designated => //p')
+        if [ -z "$requirement" ] || ! codesign --verify -R="$requirement" "$STAGE"; then
+            fail "signing requirement changed; set MARS_SIGN_IDENTITY to the original identity"
+        fi
+    fi
     # Copy rather than move into the backup path: Dock bookmarks must
     # never follow the original bundle's file ID into the rollback.
     mkdir "$WORK/copy"

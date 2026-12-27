@@ -3,6 +3,8 @@ import Darwin
 import Foundation
 import SwiftUI
 import Security
+import LocalAuthentication
+import Network
 import CryptoKit
 import UniformTypeIdentifiers
 
@@ -13,6 +15,44 @@ private enum KeyServices {
     #else
     static let namespace = "dev.mars"
     #endif
+
+    static func quiet(_ request: [String: Any]) -> [String: Any] {
+        var request = request
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        request[kSecUseAuthenticationContext as String] = context
+        return request
+    }
+
+    static func read(_ item: [String: Any], interactive: Bool = false) -> (OSStatus, Data?) {
+        var query = interactive ? item : quiet(item)
+        query[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return (status, result as? Data)
+    }
+
+    @MainActor static var pending: Task<Data?, Never>?
+    @MainActor static var pendingAccount: String?
+    @MainActor static func authorize(_ item: [String: Any]) async -> Data? {
+        #if MARS_RUNNER_TEST || MARS_UI_TEST
+        return nil
+        #else
+        guard let service = item[kSecAttrService as String] as? String,
+              let account = item[kSecAttrAccount as String] as? String else { return nil }
+        let address = service + "|" + account
+        if let pending { return pendingAccount == address ? await pending.value : nil }
+        guard NSApp.isActive else { return nil }
+        let request = Task.detached(priority: .userInitiated) { () -> Data? in
+            let (status, raw) = read(item, interactive: true)
+            return status == errSecSuccess ? raw : nil
+        }
+        pendingAccount = address
+        pending = request
+        defer { pending = nil; pendingAccount = nil }
+        return await request.value
+        #endif
+    }
 }
 
 enum Credentials {
@@ -32,7 +72,7 @@ enum Credentials {
         request[kSecReturnAttributes as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitAll
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        let status = SecItemCopyMatching(KeyServices.quiet(request) as CFDictionary, &result)
         if status == errSecItemNotFound { return [] }
         guard status == errSecSuccess, let rows = result as? [[String:Any]] else { return nil }
         return rows.compactMap { $0[kSecAttrAccount as String] as? String }
@@ -52,12 +92,12 @@ enum Credentials {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         return errSecInteractionNotAllowed
         #else
-        let search = query(name)
+        let search = KeyServices.quiet(query(name))
         if payload.isEmpty { return SecItemDelete(search as CFDictionary) }
         let value = [kSecValueData as String: payload]
         let status = SecItemUpdate(search as CFDictionary, value as CFDictionary)
         guard status == errSecItemNotFound else { return status }
-        var attributes = search.merging(value) { _, new in new }
+        var attributes = query(name).merging(value) { _, new in new }
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(attributes as CFDictionary, nil)
         #endif
@@ -70,17 +110,14 @@ enum Credentials {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         return nil
         #else
-        var q = query(name)
-        q[kSecReturnData as String] = true
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return data
+        let (status, data) = KeyServices.read(query(name))
+        return status == errSecSuccess ? data : nil
         #endif
     }
 }
 
 enum VaultKey {
+    static let unavailable = "Private storage is locked or its original key is unavailable."
     static var item: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: KeyServices.namespace + ".private-storage",
@@ -110,18 +147,48 @@ enum VaultKey {
         return Data(text.utf8)
     }
 
-    static func read(create: Bool) -> Data? {
+    @MainActor private static var cached: Data?
+    @MainActor private static var expiry: Task<Void, Never>?
+
+    @MainActor static func lock() {
+        expiry?.cancel()
+        cached = nil
+    }
+
+    @MainActor private static func remember(_ bytes: Data?) -> Data? {
+        #if !MARS_KEYCHAIN_TEST
+        if NSApp?.isActive == true, let bytes {
+            cached = bytes
+            expiry?.cancel()
+            expiry = Task {
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+                cached = nil
+            }
+        }
+        #endif
+        return bytes
+    }
+
+    @MainActor static func authorize() async -> Bool {
+        #if MARS_RUNNER_TEST || MARS_UI_TEST
+        return false
+        #else
+        if cached != nil { return true }
+        let raw = await KeyServices.authorize(item)
+        return remember(raw.flatMap(normalize)) != nil
+        #endif
+    }
+
+    @MainActor static func read(create: Bool) -> Data? {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         // Test builds never touch this Mac's Keychain.
         return Data(repeating: 35, count: 32)
         #else
-        var query = item
-        query[kSecReturnData as String] = true
-        var value: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &value)
+        if let cached { return cached }
+        guard KeyServices.pending == nil else { return nil }
+        let (status, value) = KeyServices.read(item)
         if status == errSecSuccess {
-            guard let raw = value as? Data else { return nil }
-            return Self.normalize(raw)
+            return remember(value.flatMap(normalize))
         }
         guard create && status == errSecItemNotFound else { return nil }
         var bytes = Data(count: 32)
@@ -131,7 +198,7 @@ enum VaultKey {
         guard generated == errSecSuccess else { return nil }
         var record = item
         record[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        record[kSecValueData as String] = Self.hexString(bytes)
+        record[kSecValueData as String] = bytes
         let added = SecItemAdd(record as CFDictionary, nil)
         guard added == errSecSuccess || added == errSecDuplicateItem else { return nil }
         // Verify retrieval before using the key. Never replace an existing key.
@@ -157,6 +224,12 @@ struct ProviderAccount: Equatable, Hashable {
         self.slot = slot
     }
     var address: String { slot == .primary ? provider : "account.v1|" + slot.rawValue + "|" + provider }
+    static func savedSlots(_ route: String, in addresses: Set<String>) -> [Slot] {
+        Slot.allCases.filter { slot in
+            guard let account = Self(route, slot: slot) else { return false }
+            return addresses.contains(account.address)
+        }
+    }
     static func grouped(_ names: [String]) -> [(String, [Self])] {
         let accounts = names.compactMap { name -> Self? in
             let parts = name.components(separatedBy: "|")
@@ -179,6 +252,179 @@ struct ProviderAccount: Equatable, Hashable {
             _ = Credentials.store(catalog, Data())
         }
         return status
+    }
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+// OpenRouter exchanges a single-use code for an API key, not a refresh token.
+// The unguessable callback path binds the response to this browser session.
+@MainActor final class RouterAuthorization: ObservableObject {
+    @Published private(set) var active = false
+    @Published private(set) var error = ""
+    private var listener: NWListener?
+    private var deadline: Task<Void, Never>?
+    private var exchange: Task<Void, Never>?
+    private var clients = [NWConnection]()
+
+    private static func encode(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+    static func challenge(_ verifier: String) -> String {
+        encode(Data(SHA256.hash(data: Data(verifier.utf8))))
+    }
+    private static func random() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else {
+            throw URLError(.cannotCreateFile)
+        }
+        return encode(Data(bytes))
+    }
+    static func code(_ request: String, port: UInt16, state: String) -> String? {
+        let lines = request.components(separatedBy: "\r\n")
+        guard let line = lines.first, request.contains("\r\n\r\n") else { return nil }
+        let fields = line.components(separatedBy: " ")
+        let hosts = lines.dropFirst().filter { $0.lowercased().hasPrefix("host:") }
+        guard fields.count == 3, fields[0] == "GET", fields[2] == "HTTP/1.1",
+              hosts.count == 1, hosts.first?.lowercased() == "host: localhost:\(port)",
+              fields[1].hasPrefix("/mars/\(state)?"),
+              let url = URLComponents(string: fields[1]), url.fragment == nil,
+              let items = url.queryItems, items.count == 1, items[0].name == "code",
+              let code = items[0].value, code.utf8.count <= 2048, Credentials.valid(code) else { return nil }
+        return code
+    }
+    func cancel(_ reason: String = "") {
+        deadline?.cancel()
+        exchange?.cancel()
+        listener?.cancel()
+        listener = nil
+        clients.forEach { $0.cancel() }
+        clients.removeAll()
+        active = false
+        error = reason
+    }
+    func start(connected: @escaping (String) -> Void) {
+        guard !active else { return }
+        do {
+            let verifier = try Self.random(), state = try Self.random()
+            let parameters = NWParameters.tcp
+            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+            let server = try NWListener(using: parameters)
+            listener = server
+            active = true
+            error = ""
+            deadline = Task { [weak self] in
+                do { try await Task.sleep(nanoseconds: 180_000_000_000) } catch { return }
+                self?.cancel("Sign-in timed out.")
+            }
+            server.stateUpdateHandler = { [weak self, weak server] status in
+                MainActor.assumeIsolated {
+                guard let self, let server, self.listener === server else { return }
+                if case .failed = status { self.cancel("Cannot open local callback."); return }
+                guard case .ready = status, let port = server.port else { return }
+                var url = URLComponents(string: "https://openrouter.ai/auth")
+                url?.queryItems = [
+                    URLQueryItem(name: "callback_url", value: "http://localhost:\(port.rawValue)/mars/\(state)"),
+                    URLQueryItem(name: "code_challenge", value: Self.challenge(verifier)),
+                    URLQueryItem(name: "code_challenge_method", value: "S256")
+                ]
+                guard let target = url?.url, NSWorkspace.shared.open(target) else {
+                    self.cancel("Cannot open the browser."); return
+                }
+                }
+            }
+            server.newConnectionHandler = { [weak self, weak server] client in
+                MainActor.assumeIsolated {
+                guard let self, let server, self.listener === server, let port = server.port,
+                      self.clients.count < 6 else { client.cancel(); return }
+                self.clients.append(client)
+                client.start(queue: .main)
+                self.receive(client, server: server, port: port.rawValue, state: state) { [weak self] code in
+                    self?.redeem(code, verifier: verifier, connected: connected)
+                }
+                }
+            }
+            server.start(queue: .main)
+        } catch { cancel("Cannot start secure sign-in.") }
+    }
+    private func receive(_ client: NWConnection, server: NWListener, port: UInt16, state: String,
+                         buffer: Data = Data(), completion: @escaping (String) -> Void) {
+        let remaining = 8192 - buffer.count
+        client.receive(minimumIncompleteLength: 1, maximumLength: remaining) { [weak self] data, _, done, error in
+            MainActor.assumeIsolated {
+            guard let self, self.listener === server, let data, error == nil else { client.cancel(); return }
+            let bytes = buffer + data
+            if !done && bytes.count < 8192 && bytes.range(of: Data("\r\n\r\n".utf8)) == nil {
+                self.receive(client, server: server, port: port, state: state, buffer: bytes, completion: completion)
+                return
+            }
+            guard let request = String(data: bytes, encoding: .utf8),
+                  let code = Self.code(request, port: port, state: state) else {
+                client.cancel(); return
+            }
+            self.listener = nil
+            server.cancel()
+            let reply = "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n"
+                + "Content-Type: text/plain\r\nConnection: close\r\n\r\nReturn to Mars to finish connecting."
+            client.send(content: Data(reply.utf8), completion: .contentProcessed { _ in client.cancel() })
+            completion(code)
+            }
+        }
+    }
+    private static func send(_ request: URLRequest) async throws -> Data {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 20
+        let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 16384 else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
+        return data
+    }
+    @discardableResult
+    func redeem(_ code: String, verifier: String,
+                transport: @escaping (URLRequest) async throws -> Data = RouterAuthorization.send,
+                connected: @escaping (String) -> Void) -> Task<Void, Never> {
+        active = true
+        let task = Task {
+            do {
+                try Task.checkCancellation()
+                var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/auth/keys")!)
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONEncoder().encode([
+                    "code": code, "code_verifier": verifier, "code_challenge_method": "S256"
+                ])
+                let data = try await transport(request)
+                guard data.count <= 16384 else { throw URLError(.dataLengthExceedsMaximum) }
+                struct Reply: Decodable { let key: String }
+                let key = try JSONDecoder().decode(Reply.self, from: data).key
+                guard CredentialKind.classify(key).permits("openrouter") else { throw URLError(.badServerResponse) }
+                try Task.checkCancellation()
+                cancel()
+                connected(key)
+            } catch {
+                if !Task.isCancelled { cancel("Sign-in failed. Retry or use an API key.") }
+            }
+        }
+        exchange = task
+        return task
     }
 }
 
@@ -213,7 +459,25 @@ enum CredentialKind: Equatable {
 }
 
 enum ModelRoute {
-    static let cloud = ["anthropic","openai","openai-responses","gemini","xai","groq","deepseek","mistral","openrouter","together","fireworks","huggingface","cerebras","nvidia","perplexity","perplexity-orchestrator"]
+    struct Definition: Decodable {
+        let id, name, discovery: String
+        let pkce: Bool
+    }
+    static let definitions: [Definition] = {
+        #if MARS_RUNNER_TEST || MARS_KEYCHAIN_TEST
+        let url = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+            .appendingPathComponent("Providers.json")
+        #else
+        guard let url = Bundle.main.url(forResource: "Providers", withExtension: "json") else { return [] }
+        #endif
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([Definition].self, from: data)) ?? []
+    }()
+    static let cloud = definitions.map(\.id)
+    static func display(_ id: String) -> String {
+        definitions.first { $0.id == id }?.name ??
+            ["local": "llama.cpp", "ollama": "Ollama", "lmstudio": "LM Studio"][id] ?? id
+    }
     static func hint(_ secret: String) -> String? {
         if case .suggested(let provider) = CredentialKind.classify(secret) { return provider }
         return nil
@@ -246,19 +510,41 @@ enum ModelRoute {
     }
 
     static func remember(_ route: String, _ model: String, slot: ProviderAccount.Slot) {
+        #if !MARS_RUNNER_TEST && !MARS_UI_TEST && !MARS_KEYCHAIN_TEST
         guard validModel(model) else { return }
         let prefs = UserDefaults.standard
         prefs.set(route, forKey: "lastProvider")
         prefs.set(model, forKey: "lastModel")
         prefs.set(slot.rawValue, forKey: "lastSlot")
+        #endif
     }
     static var defaultSlot: ProviderAccount.Slot {
         ProviderAccount.Slot(rawValue: UserDefaults.standard.string(forKey: "lastSlot") ?? "") ?? .primary
     }
     static func validModel(_ id: String) -> Bool {
+        #if !MARS_RUNNER_TEST && !MARS_UI_TEST && !MARS_KEYCHAIN_TEST
+        if isFixture(id) { return false }
+        #endif
         let sensitive = ["sk-", "AIza", "eyJ", "gsk_", "hf_", "nvapi-", "csk-", "pplx-", "xai-"]
         return (1...256).contains(id.utf8.count) && !sensitive.contains(where: { id.hasPrefix($0) }) && !id.contains("..")
             && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || "-_.:/".utf8.contains($0) }
+    }
+    static func isFixture(_ id: String) -> Bool {
+        id.lowercased() == ["fixture", "model"].joined(separator: "-")
+    }
+    static func cleanSelections(_ prefs: UserDefaults) {
+        if let id = prefs.string(forKey: "lastModel"), isFixture(id) {
+            prefs.removeObject(forKey: "lastModel")
+        }
+        for field in ["recentModels", "mars.favoriteModels"] {
+            guard let value = prefs.string(forKey: field) else { continue }
+            let entries = value.components(separatedBy: ",").filter { entry in
+                let fields = entry.contains("|") ? entry.components(separatedBy: "|") : recent(entry)
+                return fields.count < 2 || !isFixture(fields[1])
+            }
+            let cleaned = entries.joined(separator: ",")
+            if cleaned != value { prefs.set(cleaned, forKey: field) }
+        }
     }
     static func loopback(_ value: String) -> String? {
         guard let port = UInt16(value), port != 0, String(port) == value else { return nil }
@@ -613,9 +899,10 @@ final class Runner: ObservableObject {
         static func read(_ account: ProviderAccount) -> Snapshot? {
             guard let data = Credentials.data(account.catalog), data.count <= 524288,
                   let saved = try? JSONDecoder().decode(Self.self, from: data),
-                  saved.records.count <= 4096, saved.records.keys.allSatisfy(ModelRoute.validModel),
+                  saved.records.count <= 4096,
                   let key = Credentials.get(account.address), saved.binding == digest(key) else { return nil }
-            return saved
+            return Snapshot(binding: saved.binding, records: saved.records.filter { ModelRoute.validModel($0.key) },
+                            fetched: saved.fetched)
         }
     }
     struct CloudConsent {
@@ -634,6 +921,10 @@ final class Runner: ObservableObject {
     @Published var catalogStatus = ""
     @Published var reasoningEffort = ""
     @Published var catalogAccount: ProviderAccount?
+    @Published private var lastStream: String?
+    func verifiedSelection(_ route: String, _ id: String) -> Bool {
+        !id.isEmpty && lastStream == ModelRoute.entry(route, id, slot)
+    }
     func restoreModels(_ provider: String) {
         guard !active else { return }
         clearCatalog()
@@ -728,6 +1019,7 @@ final class Runner: ObservableObject {
     @Published var modelInfo: [String:ModelInfo] = [:]
     @Published var models: [String] = []
     func clearCatalog() {
+        lastStream = nil
         catalogStatus = ""
         reasoningEffort = ""
         catalogAccount = nil
@@ -897,7 +1189,7 @@ final class Runner: ObservableObject {
 
     func run(_ args: [String], input: String = "", cloud: String? = nil, candidate: String? = nil, consent: CloudConsent? = nil, images: [StagedImage] = []) {
         guard !active, input.utf8.count <= 262144 else { return }
-        let publicCatalog = args == ["models", "openrouter", "public"]
+        let publicCatalog = args == ["models", "openrouter", "public"] || args == ["models", "opencode", "public"]
         if publicCatalog && (cloud != nil || candidate != nil || !input.isEmpty || !images.isEmpty) {
             errorText = "Public discovery accepts no credentials or content."
             return
@@ -973,8 +1265,15 @@ final class Runner: ObservableObject {
                 output = "A vault already exists. Verify it in Settings."
                 return
             }
-            guard var bytes = VaultKey.read(create: creating) else {
-                errorText = "Private key unavailable. Unlock Keychain or set up storage in Settings."
+            var allowNewKey = false
+            if creating, let destination = args.last {
+                let parent = URL(fileURLWithPath: destination).deletingLastPathComponent()
+                if let files = try? FileManager.default.contentsOfDirectory(atPath: parent.path) {
+                    allowNewKey = !files.contains { $0.lowercased().hasSuffix(".mars") }
+                }
+            }
+            guard var bytes = VaultKey.read(create: allowNewKey) else {
+                errorText = VaultKey.unavailable
                 output = errorText
                 return
             }
@@ -984,11 +1283,17 @@ final class Runner: ObservableObject {
         }
         let account = cloud.flatMap { ProviderAccount($0, slot: slot) }
         var binding: Data?
-        let previous = candidate == nil ? nil : account.flatMap { Credentials.get($0.address) }.map(Snapshot.digest)
+        var previous: Data?
         if let candidate {
             guard let account, args == ["models", account.provider, "details"],
                   CredentialKind.classify(candidate).permits(account.provider) else {
                 errorText = "Choose the matching provider and use an API key."
+                return
+            }
+            if let token = Credentials.get(account.address) {
+                previous = Snapshot.digest(token)
+            } else if Credentials.accountNames()?.contains(account.address) != false {
+                errorText = "Authorize access to the saved account in Settings before replacing it."
                 return
             }
         }
@@ -1160,6 +1465,11 @@ final class Runner: ObservableObject {
                 runSerial += 1
             }
             guard scopeRevision == scope else { return }
+            if op == "chat" || op == "ask" {
+                let route = args[op == "chat" ? 4 : 1]
+                lastStream = process.terminationStatus == 0 && !data.isEmpty
+                    ? ModelRoute.entry(route, selectedModel, slot) : nil
+            }
             let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || op == "image" || op == "agent"
                 || (op == "db" && args.dropFirst(3).first == "find")
             output = structured ? "" : String(decoding: data, as: UTF8.self)
@@ -1333,7 +1643,7 @@ final class Runner: ObservableObject {
                 } else if let names = try? JSONDecoder().decode([String].self, from: data) {
                     models = names.filter(ModelRoute.validModel)
                     if publicCatalog {
-                        catalogStatus = "Public OpenRouter IDs only · no key sent · access and tools unverified."
+                        catalogStatus = "Public IDs only · no key sent · access and tools unverified."
                     }
                     output = models.isEmpty ? "No usable model IDs returned. Enter an ID manually." :
                         "Found \(models.count) model IDs. Type part of an ID to filter. Chat support varies."
@@ -1637,6 +1947,13 @@ struct VaultControlsView: View {
                     }
                 }
                 if vaults.contains(activeVault) {
+                    Button("Authorize vault…") {
+                        Task {
+                            if await VaultKey.authorize() {
+                                runner.run(["verify", vault])
+                            } else { runner.errorText = VaultKey.unavailable }
+                        }
+                    }
                     Button("Verify") { runner.run(["verify", vault]) }
                     Button("Back up…") {
                         let panel = NSSavePanel()
@@ -1769,17 +2086,29 @@ struct ProviderEditor: View {
                         Button("Check & list models") {
                             status = ""
                             revealModels = true
-                            runner.run(["models", provider, "details"], cloud: provider)
+                            if provider == "opencode" {
+                                runner.run(["models", provider, "public"])
+                            } else { runner.run(["models", provider, "details"], cloud: provider) }
                         }
                         Button("Saved models") {
                             runner.restoreModels(provider)
                             revealModels = true
                         }
+                        Button("Authorize…") {
+                            guard let account = ProviderAccount(provider, slot: runner.slot) else { return }
+                            Task {
+                                let raw = await KeyServices.authorize(Credentials.query(account.address))
+                                guard account == ProviderAccount(provider, slot: runner.slot) else { return }
+                                status = raw == nil ? "Access denied or key unavailable." : "Access granted."
+                            }
+                        }
                         Button("Remove…") { removing = true }
                     }
                 } else {
                     HStack {
-                        Button("Connect…") { connecting = true }.buttonStyle(.borderedProminent)
+                        if provider != "opencode" {
+                            Button("Connect…") { connecting = true }.buttonStyle(.borderedProminent)
+                        }
                         Button("Save offline…") { saving = true }
                     }.disabled(!CredentialKind.classify(secret).permits(provider))
                 }
@@ -1795,10 +2124,13 @@ struct ProviderEditor: View {
             }
             if !status.isEmpty { Text(status).font(.callout) }
             if revealModels {
-                if runner.active { ProgressView().controlSize(.small) }
-                else if !runner.errorText.isEmpty { Text(runner.errorText).foregroundColor(.red) }
-                else if runner.models.isEmpty { Text("No models listed. Enter an ID manually in Chat.") }
-                else {
+                if runner.active {
+                    ProgressView().controlSize(.small)
+                } else if !runner.errorText.isEmpty {
+                    Text(runner.errorText).foregroundColor(.red)
+                } else if runner.models.isEmpty {
+                    Text("No eligible models returned.")
+                } else {
                     Text(runner.catalogStatus).font(.caption)
                     Text("\(runner.models.count) discovered models").font(.caption)
                     ScrollView {
@@ -1808,10 +2140,11 @@ struct ProviderEditor: View {
                                     Text(verbatim: id).textSelection(.enabled)
                                     Spacer()
                                     Button("Use") {
-                                        guard runner.catalogAccount == ProviderAccount(provider, slot: runner.slot) else { return }
+                                        let account = ProviderAccount(provider, slot: runner.slot)
+                                        guard provider == "opencode" || runner.catalogAccount == account else { return }
                                         ModelRoute.remember(provider, id, slot: runner.slot)
                                         if let useModel { useModel(id); status = "Selected " + id }
-                                        else { status = "Default for new windows. Use Apply default in an open chat." }
+                                        else { status = "Selected for new windows." }
                                     }
                                     .accessibilityLabel("Use model \(id)")
                                 }
@@ -1859,17 +2192,11 @@ struct ProviderEditor: View {
 }
 
 struct GeneralPreferences: View {
-    @AppStorage("mars.appearance") var appearance = "system"
     @AppStorage("mars.follow") var follow = true
     @AppStorage("mars.rememberModels") var rememberModels = true
     @AppStorage("recentModels") var recents = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("Appearance", selection: $appearance) {
-                Text("System").tag("system")
-                Text("Light").tag("light")
-                Text("Dark").tag("dark")
-            }
             Toggle("Follow new messages when opening a chat", isOn: $follow)
             Toggle("Keep a recent model list", isOn: $rememberModels)
             Button("Clear recent models") { recents = "" }.disabled(recents.isEmpty)
@@ -1881,21 +2208,85 @@ struct SettingsView: View {
     @ObservedObject var runner: Runner
     let home: URL
     @State private var settingsProvider = "local"
-    @State private var showLocal = false
-    @AppStorage("mars.appearance") private var appearance = "system"
+    @State private var page = "General"
+    @State private var project = "personal"
+    @State private var showPermissions = false
+    @AppStorage("activeVault") private var vaultName = "history.mars"
+    @AppStorage("agentWorkspace") private var agentFolder = ""
+    @AppStorage("mars.favoriteModels") private var favorites = ""
+    @ObservedObject private var theme = MarsTheme.shared
+    private let pages = ["General", "Appearance", "Providers & Accounts", "Models", "Local Inference",
+                         "Agent & Tools", "MCP", "Memory", "Privacy & Data", "Shortcuts", "Diagnostics", "About"]
+    private var database: [String] {
+        let name = Workspace.validVault(vaultName) ? vaultName : "history.mars"
+        return ["db", home.appendingPathComponent(name).path, project]
+    }
     var body: some View {
-        TabView {
-            VaultControlsView(runner: runner, home: home)
-                .padding(20)
-                .tabItem { Label("Privacy & Storage", systemImage: "lock.shield") }
-            GeneralPreferences().padding(20).tabItem { Label("General", systemImage: "slider.horizontal.3") }
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(pages, id: \.self) { title in
+                    Button { page = title } label: {
+                        Text(title).frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                            .background(page == title ? theme.accent.opacity(0.15) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(runner.active)
+                }
+                Spacer()
+            }.padding(12).frame(width: 192).background(theme.sidebar)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Picker("Connection type", selection: $showLocal) {
-                        Text("Providers & keys").tag(false)
-                        Text("Local models").tag(true)
-                    }.pickerStyle(.segmented).disabled(runner.active)
-                    if showLocal {
+                    Text(page).font(DesignTokens.heading)
+                    settingsContent
+                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(width: 820, height: 550).background(theme.main)
+        .preferredColorScheme(theme.scheme)
+        .tint(theme.accent)
+        .onChange(of: page) { _ in runner.output = ""; runner.preferences = [] }
+        .onChange(of: vaultName) { _ in runner.resetScope() }
+        .sheet(isPresented: $showPermissions) { AgentSettingsView(runner: runner, database: database) }
+    }
+    @ViewBuilder private var settingsContent: some View {
+        switch page {
+        case "Privacy & Data": VaultControlsView(runner: runner, home: home)
+        case "General": GeneralPreferences()
+        case "Appearance": ThemeEditor()
+        case "Providers & Accounts": ProviderEditor(runner: runner, provider: $settingsProvider)
+        case "Models":
+            Text("Favorites").font(.headline)
+            let entries = favorites.components(separatedBy: ",").filter { ModelRoute.selection($0) != nil }
+            if entries.isEmpty { Text("No favorite models").foregroundColor(.secondary) }
+            ForEach(entries, id: \.self) { entry in
+                if let choice = ModelRoute.selection(entry) {
+                    HStack {
+                        Text(choice.model + " · " + choice.route + " · " + choice.slot.rawValue)
+                        Spacer()
+                        Button("Remove") { favorites = entries.filter { $0 != entry }.joined(separator: ",") }
+                    }
+                }
+            }
+        case "Agent & Tools":
+            Text(agentFolder.isEmpty ? "No workspace authorized" : agentFolder).textSelection(.enabled)
+            Button("Clear workspace access") { agentFolder = "" }.disabled(agentFolder.isEmpty)
+        case "Memory", "MCP":
+            TextField("Project", text: $project)
+                .disabled(runner.active).onChange(of: project) { _ in runner.preferences = []; runner.output = "" }
+            if page == "MCP" {
+                Button("Manage servers and permissions…") { showPermissions = true }
+                    .disabled(project.isEmpty || runner.active || !FileManager.default.fileExists(atPath: database[1]))
+            } else {
+                Button("Load project memories") { runner.run(database + ["memories"]) }
+                    .disabled(project.isEmpty || runner.active || !FileManager.default.fileExists(atPath: database[1]))
+                ForEach(runner.preferences) { preference in
+                    Text(preference.id).font(.headline)
+                    Text(verbatim: preference.value).textSelection(.enabled)
+                }
+                Text(runner.output).foregroundColor(.secondary)
+            }
+        case "Local Inference":
+            VStack(alignment: .leading, spacing: 12) {
                         Text("Discover local GGUF files").font(DesignTokens.heading)
                         Text("Inspect models here without loading them. Use the Local workspace to run a model.")
                         Button("Scan local folder…") { runner.chooseModelFolder() }.disabled(runner.active)
@@ -1913,10 +2304,8 @@ struct SettingsView: View {
                         }
                         if runner.active { ProgressView() }
                         else if !runner.output.isEmpty { Text(verbatim: runner.output) }
-                    } else { ProviderEditor(runner: runner, provider: $settingsProvider) }
-                }.padding(20).onChange(of: showLocal) { _ in runner.output = ""; runner.catalog = nil }
             }
-            .tabItem { Label("Providers", systemImage: "key") }
+        case "Shortcuts":
             VStack(alignment: .leading, spacing: 6) {
                 Text("Keyboard shortcuts").font(.headline)
                 shortcutRow("New conversation", "⌘N")
@@ -1936,10 +2325,8 @@ struct SettingsView: View {
                 shortcutRow("Stop generating", "⌘. / Esc")
                 Spacer()
             }
-            .padding(20)
-            .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+        case "Diagnostics":
             VStack(alignment: .leading, spacing: 12) {
-                Text("Diagnostics").font(DesignTokens.heading)
                 LabeledContent("System", value: ProcessInfo.processInfo.operatingSystemVersionString)
                 LabeledContent("Physical memory", value: ByteCountFormatter.string(fromByteCount: Int64(ProcessInfo.processInfo.physicalMemory), countStyle: .memory))
                 LabeledContent("Logical processors", value: String(ProcessInfo.processInfo.activeProcessorCount))
@@ -1949,7 +2336,8 @@ struct SettingsView: View {
                 Text(home.path).textSelection(.enabled)
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([home]) }
                 Spacer()
-            }.padding(20).tabItem { Label("Diagnostics", systemImage: "waveform.path.ecg") }
+            }
+        default:
             VStack(alignment: .leading, spacing: 8) {
                 BrandMark(width: 48)
                 Text("Mars").font(.title3.weight(.semibold))
@@ -1957,11 +2345,7 @@ struct SettingsView: View {
                 Text("Native SwiftUI client · Rust helper").foregroundColor(.secondary)
                 Spacer()
             }
-            .padding(20)
-            .tabItem { Label("About", systemImage: "info.circle") }
         }
-        .frame(width: 740, height: 540).background(DesignTokens.workspace)
-        .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
     }
     private static var architecture: String {
         #if arch(arm64)
@@ -1973,6 +2357,146 @@ struct SettingsView: View {
     func shortcutRow(_ label: String, _ keys: String) -> some View {
         HStack { Text(label); Spacer(); Text(keys).foregroundColor(.secondary).monospaced() }
             .font(.callout)
+    }
+}
+
+final class MarsTheme: ObservableObject {
+    static let shared = MarsTheme()
+    enum Style: String, Codable, CaseIterable {
+        case system = "System", obsidian = "Obsidian", black = "Pure Black", moon = "Moonlight"
+        case midnight = "Midnight Blue", rose = "Rose", light = "Soft Light", custom = "Custom"
+        var defaults: Palette {
+            switch self {
+            case .system: return Palette(mode: "system")
+            case .obsidian: return Palette(main: 0x131315, sidebar: 0x19191C, composer: 0x212125)
+            case .black: return Palette(main: 0, sidebar: 0x060606, composer: 0x111111, intensity: 0)
+            case .moon:
+                return Palette(main: 0x1B1A27, sidebar: 0x222131, composer: 0x2A293B, accent: 0xAA9CF9, glow: 0x9986FF)
+            case .midnight:
+                return Palette(main: 0x0B1422, sidebar: 0x101D2E, composer: 0x162638, accent: 0x82B8FF, glow: 0x477FE9)
+            case .rose:
+                return Palette(main: 0x201519, sidebar: 0x271B20, composer: 0x302228, accent: 0xFF91A8, glow: 0xE95F84)
+            case .light:
+                return Palette(main: 0xFAF9F7, sidebar: 0xF2F0EE, composer: 0xFFFFFF, accent: 0xAD3954, mode: "light")
+            case .custom: return Palette()
+            }
+        }
+    }
+    struct Palette: Codable {
+        var main: UInt32 = 0x141313
+        var sidebar: UInt32 = 0x191819
+        var composer: UInt32 = 0x232124
+        var accent: UInt32 = 0xE5677D
+        var glow: UInt32 = 0xC64C77
+        var intensity = 0.09
+        var contrast = 0.9
+        var density = 1.0
+        var mode = "dark"
+    }
+    struct State: Codable {
+        var style = Style.system
+        var overrides = [String: Palette]()
+    }
+    private let prefs: UserDefaults
+    @Published var state: State {
+        didSet {
+            if let data = try? JSONEncoder().encode(state) { prefs.set(data, forKey: "mars.theme.v1") }
+        }
+    }
+    init(prefs: UserDefaults = .standard) {
+        self.prefs = prefs
+        var initial = State()
+        if let data = prefs.data(forKey: "mars.theme.v1"), data.count < 32768,
+           let saved = try? JSONDecoder().decode(State.self, from: data) {
+            initial = saved
+        } else if let old = prefs.string(forKey: "mars.appearance"), ["light", "dark"].contains(old) {
+            initial.overrides[Style.system.rawValue] = Palette(mode: old)
+        }
+        state = initial
+    }
+    var palette: Palette {
+        get { state.overrides[state.style.rawValue] ?? state.style.defaults }
+        set { state.overrides[state.style.rawValue] = newValue }
+    }
+    var scheme: ColorScheme? {
+        palette.mode == "light" ? .light : (palette.mode == "dark" ? .dark : nil)
+    }
+    static func luminance(_ rgb: UInt32) -> Double {
+        func linear(_ shift: Int) -> Double {
+            let component = Double((rgb >> shift) & 255) / 255
+            return component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+        }
+        return linear(16) * 0.2126 + linear(8) * 0.7152 + linear(0) * 0.0722
+    }
+    func surface(_ value: UInt32, light: UInt32, dark: UInt32) -> Color {
+        let level = Self.luminance(value)
+        return DesignTokens.adaptive(light: level >= 0.70 ? value : light, dark: level <= 0.05 ? value : dark)
+    }
+    var main: Color { surface(palette.main, light: 0xFCFBFA, dark: 0x141313) }
+    var sidebar: Color { surface(palette.sidebar, light: 0xF5F3F2, dark: 0x191819) }
+    var composer: Color { surface(palette.composer, light: 0xF2F0F1, dark: 0x222124) }
+    var accent: Color {
+        let value = palette.accent, level = Self.luminance(value)
+        return DesignTokens.adaptive(light: level < 0.20 ? value : 0xA43655, dark: level > 0.26 ? value : 0xFA8DA2)
+    }
+    var text: Color { Color.primary.opacity(min(1, max(0.82, palette.contrast))) }
+    var spacing: CGFloat { min(1.25, max(0.8, palette.density)) }
+    func background(welcome: Bool) -> some View {
+        let rgb = palette.glow
+        let glow = DesignTokens.adaptive(light: rgb, dark: rgb)
+        let amount = min(0.16, max(0, palette.intensity)) * (welcome ? 1 : 0.45)
+        return main.overlay(RadialGradient(colors: [glow.opacity(amount), .clear],
+                                           center: UnitPoint(x: 0.52, y: 0.34), startRadius: 0, endRadius: 530))
+            .ignoresSafeArea().allowsHitTesting(false)
+    }
+}
+
+struct ThemeEditor: View {
+    @ObservedObject private var theme = MarsTheme.shared
+    private func color(_ key: WritableKeyPath<MarsTheme.Palette, UInt32>) -> Binding<Color> {
+        Binding(get: {
+            let rgb = theme.palette[keyPath: key]
+            return DesignTokens.adaptive(light: rgb, dark: rgb)
+        }, set: { value in
+            guard let rgb = NSColor(value).usingColorSpace(.sRGB) else { return }
+            func byte(_ component: CGFloat) -> UInt32 { UInt32(min(255, max(0, (component * 255).rounded()))) }
+            let red = byte(rgb.redComponent) << 16
+            theme.palette[keyPath: key] = red | byte(rgb.greenComponent) << 8 | byte(rgb.blueComponent)
+        })
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Theme", selection: $theme.state.style) {
+                ForEach(MarsTheme.Style.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Appearance", selection: $theme.palette.mode) {
+                Text("System").tag("system")
+                Text("Light").tag("light")
+                Text("Dark").tag("dark")
+            }.pickerStyle(.segmented)
+            HStack {
+                ColorPicker("Accent", selection: color(\.accent), supportsOpacity: false)
+                ColorPicker("Glow", selection: color(\.glow), supportsOpacity: false)
+            }
+            HStack {
+                ColorPicker("Background", selection: color(\.main), supportsOpacity: false)
+                ColorPicker("Sidebar", selection: color(\.sidebar), supportsOpacity: false)
+                ColorPicker("Composer", selection: color(\.composer), supportsOpacity: false)
+            }
+            Text("Surfaces outside the readable range use a safe light or dark fallback.")
+                .font(.caption).foregroundColor(.secondary)
+            Slider(value: $theme.palette.intensity, in: 0...0.16) { Text("Ambient glow") }
+            Slider(value: $theme.palette.contrast, in: 0.82...1) { Text("Text contrast") }
+            Slider(value: $theme.palette.density, in: 0.8...1.25) { Text("Interface spacing") }
+            HStack {
+                theme.sidebar.frame(width: 70)
+                Text("Mars").foregroundColor(theme.text).padding(10 * theme.spacing)
+                    .background(theme.composer, in: RoundedRectangle(cornerRadius: 10))
+                Spacer()
+            }.frame(height: 64).background(theme.background(welcome: true))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            Button("Reset this theme") { theme.state.overrides.removeValue(forKey: theme.state.style.rawValue) }
+        }
     }
 }
 
@@ -2006,10 +2530,10 @@ enum DesignTokens {
     static let error = adaptive(light: 0xBA1A1A, dark: 0xFFB4AB)
     static let readingColumn: CGFloat = 720
     static let composerWidth: CGFloat = 680
-    static let prose = Font.system(size: 14)
+    static let prose = Font.system(size: 15)
     static let mono = Font.system(size: 12, design: .monospaced)
     static let heading = Font.system(size: 20, weight: .semibold)
-    static let display = Font.system(size: 28, weight: .semibold)
+    static let display = Font.system(size: 36, weight: .medium)
     static let rowHeight: CGFloat = 28
     static let rowRadius: CGFloat = 6
 }
@@ -2129,44 +2653,9 @@ struct ConversationRow<MenuContent: View>: View {
     }
 }
 
-struct ModelSelector<PopoverContent: View>: View {
-    let title: String
-    let provider: String
-    let isLocal: Bool
-    @Binding var presented: Bool
-    @ViewBuilder var popover: () -> PopoverContent
-    @State private var hovering = false
-    var body: some View {
-        Button { presented = true } label: {
-            HStack(spacing: 6) {
-                Image(systemName: isLocal ? "cpu" : "cloud")
-                    .font(.system(size: 12))
-                    .foregroundColor(DesignTokens.secondaryText)
-                Text(title.isEmpty ? "Select model" : title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(DesignTokens.primaryText)
-                    .lineLimit(1)
-                Text(provider).lineLimit(1).truncationMode(.middle).frame(maxWidth: 130)
-                    .font(.system(size: 12))
-                    .foregroundColor(DesignTokens.mutedText)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundColor(DesignTokens.mutedText)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(hovering ? DesignTokens.hover : DesignTokens.elevated, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(DesignTokens.border, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .modifier(HoverMotion(hovering: hovering))
-        .accessibilityLabel("Choose model")
-        .popover(isPresented: $presented) { popover() }
-    }
-}
-
-struct ChatComposer<ToolsContent: View>: View {
+struct ChatComposer<ToolsContent: View, Connection: View>: View {
+    @ObservedObject private var theme = MarsTheme.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var text: String
     let isActive: Bool
     let canSend: Bool
@@ -2176,9 +2665,10 @@ struct ChatComposer<ToolsContent: View>: View {
     var onAttach: () -> Void
     var onImage: () -> Void
     let selectedModel: String
-    var openModels: () -> Void
+    @Binding var showModels: Bool
+    let verified: Bool
+    @ViewBuilder var connection: () -> Connection
     @ViewBuilder var tools: () -> ToolsContent
-    @State private var hovering = false
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
@@ -2196,6 +2686,7 @@ struct ChatComposer<ToolsContent: View>: View {
                     .scrollContentBackground(.hidden)
                     .background(Color.clear)
                     .frame(height: editorHeight)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: editorHeight)
                     .accessibilityLabel("Message")
                     .accessibilityIdentifier("mars.composer")
             }
@@ -2227,14 +2718,17 @@ struct ChatComposer<ToolsContent: View>: View {
                 .help("Tools")
                 .accessibilityLabel("Tools")
                 .frame(width: 32, height: 32)
-                Button(action: openModels) {
-                    Image(systemName: "cpu").font(.system(size: 16, weight: .medium))
+                Button { showModels = true } label: {
+                    Image(systemName: verified ? "key.horizontal.fill" : "key.horizontal")
+                        .font(.system(size: 16, weight: .medium))
                         .frame(width: 32, height: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isActive)
-                .help("Model: \(selectedModel.isEmpty ? "none" : selectedModel)")
-                .accessibilityLabel("Choose model for message: \(selectedModel.isEmpty ? "none" : selectedModel)")
+                .help(selectedModel.isEmpty ? "Connect a provider" : selectedModel)
+                .accessibilityLabel("Providers and models: \(selectedModel.isEmpty ? "Choose a model" : selectedModel)")
+                .accessibilityIdentifier("mars.connection")
+                .popover(isPresented: $showModels, arrowEdge: .top) { connection() }
                 Spacer(minLength: 0)
                 if isActive {
                     Button(action: onStop) {
@@ -2262,12 +2756,13 @@ struct ChatComposer<ToolsContent: View>: View {
                 }
             }
         }
-        .padding(12)
+        .padding(14 * theme.spacing)
         .frame(maxWidth: DesignTokens.composerWidth)
-        .obsidianPanel(DesignTokens.sidebar, radius: 10)
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focused.wrappedValue ? DesignTokens.secondaryText : Color.clear))
-        .onHover { hovering = $0 }
-        .modifier(HoverMotion(hovering: hovering))
+        .background(theme.composer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(alignment: .bottom) {
+            Capsule().fill(theme.accent.opacity(focused.wrappedValue ? 0.65 : 0))
+                .frame(width: 32, height: 2).padding(.bottom, 4)
+        }
     }
     var editorHeight: CGFloat {
         var lines = 1, column = 0
@@ -2286,7 +2781,7 @@ struct EmptyConversationView<ComposerContent: View>: View {
         VStack(spacing: 12) {
             Spacer(minLength: 8)
             BrandMark(width: 48)
-            Text("Welcome, \(Workspace.userDisplayName()).")
+            Text(Workspace.greeting)
                 .font(DesignTokens.display).tracking(-0.4)
                 .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
                 .padding(.horizontal, 24)
@@ -2307,10 +2802,8 @@ struct WorkspaceToolbar<SelectorContent: View, TrailingContent: View>: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 44)
-        .overlay(alignment: .bottom) { DesignTokens.border.frame(height: 1) }
     }
 }
-
 
 // One contiguous edit hunk, bounded by the same 64 KiB limit as policy.preview.
 // Matching UTF-8 rather than canonical equivalence keeps whitespace and Unicode changes visible.
@@ -2419,12 +2912,13 @@ struct Workspace: View {
     @StateObject private var runner = Runner()
     let home: URL
     @SceneStorage("mars.provider") private var provider = UserDefaults.standard.string(forKey: "lastProvider") ?? "local"
-    @State private var model = UserDefaults.standard.string(forKey: "lastModel") ?? ""
-    @AppStorage("mars.appearance") private var appearance = "system"
+    @State private var model = UserDefaults.standard.string(forKey: "lastModel").flatMap {
+        ModelRoute.validModel($0) ? $0 : nil
+    } ?? ""
+    @ObservedObject private var theme = MarsTheme.shared
     @AppStorage("mars.follow") private var followDefault = true
     @AppStorage("mars.rememberModels") private var rememberModels = true
     @AppStorage("mars.favoriteModels") private var favorites = ""
-    @State private var showAccounts = false
     @SceneStorage("mars.section") private var section = "Chat"
     @SceneStorage("mars.project") private var project = "personal"
     @SceneStorage("mars.session") private var session = "first"
@@ -2433,7 +2927,7 @@ struct Workspace: View {
     @State private var dragStart: CGFloat?
     @State private var liveWidth: CGFloat?
     @State private var moveTarget: String?
-    @State private var destination = ""
+    @State private var moveProject = ""
     @State private var reviewFiles = false
     @State private var onboarding = false
     @AppStorage("sidebarWidth") private var storedSidebarWidth = 240.0
@@ -2453,9 +2947,15 @@ struct Workspace: View {
     @State private var followLatest = true
     @State private var showArchived = false
     @State private var showModelPopover = false
-    @State private var accountGroups: [(String, [ProviderAccount])] = []
-    @State private var browsingAccounts = false
-    @State private var accountMessage = ""
+    @StateObject private var discovery = Runner()
+    @StateObject private var authorization = RouterAuthorization()
+    @State private var providerFilter = ""
+    @State private var connectionKey = ""
+    @State private var destination = ""
+    @State private var savedAddresses = Set<String>()
+    @State private var switching = false
+    @State private var replaceKey = false
+    @State private var manageConnection = false
     @State private var pendingAccountModel: String?
     @State private var modelIndex = 0
     @State private var modelFilter = ""
@@ -2552,8 +3052,9 @@ struct Workspace: View {
         workspaceSplit
         .frame(minWidth: 920, minHeight: 620)
         .modifier(HiddenWindowTitle())
-        .foregroundColor(DesignTokens.primaryText)
-        .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
+        .foregroundColor(theme.text)
+        .tint(theme.accent)
+        .preferredColorScheme(theme.scheme)
         .confirmationDialog("Remove \(pendingRemovalSession) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
             Button("Save a copy and remove…", role: .destructive) { exportSession(pendingRemovalSession, removing: true) }
         } message: {
@@ -2575,24 +3076,56 @@ struct Workspace: View {
             mode = mode == .history ? .prompt : mode
         }
         .onChange(of: showModelPopover) { open in
-            if !open { browsingAccounts = false; accountGroups = [] }
-            if open && !runner.active && remote.contains(provider) && runner.models.isEmpty {
-                runner.restoreModels(provider)
+            if !open { connectionKey = ""; providerFilter = "" }
+            if open { savedAddresses = Set(Credentials.accountNames() ?? []) }
+            if open && !discovery.active && !authorization.active {
+                if !destination.isEmpty && !discovery.models.isEmpty && destination != provider { return }
+                switching = model.isEmpty && local.contains(provider) && runner.models.isEmpty
+                destination = provider
+                discovery.slot = runner.slot
+                discovery.clearCatalog()
+                discovery.errorText = ""
+                if !runner.models.isEmpty && (local.contains(provider) ||
+                    runner.catalogAccount == ProviderAccount(provider, slot: runner.slot)) {
+                    discovery.models = runner.models
+                    discovery.modelInfo = runner.modelInfo
+                    discovery.catalogAccount = runner.catalogAccount
+                } else if remote.contains(provider) { discovery.restoreModels(provider) }
             }
             if !open && section == "Chat" && !showPalette {
                 DispatchQueue.main.async { composerFocused = true }
             }
         }
         .sheet(isPresented: $reviewFiles) { fileReview }
+        .sheet(isPresented: $manageConnection) {
+            VStack(alignment: .leading) {
+                HStack {
+                    Text("Providers & Accounts").font(DesignTokens.heading)
+                    Spacer()
+                    Button("Done") { manageConnection = false }.disabled(discovery.active)
+                }
+                ScrollView {
+                    ProviderEditor(runner: discovery, provider: $destination, useModel: { id in
+                        pickModel(id)
+                        manageConnection = false
+                    })
+                    if destination == "openrouter" {
+                        Link("Manage or revoke keys on OpenRouter",
+                             destination: URL(string: "https://openrouter.ai/settings/keys")!)
+                    }
+                }
+            }.padding(22).frame(width: 580, height: 460)
+                .interactiveDismissDisabled(discovery.active)
+        }
         .sheet(isPresented: $onboarding) { onboardingView }
         .alert("Move to an existing project", isPresented: Binding(
             get: { moveTarget != nil }, set: { if !$0 { moveTarget = nil } })) {
-            TextField("Destination project", text: $destination)
+            TextField("Destination project", text: $moveProject)
             Button("Cancel", role: .cancel) { moveTarget = nil }
             Button("Move") {
-                if let target = moveTarget { runner.run(db + ["move", target, destination]) }
+                if let target = moveTarget { runner.run(db + ["move", target, moveProject]) }
                 moveTarget = nil
-            }.disabled(destination.isEmpty || destination == project)
+            }.disabled(moveProject.isEmpty || moveProject == project)
         } message: { Text("All saved messages move together. Project preferences stay behind.") }
         .alert("Rename conversation", isPresented: Binding(
             get: { renameTarget != nil },
@@ -2740,6 +3273,10 @@ struct Workspace: View {
 
         .onAppear {
             #if MARS_RUNNER_TEST
+            if CommandLine.arguments.contains("--footprint") {
+                RunnerCheck.mountedRunner = runner
+                return
+            }
             if CommandLine.arguments.contains("--snapshots") {
                 RunnerCheck.populate(runner)
                 return
@@ -2781,18 +3318,16 @@ struct Workspace: View {
             loadConversation()
             DispatchQueue.main.async { composerFocused = true }
         }
-        .onDisappear { runner.stop() }
+        .onDisappear { runner.stop(); discovery.stop(); authorization.cancel() }
     }
-    static func userDisplayName() -> String {
-        let full = NSFullUserName()
-        return full.split(separator: " ").first.map(String.init) ?? "Mars"
-    }
+    static let greeting = NSFullUserName().split(whereSeparator: \.isWhitespace).first
+        .map { "Welcome, \($0)." } ?? "Welcome to Mars."
 
     private var onboardingView: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 BrandMark(width: 48)
-                Text("Welcome, \(Self.userDisplayName()).").font(DesignTokens.display)
+                Text(Self.greeting).font(DesignTokens.heading)
                 Spacer()
                 SidebarRow(title: "Private storage", symbol: "lock.shield", selected: !onboardingProvider) { onboardingProvider = false }
                 SidebarRow(title: "Provider setup", symbol: "key", selected: onboardingProvider) { onboardingProvider = true }
@@ -2816,7 +3351,7 @@ struct Workspace: View {
         }.frame(width: 820, height: 510).background(DesignTokens.workspace).interactiveDismissDisabled()
     }
     var sidebar: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6 * theme.spacing) {
             HStack(spacing: 8) {
                 BrandMark(width: 24)
                 Text("Mars").font(.system(size: 15, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
@@ -2861,7 +3396,7 @@ struct Workspace: View {
             settingsAccess.padding(6)
         }
         .padding(8)
-        .background(DesignTokens.sidebar)
+        .background(theme.sidebar.ignoresSafeArea())
     }
     static func width(_ requested: CGFloat, available: CGFloat) -> CGFloat {
         min(max(requested, 200), max(200, min(320, available - 460)))
@@ -2879,10 +3414,7 @@ struct Workspace: View {
             HStack(spacing: 0) {
                 if !collapsed {
                     sidebar.frame(width: width).disabled(runner.active)
-                    ZStack {
-                        Rectangle().fill(DesignTokens.sidebar)
-                        DesignTokens.border.frame(width: 1)
-                    }
+                    Rectangle().fill(theme.sidebar)
                     .frame(width: 6).contentShape(Rectangle())
                     .onHover { inside in
                         if inside { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
@@ -2964,7 +3496,7 @@ struct Workspace: View {
             Button("Duplicate") {
                 runner.run(db + ["duplicate", item.id, "chat-" + UUID().uuidString.lowercased()])
             }.disabled(!input.isEmpty || runner.attachment != nil)
-            Button("Move to project…") { destination = ""; moveTarget = item.id }
+            Button("Move to project…") { moveProject = ""; moveTarget = item.id }
             Button("Copy conversation ID") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.id, forType: .string)
@@ -3038,7 +3570,7 @@ struct Workspace: View {
             }
 
         }
-        .background(DesignTokens.workspace)
+        .background(theme.background(welcome: section == "Chat" && runner.timeline.isEmpty && !runner.active))
     }
     var conversationToolbar: some View {
         WorkspaceToolbar {
@@ -3049,9 +3581,6 @@ struct Workspace: View {
             Text(runner.sessions.first(where: { $0.id == session })?.title ?? "New conversation")
                 .font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
-            ModelSelector(title: model, provider: provider, isLocal: local.contains(provider), presented: $showModelPopover) {
-                modelPopover
-            }
         } trailing: {
             if !runner.usage.isEmpty {
                 Text(runner.usage).font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
@@ -3074,31 +3603,7 @@ struct Workspace: View {
             runner.slot = slot
         }
         selectProvider(route, modelID: modelID)
-        browsingAccounts = false
         if !modelID.isEmpty { showModelPopover = false }
-    }
-    private var savedAccounts: some View {
-        DisclosureGroup("Saved accounts", isExpanded: $browsingAccounts) {
-            if !accountMessage.isEmpty { Text(accountMessage).font(.caption) }
-            ForEach(accountGroups.indices, id: \.self) { i in
-                HStack {
-                    Text(verbatim: accountGroups[i].0).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    ForEach(accountGroups[i].1, id: \.self) { account in
-                        Button(account.slot.rawValue) { chooseAccount(account.provider, account.slot) }
-                    }
-                }
-            }
-        }.onChange(of: browsingAccounts) { open in
-            accountGroups = []
-            guard open else { return }
-            guard let names = Credentials.accountNames() else {
-                accountMessage = "Unlock Keychain to list saved accounts."
-                return
-            }
-            accountGroups = ProviderAccount.grouped(names)
-            accountMessage = accountGroups.isEmpty ? "No saved accounts." : "Choose an account to load its saved catalog."
-        }
     }
     private var favoriteControls: some View {
         HStack {
@@ -3123,38 +3628,193 @@ struct Workspace: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    if matches.isEmpty { Text("No matches. Press Return to use a valid model ID.").font(.callout) }
+                    if matches.isEmpty { Text("No matching models").font(.callout) }
                     ForEach(matches.indices, id: \.self) { i in
                         let id = matches[i]
-                        Button { model = id; showModelPopover = false } label: {
+                        Button { pickModel(id) } label: {
                             HStack {
-                                Image(systemName: local.contains(provider) ? "cpu" : "cloud")
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: id).lineLimit(1)
-                                    Text(runner.modelInfo[id]?.description ?? "Capabilities unknown")
-                                        .font(.system(size: 12)).foregroundColor(DesignTokens.secondaryText).lineLimit(2)
-                                }
+                                Text(verbatim: id).lineLimit(1).truncationMode(.middle)
                                 Spacer()
-                                if id == model { Image(systemName: "checkmark") }
+                                if id == model && destination == provider && discovery.slot == runner.slot {
+                                    Image(systemName: "checkmark")
+                                }
                             }.padding(.horizontal, 8).frame(minHeight: 36).contentShape(Rectangle())
                                 .background(i == modelIndex ? DesignTokens.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                        }.buttonStyle(.plain).id(i)
+                        }.buttonStyle(.plain).help(discovery.modelInfo[id]?.description ?? id).id(i)
                     }
                 }
             }.onChange(of: modelIndex) { proxy.scrollTo($0) }
         }.frame(height: 170)
     }
-    var modelPopover: some View {
-        ScrollView { modelControls }.frame(width: 420, height: 460)
+    private func pickModel(_ id: String) {
+        guard !runner.active, !discovery.active, discovery.models.contains(id),
+              ModelRoute.validModel(id), local.contains(destination) || destination == "opencode" ||
+              (discovery.catalogAccount != nil &&
+               discovery.catalogAccount == ProviderAccount(destination, slot: discovery.slot))
+        else { return }
+        chooseAccount(destination, discovery.slot, modelID: id)
+        runner.models = discovery.models
+        runner.modelInfo = discovery.modelInfo
+        runner.catalogAccount = discovery.catalogAccount
+        ModelRoute.remember(destination, id, slot: discovery.slot)
     }
-    private var modelControls: some View {
-        let matches = runner.models.filter { modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter) }
-        return modelContent(matches)
+    private var savedDestination: Bool {
+        guard let identity = ProviderAccount(destination, slot: discovery.slot) else { return false }
+        return savedAddresses.contains(identity.address)
+    }
+    private func targetProvider(_ name: String) {
+        guard !discovery.active && !authorization.active else { return }
+        if !connectionKey.isEmpty && !CredentialKind.classify(connectionKey).permits(name) { connectionKey = "" }
+        destination = name
+        providerFilter = ""
+        modelFilter = ""
+        switching = false
+        discovery.errorText = ""
+        discovery.clearCatalog()
+        let slots = ProviderAccount.savedSlots(name, in: savedAddresses)
+        discovery.slot = name == provider ? runner.slot : slots.first ?? .primary
+        if savedDestination && connectionKey.isEmpty { discovery.restoreModels(name) }
+    }
+    private func connect(_ key: String?) {
+        guard !discovery.active, !runner.active else { return }
+        let route = destination
+        guard local.contains(route) || remote.contains(route) else { return }
+        if route == "opencode" {
+            if let key {
+                guard CredentialKind.classify(key).permits(route),
+                      let account = ProviderAccount(route, slot: discovery.slot),
+                      account.replace(key) == errSecSuccess else {
+                    discovery.errorText = "Could not save the Console key."
+                    return
+                }
+                savedAddresses.insert(account.address)
+            }
+            connectionKey = ""
+            discovery.run(["models", route, "public"])
+            return
+        }
+        if let key {
+            guard remote.contains(route), CredentialKind.classify(key).permits(route) else { return }
+        }
+        connectionKey = ""
+        modelFilter = ""
+        discovery.run(["models", route, "details"], cloud: remote.contains(route) ? route : nil, candidate: key)
+    }
+    private var providerChooser: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Search providers", text: $providerFilter)
+                .onSubmit {
+                    let names = (remote + local).filter {
+                        ModelRoute.display($0).localizedCaseInsensitiveContains(providerFilter)
+                    }
+                    if names.count == 1 { targetProvider(names[0]) }
+                }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach((remote + local).filter { providerFilter.isEmpty ||
+                        ModelRoute.display($0).localizedCaseInsensitiveContains(providerFilter) }, id: \.self) { name in
+                        Button { targetProvider(name) } label: {
+                            HStack {
+                                Text(verbatim: ModelRoute.display(name)).lineLimit(1)
+                                Spacer()
+                                if !ProviderAccount.savedSlots(name, in: savedAddresses).isEmpty {
+                                    Image(systemName: "key.horizontal")
+                                }
+                            }.padding(6).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }.frame(height: 154)
+        }
+    }
+    private var keyEntry: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SecureField(savedDestination ? "New API key (optional)" : "API key", text: $connectionKey)
+                .onChange(of: connectionKey) { key in
+                    guard !key.isEmpty else { return }
+                    let kind = CredentialKind.classify(key)
+                    if let hint = ModelRoute.hint(key), !kind.permits(destination) || switching {
+                        targetProvider(hint)
+                    } else if kind == .sharedGoogle { targetProvider("gemini") }
+                }
+            if !switching && remote.contains(destination) {
+                if connectionKey.isEmpty && !savedDestination &&
+                    ModelRoute.definitions.contains(where: { $0.id == destination && $0.pkce }) {
+                    Button("Sign in with OpenRouter…") {
+                        authorization.start { key in
+                            guard destination == "openrouter" else { return }
+                            connect(key)
+                        }
+                    }
+                }
+                Button("Connect to \(ModelRoute.display(destination))") {
+                    if (savedDestination || destination == "opencode") && !connectionKey.isEmpty {
+                        replaceKey = true
+                    } else { connect(connectionKey.isEmpty ? nil : connectionKey) }
+                }
+                .disabled(connectionKey.isEmpty ? !savedDestination :
+                          !CredentialKind.classify(connectionKey).permits(destination))
+                .confirmationDialog(destination == "opencode"
+                    ? "Save this unverified key and load the public Console catalog?"
+                    : "Replace the saved key after discovery?", isPresented: $replaceKey, titleVisibility: .visible) {
+                    Button("Save key") { connect(connectionKey) }
+                }
+            }
+        }
+    }
+    var modelPopover: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if authorization.active {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for OpenRouter…")
+                    Button("Cancel") { authorization.cancel() }
+                }
+            } else if discovery.active {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Checking \(ModelRoute.display(destination))…")
+                    Button("Cancel") { discovery.stop() }
+                }
+            } else {
+                if switching || destination.isEmpty {
+                    providerChooser
+                    keyEntry
+                } else {
+                    HStack {
+                        Text(verbatim: ModelRoute.display(destination)).font(.headline).lineLimit(1)
+                        Spacer()
+                        Button("Switch provider") { switching = true; connectionKey = ""; discovery.errorText = "" }
+                    }
+                    if !discovery.models.isEmpty {
+                        if destination == "opencode" {
+                            Text("Public catalog · access unverified").font(.caption).foregroundColor(.secondary)
+                        }
+                        modelContent(discovery.models.filter {
+                            modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter)
+                        })
+                    } else if local.contains(destination) {
+                        Button("Load local models") { connect(nil) }
+                    } else { keyEntry }
+                }
+                if !discovery.errorText.isEmpty {
+                    Text(discovery.errorText).font(.caption).foregroundColor(DesignTokens.error)
+                }
+                if !authorization.error.isEmpty { Text(authorization.error).font(.caption) }
+                Button("Manage connection…") {
+                    showModelPopover = false
+                    manageConnection = true
+                }.buttonStyle(.link)
+            }
+        }
+        .padding(16).frame(width: 348)
+        .onChange(of: discovery.models) { ids in
+            if !ids.isEmpty { switching = false; modelFilterFocused = true }
+        }
     }
     private func modelContent(_ matches: [String]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Search models or enter an ID", text: $modelFilter)
-                .frame(height: 36)
+            TextField("Search models", text: $modelFilter)
                 .onChange(of: modelFilter) { _ in modelIndex = 0 }
                 .onChange(of: provider) { _ in modelIndex = 0 }
                 .onMoveCommand { direction in
@@ -3164,102 +3824,29 @@ struct Workspace: View {
                 .focused($modelFilterFocused)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit {
-                    let typed = modelFilter.trimmingCharacters(in: .whitespacesAndNewlines)
                     let match = matches.indices.contains(modelIndex) ? matches[modelIndex] : matches.first
-                    if let match {
-                        model = match
-                    } else if !typed.isEmpty {
-                        // Explicit fallback for custom OpenAI-compatible endpoints.
-                        guard ModelRoute.validModel(typed) else {
-                            runner.errorText = "Enter a valid model ID or use API key & connection."
-                            return
-                        }
-                        model = typed
-                    }
-                    if !model.isEmpty { showModelPopover = false }
+                    if let match { pickModel(match) }
                 }
-            DisclosureGroup("API key & connection", isExpanded: $showAccounts) {
-                ProviderEditor(runner: runner, provider: providerSelection, useModel: { id in model = id; showModelPopover = false })
-            }
-            savedAccounts
-            favoriteControls
-            if let saved = UserDefaults.standard.string(forKey: "lastProvider"),
-               let id = UserDefaults.standard.string(forKey: "lastModel"), ModelRoute.validModel(id),
-               ModelRoute.routes(saved).contains(saved) || ["local","ollama","lmstudio"].contains(saved) || saved.hasPrefix("local:") {
-                Button("Apply default · " + id + " · " + saved + " · " + ModelRoute.defaultSlot.rawValue) {
-                    chooseAccount(saved, ModelRoute.defaultSlot, modelID: id)
-                }
-            }
-            Picker("Provider", selection: providerSelection) {
-                ForEach(local + remote, id: \.self) { Text($0).tag($0) }
-            }
-            .disabled(runner.active)
+            modelResults(matches)
+            if destination == provider && !model.isEmpty { Text(verbatim: model).lineLimit(1).font(.caption) }
             HStack {
-                Text("127.0.0.1:")
-                TextField("Port", text: $serverPort)
-                    .accessibilityLabel("Local OpenAI-compatible server port")
-                Button("Connect") {
-                    guard let route = ModelRoute.loopback(serverPort), !runner.active else { return }
-                    selectProvider(route)
-                    runner.run(["models", route, "details"])
-                }
-                .disabled(runner.active || ModelRoute.loopback(serverPort) == nil)
+                favoriteControls
+                Spacer()
+                Button { connect(nil) } label: { Image(systemName: "arrow.clockwise") }.help("Refresh models")
             }
-            Text("Connect requests the model list only. Use a server you trust.")
-                .font(.caption).foregroundColor(.secondary)
             let recents = (rememberModels ? recentModels : "").split(separator: ",").map(String.init)
             if !recents.isEmpty {
-                Text("Recent").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                ForEach(recents.prefix(5), id: \.self) { entry in
-                    if let choice = ModelRoute.selection(entry) {
-                        Button {
-                            chooseAccount(choice.route, choice.slot, modelID: choice.model)
-                        } label: {
-                            HStack {
-                                Text(verbatim: choice.model).lineLimit(1)
-                                Spacer()
-                                Text(choice.route + " · " + choice.slot.rawValue).foregroundColor(.secondary).font(.caption)
+                Menu("Recent models") {
+                    ForEach(recents.prefix(8), id: \.self) { entry in
+                        if let choice = ModelRoute.selection(entry) {
+                            Button(choice.model + " · " + choice.route + " · " + choice.slot.rawValue) {
+                                chooseAccount(choice.route, choice.slot, modelID: choice.model)
                             }
-                        }.buttonStyle(.plain)
+                        }
                     }
                 }
             }
-            if !runner.models.isEmpty {
-                if !runner.catalogStatus.isEmpty {
-                    Text(runner.catalogStatus).font(.caption).foregroundColor(.secondary)
-                }
-                Text(local.contains(provider) ? "On this provider" : "Cloud models · " + runner.slot.rawValue).font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                modelResults(matches)
-                Text("Provider metadata only. Missing limits, pricing and features are unknown. Mars sends text here.")
-                    .font(.caption).foregroundColor(.secondary)
-            }
-            HStack {
-                Button("Fetch models") {
-                    consent = nil
-                    runner.run(["models", provider, "details"], cloud: remote.contains(provider) ? provider : nil)
-                }
-                Spacer()
-                TextField("Custom model ID", text: $model).frame(width: 140)
-            }
-            if provider == "openrouter" {
-                Button("Browse public IDs without a key") {
-                    consent = nil
-                    runner.run(["models", "openrouter", "public"])
-                }
-            }
-            if !model.isEmpty && !ModelRoute.validModel(model) {
-                Text("Invalid model ID. Paste credentials only in API key & connection.").foregroundColor(.red).font(.caption)
-            }
-            if !runner.errorText.isEmpty {
-                Text(runner.errorText).foregroundColor(.red).font(.caption).lineLimit(3)
-            }
-            Text(local.contains(provider) ? "Mars connects to loopback. A local server may forward requests. Use only a trusted server." :
-                 "Fetching models or sending contacts \(provider).")
-                .font(.caption).foregroundColor(.secondary)
         }
-        .padding(14)
-        .frame(width: 372)
-        .disabled(runner.active)
         .onAppear { DispatchQueue.main.async { modelFilterFocused = true } }
     }
     var draftBanner: some View {
@@ -3322,7 +3909,7 @@ struct Workspace: View {
     var conversationScroll: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14 * theme.spacing) {
                     ForEach(runner.timeline) { message in
                         messageView(message).id(message.id)
                     }
@@ -3488,7 +4075,16 @@ struct Workspace: View {
                         .textSelection(.enabled)
                         .lineLimit(4)
                     Spacer()
-                    if runner.providerFailure?.kind == "authentication" {
+                    if runner.errorText == VaultKey.unavailable {
+                        Button("Authorize vault…") {
+                            Task {
+                                if await VaultKey.authorize() {
+                                    runner.errorText = ""
+                                    loadConversation()
+                                }
+                            }
+                        }.disabled(runner.active)
+                    } else if runner.providerFailure?.kind == "authentication" {
                         Button("Check account") { showModelPopover = true }
                             .disabled(runner.active)
                     }
@@ -3510,11 +4106,11 @@ struct Workspace: View {
                 }.frame(maxWidth: DesignTokens.composerWidth)
                     .disabled(runner.active).onChange(of: runner.reasoningEffort) { _ in consent = nil }
             }
-            if remote.contains(provider) {
+            if remote.contains(provider) && !input.isEmpty && ModelRoute.validModel(model) {
                 HStack {
                     Spacer()
                     if consent == nil {
-                        Button("Approve this send") {
+                        Button("Approve send to \(ModelRoute.display(provider)) · \(runner.slot.rawValue)") {
                             guard let account = ProviderAccount(provider, slot: runner.slot),
                                   let approval = Runner.CloudConsent(account) else {
                                 runner.errorText = "Save a key for this account or unlock Keychain first."
@@ -3539,9 +4135,11 @@ struct Workspace: View {
             }
             completions
             ChatComposer(text: $input, isActive: runner.active, canSend: Self.exactAction(input).map { available($0) } ?? canSend, focused: $composerFocused,
-                         onSend: sendFromComposer, onStop: { runner.stop() }, onAttach: attachText, onImage: chooseImage, selectedModel: model, openModels: { showModelPopover = true }) {
-                toolsMenuContent
-            }
+                         onSend: sendFromComposer, onStop: { runner.stop() },
+                         onAttach: attachText, onImage: chooseImage,
+                         selectedModel: model.isEmpty ? "" : ModelRoute.display(provider) + " · " + model,
+                         showModels: $showModelPopover, verified: runner.verifiedSelection(provider, model),
+                         connection: { modelPopover }, tools: { toolsMenuContent })
             .dropDestination(for: URL.self) { urls, _ in
                 guard !runner.active, !urls.isEmpty else { return false }
                 consent = nil
@@ -3841,6 +4439,21 @@ struct Workspace: View {
                 Divider()
                 Text("General").font(.headline)
                 GeneralPreferences()
+                DisclosureGroup("Appearance") { ThemeEditor().padding(.vertical, 10) }
+                HStack {
+                    Text("Local server · 127.0.0.1")
+                    TextField("Port", text: $serverPort)
+                    Button("Load models") {
+                        guard let route = ModelRoute.loopback(serverPort) else { return }
+                        selectProvider(route)
+                        runner.run(["models", route, "details"])
+                    }.disabled(runner.active || ModelRoute.loopback(serverPort) == nil)
+                }
+                if local.contains(provider) {
+                    ForEach(runner.models, id: \.self) { id in
+                        Button(id) { model = id; section = "Chat" }
+                    }
+                }
                 Divider()
                 Text("Provider").font(.headline)
                 ProviderEditor(runner: runner, provider: providerSelection, useModel: { id in model = id; showModelPopover = false })
@@ -4368,11 +4981,24 @@ private struct MarsWindowCommands: Commands {
 @main
 struct MarsApp: App {
     @StateObject private var runner = Runner()
-    init() { signal(SIGPIPE, SIG_IGN) }
+    init() {
+        signal(SIGPIPE, SIG_IGN)
+        #if !MARS_UI_TEST
+        ModelRoute.cleanSelections(.standard)
+        #endif
+    }
     var body: some Scene {
         WindowGroup(id: "workspace") {
             if let folder = try? Self.directory() {
                 Workspace(home: folder)
+                    .onReceive(NotificationCenter.default.publisher(
+                        for: NSApplication.didResignActiveNotification)) { _ in
+                        VaultKey.lock()
+                    }
+                    .onReceive(NSWorkspace.shared.notificationCenter.publisher(
+                        for: NSWorkspace.willSleepNotification)) { _ in
+                        VaultKey.lock()
+                    }
             } else { Text("Cannot open Mars data directory.") }
         }
         .defaultSize(width: 1280, height: 840)

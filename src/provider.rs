@@ -103,6 +103,68 @@ pub enum Format {
     Claude,
     Gemini,
 }
+
+struct Provider {
+    id: &'static str,
+    name: &'static str,
+    format: Format,
+    url: &'static str,
+}
+
+macro_rules! providers {
+    ($(($id:literal, $name:literal, $format:ident, $url:literal)),+ $(,)?) => {
+        const PROVIDERS: &[Provider] = &[$(Provider {
+            id: $id, name: $name, format: Format::$format, url: $url,
+        }),+];
+    };
+}
+
+providers! {
+    ("anthropic", "Anthropic Claude", Claude, "https://api.anthropic.com/v1/messages"),
+    ("openai", "OpenAI", Chat, "https://api.openai.com/v1/chat/completions"),
+    ("openai-responses", "OpenAI Responses", Responses, "https://api.openai.com/v1/responses"),
+    ("gemini", "Google Gemini", Gemini, "https://generativelanguage.googleapis.com/v1beta/models"),
+    ("xai", "xAI Grok", Chat, "https://api.x.ai/v1/chat/completions"),
+    ("groq", "Groq", Chat, "https://api.groq.com/openai/v1/chat/completions"),
+    ("deepseek", "DeepSeek", Chat, "https://api.deepseek.com/chat/completions"),
+    ("mistral", "Mistral", Chat, "https://api.mistral.ai/v1/chat/completions"),
+    ("cohere", "Cohere", Chat, "https://api.cohere.ai/compatibility/v1/chat/completions"),
+    ("sambanova", "SambaNova", Chat, "https://api.sambanova.ai/v1/chat/completions"),
+    ("opencode", "OpenCode Console", Chat, "https://opencode.ai/inference/openai/v1/chat/completions"),
+    ("openrouter", "OpenRouter", Chat, "https://openrouter.ai/api/v1/chat/completions"),
+    ("together", "Together AI", Chat, "https://api.together.xyz/v1/chat/completions"),
+    ("fireworks", "Fireworks AI", Chat, "https://api.fireworks.ai/inference/v1/chat/completions"),
+    ("huggingface", "Hugging Face", Chat, "https://router.huggingface.co/v1/chat/completions"),
+    ("cerebras", "Cerebras", Chat, "https://api.cerebras.ai/v1/chat/completions"),
+    ("nvidia", "NVIDIA NIM", Chat, "https://integrate.api.nvidia.com/v1/chat/completions"),
+    ("perplexity", "Perplexity", Chat, "https://api.perplexity.ai/chat/completions"),
+    ("perplexity-orchestrator", "Perplexity Orchestrator", Chat, "https://api.perplexity.ai/orchestrator/v1/chat/completions"),
+}
+
+/// The signed native bundle consumes this projection, never endpoint overrides.
+pub fn provider_manifest() -> Value {
+    Value::Array(
+        PROVIDERS
+            .iter()
+            .map(|p| {
+                let auth = match p.format {
+                    Format::Claude => "x-api-key",
+                    Format::Gemini => "x-goog-api-key",
+                    _ => "bearer",
+                };
+                let discovery = match p.id {
+                    "opencode" => "public",
+                    "openrouter" => "key-check",
+                    "cohere" => "cohere-chat",
+                    "gemini" => "generation",
+                    _ => "models",
+                };
+                json!({"id":p.id,"name":p.name,"protocol":format!("{:?}",p.format),
+                    "auth":auth,"streaming":true,"pkce":p.id=="openrouter","discovery":discovery})
+            })
+            .collect(),
+    )
+}
 const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 pub struct Endpoint {
@@ -202,8 +264,7 @@ impl Endpoint {
         {
             return Err(Error::Invalid);
         }
-        let mut format = Format::Chat;
-        let url = match name {
+        match name {
             base if base.starts_with("https://") => {
                 // Use only a canonical public v1 base. Never accept an arbitrary
                 // path, credentials or query tokens in a persisted route.
@@ -220,37 +281,23 @@ impl Endpoint {
             port if port.starts_with("local:") => {
                 return Self::local(port[6..].parse().map_err(|_| Error::Invalid)?)
             }
-            "anthropic" => {
-                format = Format::Claude;
-                "https://api.anthropic.com/v1/messages".into()
-            }
-            "gemini" if !model.contains(['/', ':']) => {
-                format = Format::Gemini;
-                format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse")
-            }
-            "openai-responses" => {
-                format = Format::Responses;
-                "https://api.openai.com/v1/responses".into()
-            }
-            "openai" => "https://api.openai.com/v1/chat/completions".into(),
-            "xai" => "https://api.x.ai/v1/chat/completions".into(),
-            "groq" => "https://api.groq.com/openai/v1/chat/completions".into(),
-            "mistral" => "https://api.mistral.ai/v1/chat/completions".into(),
-            "deepseek" => "https://api.deepseek.com/chat/completions".into(),
-            "openrouter" => "https://openrouter.ai/api/v1/chat/completions".into(),
             "local" | "llama.cpp" => return Self::local(8080),
             "ollama" => return Self::local(11434),
             "lmstudio" => return Self::local(1234),
-            "together" => "https://api.together.xyz/v1/chat/completions".into(),
-            "fireworks" => "https://api.fireworks.ai/inference/v1/chat/completions".into(),
-            "huggingface" => "https://router.huggingface.co/v1/chat/completions".into(),
-            "cerebras" => "https://api.cerebras.ai/v1/chat/completions".into(),
-            "nvidia" => "https://integrate.api.nvidia.com/v1/chat/completions".into(),
-            "perplexity-orchestrator" => {
-                "https://api.perplexity.ai/orchestrator/v1/chat/completions".into()
+            _ => {}
+        }
+        let provider = PROVIDERS
+            .iter()
+            .find(|p| p.id == name)
+            .ok_or(Error::Invalid)?;
+        let format = provider.format;
+        let url = if format == Format::Gemini {
+            if model.contains(['/', ':']) || model == "." {
+                return Err(Error::Invalid);
             }
-            "perplexity" => "https://api.perplexity.ai/chat/completions".into(),
-            _ => return Err(Error::Invalid),
+            format!("{}/{model}:streamGenerateContent?alt=sse", provider.url)
+        } else {
+            provider.url.to_owned()
         };
         Ok(Self {
             url,

@@ -1,9 +1,9 @@
 """No network or real files. Exercise the native attachment operation."""
 import json
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 BIN = Path("target/release/mars-core")
 
@@ -16,7 +16,7 @@ class Attachment(unittest.TestCase):
 
     def load(self, filename, reject=False):
         header = json.dumps(["attachment", str(self.root), filename]).encode()
-        result = subprocess.run([BIN, "--native"], input=len(header).to_bytes(4, "big") + header,
+        result = subprocess.run([BIN, "--native"], check=False, input=len(header).to_bytes(4, "big") + header,
                                 capture_output=True, timeout=5)
         self.assertNotIn(str(self.root).encode(), result.stdout + result.stderr)
         if reject:
@@ -38,7 +38,7 @@ class Attachment(unittest.TestCase):
     def test_atomic_batch_limit_and_source_text(self):
         def batch(*files, reject=False):
             header = json.dumps(["attachments", *map(str, files)]).encode()
-            run = subprocess.run([BIN, "--native"], input=len(header).to_bytes(4, "big") + header,
+            run = subprocess.run([BIN, "--native"], check=False, input=len(header).to_bytes(4, "big") + header,
                                  capture_output=True, timeout=5)
             self.assertNotIn(str(self.root).encode(), run.stdout + run.stderr)
             if reject:

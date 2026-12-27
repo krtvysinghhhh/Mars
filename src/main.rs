@@ -497,6 +497,11 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             mars_core::local::complete(binary.as_ref(), model.as_ref(), prompt.as_ref())
                 .map_err(|e| e.to_string())?
         }
+        ["providers"] => println!("{}", mars_core::provider::provider_manifest()),
+        ["models","opencode","public"] if !piped=>{
+            let ids=Endpoint::public_opencode_ids().map_err(|e|failure(e,"models",false))?;
+            println!("{}",json!(ids));
+        }
         ["models","openrouter","public"] if !piped=>{
             let ids=Endpoint::public_openrouter_ids().map_err(|e|failure(e,"models",false))?;
             println!("{}",json!(ids));
