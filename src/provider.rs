@@ -17,6 +17,7 @@ pub enum Error {
     Integrity,
     Timeout,
     Http(u16, Option<String>),
+    Quota,
     Oversize,
     Interrupted,
     Truncated,
@@ -45,6 +46,9 @@ impl Error {
             Error::Timeout => "Request timed out. Retry when the provider is responsive.".into(),
             Error::Http(401 | 403, _) => {
                 "Authentication failed. Check or replace the provider key in Settings.".into()
+            }
+            Error::Quota | Error::Http(402, _) => {
+                "Provider quota or credit exhausted. Check account limits before retrying.".into()
             }
             Error::Http(404, _) => {
                 "Model or endpoint not found. Refresh the model list or check the model ID.".into()
@@ -84,17 +88,42 @@ impl Error {
 }
 fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<String> {
     let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
-    let value = value.trim();
-    if !value.is_empty()
-        && value.len() <= 32
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b' ')
-    {
-        Some(value.to_owned())
-    } else {
-        None
+    // Never reflect arbitrary upstream header values into a diagnostic.
+    let seconds = value.trim();
+    if seconds.is_empty() || seconds.len() > 9 || !seconds.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
+    Some(seconds.to_owned())
+}
+
+// Only inspect small, known error codes. Never forward upstream messages,
+// account IDs, authorization metadata or JSON bodies to the caller.
+async fn checked(mut response: reqwest::Response) -> Result<reqwest::Response, Error> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let retry = retry_after(response.headers());
+    if status.as_u16() == 429 {
+        let mut data = zeroize::Zeroizing::new(Vec::new());
+        while let Ok(Some(chunk)) = response.chunk().await {
+            if chunk.len() > 8192 - data.len() {
+                break;
+            }
+            data.extend_from_slice(&chunk);
+        }
+        if let Ok(body) = serde_json::from_slice::<Value>(&data) {
+            if ["code", "type"].iter().any(|field| {
+                matches!(
+                    body["error"][*field].as_str(),
+                    Some("insufficient_quota" | "billing_hard_limit_reached" | "credits_exhausted")
+                )
+            }) {
+                return Err(Error::Quota);
+            }
+        }
+    }
+    Err(Error::Http(status.as_u16(), retry))
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Format {
@@ -206,6 +235,7 @@ pub struct AgentTurn {
 }
 static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 mod catalog;
+mod complete;
 mod responses;
 
 impl Endpoint {
@@ -359,6 +389,29 @@ impl Endpoint {
         }
         Ok(self)
     }
+    fn configure(&self, body: &mut Value, streaming: bool) {
+        if let Some(effort) = &self.effort {
+            body["reasoning"] = json!({"effort":effort});
+        }
+        if !streaming && self.format != Format::Gemini {
+            body["stream"] = false.into();
+        }
+        let openai = self.url == "https://api.openai.com/v1/chat/completions";
+        if openai {
+            if let Some(cap) = body
+                .as_object_mut()
+                .and_then(|map| map.remove("max_tokens"))
+            {
+                body["max_completion_tokens"] = cap;
+            }
+        }
+        if streaming
+            && (openai || self.url == "https://api.perplexity.ai/orchestrator/v1/chat/completions")
+        {
+            body["stream_options"] = json!({"include_usage":true});
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         self.url.starts_with("http://127.0.0.1:")
     }
@@ -449,19 +502,11 @@ impl Endpoint {
             content.tools,
             self.limits.as_ref(),
         )?;
-        if let Some(effort) = &self.effort {
-            body["reasoning"] = json!({"effort":effort});
-        }
-        if self.url == "https://api.openai.com/v1/chat/completions" {
-            body["stream_options"] = json!({"include_usage":true});
-        }
+        self.configure(&mut body, true);
+        let req = req.json(&body);
+        drop(body);
         let transfer = async {
-            let mut res = req.json(&body).send().await.map_err(network)?;
-            if !res.status().is_success() {
-                let status = res.status().as_u16();
-                let retry = retry_after(res.headers());
-                return Err(Error::Http(status, retry));
-            }
+            let mut res = checked(req.send().await.map_err(network)?).await?;
             let mut parser = Parser::tooled();
             let mut text = String::new();
             let overflow = std::cell::Cell::new(false);
@@ -551,19 +596,11 @@ impl Endpoint {
             content.images,
             self.limits.as_ref(),
         )?;
-        if let Some(effort) = &self.effort {
-            body["reasoning"] = json!({"effort":effort});
-        }
-        if self.url == "https://api.openai.com/v1/chat/completions" {
-            body["stream_options"] = json!({"include_usage":true});
-        }
+        self.configure(&mut body, true);
+        let req = req.json(&body);
+        drop(body);
         let transfer = async {
-            let mut res = req.json(&body).send().await.map_err(network)?;
-            if !res.status().is_success() {
-                let status = res.status().as_u16();
-                let retry = retry_after(res.headers());
-                return Err(Error::Http(status, retry));
-            }
+            let mut res = checked(req.send().await.map_err(network)?).await?;
             let mut parser = Parser::default();
             let mut visible = false;
             let mut forward = |text: &str| {
@@ -606,6 +643,7 @@ pub(crate) fn client() -> Result<&'static reqwest::Client, Error> {
         .get_or_init(|| {
             reqwest::Client::builder()
                 .no_proxy()
+                .retry(reqwest::retry::never())
                 .dns_resolver(std::sync::Arc::new(crate::routing::PublicDns))
                 .redirect(reqwest::redirect::Policy::none())
                 .pool_max_idle_per_host(2)

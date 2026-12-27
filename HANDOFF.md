@@ -13,10 +13,14 @@ Working from `cd8f828da2b7906043f21abd7595a9c7844c8cd2` (+28 commits from the su
 5. Measure accessible M2 workloads with timestamps and explicit scope.
 6. Repair clean packaging, rerun regression checks and record unresolved release gates.
 
-Baseline on Mac14,2 (Apple M2, 8 GB, macOS 27.2.1), Rust 1.100.1, Swift 6.4.4. Offline cargo build, fmt and Clippy passed. Full Rust run 78 passed, 4 failed, 1 ignored. Three socket binds were denied (EPERM) and a sandboxed filter returned 71. CLI/protocol fixtures also require sockets. Debug vault 18, storage 5, client RSS 3, plugins 4, release attachments 3 passed. Clean native build stopped at invalid iconset. No authorization for billable requests, publishing, production signing or notarization.
+Baseline on Mac14,2 (Apple M2, 8 GB, macOS 27.2.1), Rust 1.100.1, Swift 6.4.4. Offline cargo build, fmt and Clippy passed. Full Rust run 81 passed, 4 failed, 1 ignored. Three socket binds were denied (EPERM) and a sandboxed filter returned 71. CLI/protocol fixtures also require sockets. Debug vault 18, storage 5, client RSS 3, plugins 4, release attachments 3 passed. Clean native build stopped at invalid iconset. No authorization for billable requests, publishing, production signing or notarization.
 
 
 Branch `dev/headless-core`, [draft PR 1](https://github.com/krtvysinghhhh/Mars/pull/1). Keep it open. No merge or release.
+
+### Phase 1 · Provider transport
+
+`src/provider.rs`, `src/provider/{catalog,complete}.rs`, `src/main.rs` and the [opt-in verification driver](PROVIDER_MATRIX.md) add standard completions, bounded catalog-only backoff, route-specific output options, numeric diagnostics and quota handling. All 28 provider unit tests and all-target Clippy passed on the Mac. The release probe built and its Swift entry point rejected absent approvals. No user account or billable API was exercised. Genuine account, streaming, cross-slot and failure acceptance remain blocked pending owner-approved limits and connectivity.
 
 ## Marsian, Plugin Studio, Model Hub · `da78b33`
 

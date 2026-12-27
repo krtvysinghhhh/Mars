@@ -1,5 +1,5 @@
 //! Manual, bounded model discovery. No prompts or project data are sent.
-use super::{client, network, retry_after, Endpoint, Error, Format, Value, LIMIT};
+use super::{checked, client, network, Endpoint, Error, Format, Value, LIMIT};
 use std::{collections::BTreeMap, time::Duration};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -47,6 +47,8 @@ impl Endpoint {
     fn discover(&self, key: Option<&str>) -> Result<BTreeMap<String, Value>, Error> {
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         Self::runtime()?.block_on(async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            let mut retries = 0;
             let url = self.catalog_url()?;
             if url == OPENCODE_MODELS && key.is_some() {
                 return Err(Error::Invalid);
@@ -57,9 +59,12 @@ impl Endpoint {
             // OpenRouter's model list is public. Check the selected key at the
             // same origin first and never return account metadata to the UI.
             if url == OPENROUTER_MODELS && key.is_some() {
-                let mut bytes = self
-                    .catalog_get("https://openrouter.ai/api/v1/key", key)
-                    .await?;
+                let mut bytes = tokio::time::timeout_at(
+                    deadline,
+                    self.catalog_read("https://openrouter.ai/api/v1/key", key, &mut retries),
+                )
+                .await
+                .map_err(|_| Error::Timeout)??;
                 let valid = valid_router_key(&bytes);
                 zeroize::Zeroize::zeroize(&mut bytes);
                 if !valid {
@@ -75,11 +80,13 @@ impl Endpoint {
             };
             let mut pages = Pages::default();
             let mut next = Some(url.clone());
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
             while let Some(target) = next {
-                let data = tokio::time::timeout_at(deadline, self.catalog_get(&target, key))
-                    .await
-                    .map_err(|_| Error::Timeout)??;
+                let data = tokio::time::timeout_at(
+                    deadline,
+                    self.catalog_read(&target, key, &mut retries),
+                )
+                .await
+                .map_err(|_| Error::Timeout)??;
                 next = pages.add(self.format, &data, &url)?;
             }
             Ok(pages.models)
@@ -100,17 +107,34 @@ impl Endpoint {
         }
     }
 
-    async fn catalog_get(&self, url: &str, key: Option<&str>) -> Result<Vec<u8>, Error> {
-        let mut res = self
-            .catalog_request(url, key)?
-            .send()
-            .await
-            .map_err(network)?;
-        if !res.status().is_success() {
-            let status = res.status().as_u16();
-            let retry = retry_after(res.headers());
-            return Err(Error::Http(status, retry));
+    // One shared retry allowance for the credential check and ALL pages.
+    async fn catalog_read(
+        &self,
+        url: &str,
+        key: Option<&str>,
+        retries: &mut u8,
+    ) -> Result<Vec<u8>, Error> {
+        loop {
+            let error = match self.catalog_get(url, key).await {
+                Ok(data) => return Ok(data),
+                Err(error) => error,
+            };
+            let Some(delay) = retry_delay(&error, *retries) else {
+                return Err(error);
+            };
+            *retries += 1;
+            tokio::time::sleep(delay).await;
         }
+    }
+
+    async fn catalog_get(&self, url: &str, key: Option<&str>) -> Result<Vec<u8>, Error> {
+        let mut res = checked(
+            self.catalog_request(url, key)?
+                .send()
+                .await
+                .map_err(network)?,
+        )
+        .await?;
         if res.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
             return Err(Error::Oversize);
         }
@@ -122,6 +146,51 @@ impl Endpoint {
             data.extend_from_slice(&chunk);
         }
         Ok(data)
+    }
+}
+
+fn retry_delay(error: &Error, used: u8) -> Option<Duration> {
+    if used >= 2 {
+        return None;
+    }
+    let backoff = Duration::from_millis(300 << used);
+    match error {
+        Error::Connect | Error::Timeout | Error::Network => Some(backoff),
+        Error::Http(429 | 502..=504, Some(value)) => {
+            let seconds = value.parse::<u64>().ok()?;
+            (seconds <= 5).then(|| backoff.max(Duration::from_secs(seconds)))
+        }
+        Error::Http(502..=504, None) => Some(backoff),
+        _ => None,
+    }
+}
+
+#[test]
+fn bounded_get_retries_respect_limits_and_never_replay_auth_or_quota_failures() {
+    assert_eq!(
+        retry_delay(&Error::Connect, 0),
+        Some(Duration::from_millis(300))
+    );
+    assert_eq!(
+        retry_delay(&Error::Timeout, 1),
+        Some(Duration::from_millis(600))
+    );
+    assert_eq!(
+        retry_delay(&Error::Http(429, Some("2".into())), 0),
+        Some(Duration::from_secs(2))
+    );
+    assert_eq!(retry_delay(&Error::Http(503, None), 2), None);
+    for error in [
+        Error::Http(401, None),
+        Error::Http(403, None),
+        Error::Http(429, None),
+        Error::Http(429, Some("90".into())),
+        Error::Quota,
+        Error::Cancelled,
+        Error::Protocol,
+        Error::Oversize,
+    ] {
+        assert_eq!(retry_delay(&error, 0), None);
     }
 }
 

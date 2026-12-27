@@ -42,3 +42,23 @@ Workspace Settings can query a running OpenAI-compatible server on a decimal por
 Verified the Rust path with a local llama.cpp CPU server on Linux. The user's Mac endpoints and paid providers remain unverified in this run.
 
 Both native Settings surfaces offer an explicit saved-key catalog check. The request can reveal client metadata to the selected provider. It sends no prompt or transcript. Users must approve cloud chat separately. No saved key was read or tested against a live cloud API in this Linux session.
+
+## 27 December • Opt-in live verification
+
+The normal suite never reads a user key or runs a paid probe. Build in a trusted checkout, set a provider-side spending cap and obtain permission for a specific account, model and request count first. From the repository root run:
+
+```sh
+cargo build --release --locked --bin mars-core --example verify_provider
+target/release/mars-core providers > target/release/Providers.json
+scripts/LiveProvider.swift ROUTE Primary MODEL catalog --approved-provider-cap
+```
+
+Replace ROUTE and MODEL with exact IDs, and Primary with Work or Other for a different Keychain slot. The executable refuses arbitrary gateway URLs, empty keys, unknown modes and missing approval. The Swift driver performs one noninteractive Keychain read, passes that account alone by private pipe with an empty worker environment and never prints the credential. If Keychain denies access, stop. Do not loosen an ACL. A separate development binary may be denied even when the application is allowed.
+
+- `catalog` sends no prompt. OpenCode uses public discovery. OpenRouter checks the current key before listing. A returned catalog may be public and never proves inference entitlement.
+- `two-requests` requires the selected ID in the catalog. It sends a fixed synthetic standard text request, verifies the answer, then checks a streaming follow-up with that exchange. No local files, saved chats or model tools are used.
+- `three-requests` additionally interrupts a synthetic stream after the first visible delta. Cancellation evidence is local. It cannot undo work at the provider. All generation requests ask for a maximum of 64 output tokens each. A provider may bill for input, reasoning, search or cancelled work. The switch acknowledges an external spending cap and cannot impose a monetary ceiling itself. Results reveal counts, stage, route and timing only. A model deviating from the requested word fails the semantic check even if the transport worked.
+
+The nonstreaming `Endpoint::complete` uses the same scoped client, authenticated route, context planner and attachment rules as streaming. Discovery alone retries transient connection faults and 502–504 twice total across all pages with a shared 30-second deadline. HTTP 429 needs a numeric Retry-After of at most five seconds. Known quota errors and other rejections stop. Inference and agent POSTs have no automatic replay, including transport retries.
+
+Contract references: [OpenAI Chat output limit](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [Responses](https://platform.openai.com/docs/api-reference/responses/create), [Claude models](https://platform.claude.com/docs/en/api/models/list), [Gemini models](https://ai.google.dev/api/models), [Perplexity Orchestrator](https://docs.perplexity.ai/api-reference/gateway-chat-completions-post.md). These support contract checks only. All 19 route-specific live gates remain unverified.

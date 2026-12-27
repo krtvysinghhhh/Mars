@@ -314,6 +314,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 Error::Truncated => "truncated",
                 Error::Http(401 | 403, _) => "authentication",
                 Error::Http(429, _) => "rate_limit",
+                Error::Quota | Error::Http(402, _) => "quota",
                 Error::Http(_, _) => "http",
                 Error::Network | Error::Connect | Error::Timeout => "connection",
                 Error::Interrupted | Error::Cancelled => "interrupted",
