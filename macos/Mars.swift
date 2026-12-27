@@ -2584,10 +2584,20 @@ struct SidebarRow: View {
     let title: String
     let symbol: String
     var selected: Bool = false
+    var compact = false
     var action: () -> Void
     @State private var hovering = false
     var body: some View {
         Button(action: action) {
+            if compact {
+                Image(systemName: symbol)
+                    .font(.system(size: 16))
+                    .foregroundColor(DesignTokens.primaryText.opacity(selected ? 1 : 0.8))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: DesignTokens.rowHeight)
+                    .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
+                                in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
+            } else {
             HStack(spacing: 10) {
                 Image(systemName: symbol)
                     .font(.system(size: 16))
@@ -2602,8 +2612,10 @@ struct SidebarRow: View {
             .frame(height: DesignTokens.rowHeight)
             .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
                         in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
+            }
         }
         .buttonStyle(.plain)
+        .help(title)
         .onHover { hovering = $0 }
         .modifier(HoverMotion(hovering: hovering))
         .accessibilityLabel(title)
@@ -2614,6 +2626,7 @@ struct ConversationRow<MenuContent: View>: View {
     let item: Runner.SessionItem
     let selected: Bool
     var running = false
+    var compact = false
     var onSelect: () -> Void
     @ViewBuilder var menu: () -> MenuContent
     @State private var hovering = false
@@ -2626,16 +2639,21 @@ struct ConversationRow<MenuContent: View>: View {
                         .font(.system(size: 10))
                         .foregroundColor(DesignTokens.mutedText)
                 }
-                Text(item.title.isEmpty ? item.id : item.title)
-                    .font(.system(size: 13))
-                    .foregroundColor(DesignTokens.primaryText)
-                    .lineLimit(1)
+                if compact {
+                    Image(systemName: running ? "arrow.triangle.2.circlepath" : "bubble.left")
+                        .font(.system(size: 13))
+                } else {
+                    Text(item.title.isEmpty ? item.id : item.title)
+                        .font(.system(size: 13))
+                        .foregroundColor(DesignTokens.primaryText)
+                        .lineLimit(1)
+                }
                 Spacer()
-                if running {
+                if running && !compact {
                     ProgressView().controlSize(.mini)
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, compact ? 4 : 12)
             .frame(height: DesignTokens.rowHeight)
             .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
                         in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
@@ -2646,9 +2664,11 @@ struct ConversationRow<MenuContent: View>: View {
         .contextMenu { menu() }
         .help(item.title.isEmpty ? item.id : item.title)
         .accessibilityLabel("Open conversation \(item.title)")
-        Menu { menu() } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .accessibilityLabel("Actions for \(item.title)")
+        if !compact {
+            Menu { menu() } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Actions for \(item.title)")
+        }
         }
     }
 }
@@ -2778,17 +2798,21 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
 struct EmptyConversationView<ComposerContent: View>: View {
     @ViewBuilder var composer: () -> ComposerContent
     var body: some View {
-        VStack(spacing: 12) {
-            Spacer(minLength: 8)
-            BrandMark(width: 48)
-            Text(Workspace.greeting)
-                .font(DesignTokens.display).tracking(-0.4)
-                .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
-                .padding(.horizontal, 24)
-            Spacer(minLength: 8)
-            composer().padding(.bottom, 12)
+        GeometryReader { geometry in
+            VStack(spacing: 12) {
+                Spacer(minLength: 8)
+                BrandMark(width: 48)
+                Text("Welcome")
+                    .font(.system(size: min(36, max(28, geometry.size.width * 0.045)), weight: .medium, design: .default))
+                    .tracking(-0.8)
+                    .foregroundStyle(Color.primary.opacity(0.85))
+                    .multilineTextAlignment(.center).lineLimit(1).minimumScaleFactor(0.8)
+                    .padding(.horizontal, 24)
+                Spacer(minLength: 8)
+                composer().padding(.bottom, 12)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -2930,7 +2954,7 @@ struct Workspace: View {
     @State private var moveProject = ""
     @State private var reviewFiles = false
     @State private var onboarding = false
-    @AppStorage("sidebarWidth") private var storedSidebarWidth = 240.0
+    @AppStorage("sidebarWidth") private var storedSidebarWidth = 230.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @SceneStorage("mars.inspectorWidth") private var inspectorWidth = 420.0
     @State private var inspectorStart: CGFloat?
@@ -2949,6 +2973,50 @@ struct Workspace: View {
     @State private var showModelPopover = false
     @StateObject private var discovery = Runner()
     @StateObject private var authorization = RouterAuthorization()
+    @StateObject private var assistant = Runner()
+    @StateObject private var pluginRunner = Runner()
+    @StateObject private var generator = Runner()
+    @StateObject private var hubRunner = Runner()
+    @StateObject private var downloadRunner = Runner()
+    @State private var marsianInput = ""
+    @State private var marsianInstructions = ""
+    @State private var showMarsianControls = false
+    @State private var showMarsianPermissions = false
+    @AppStorage("marsian.model.everyday") private var marsianEveryday = ""
+    @AppStorage("marsian.model.reasoning") private var marsianReasoning = ""
+    @AppStorage("marsian.model.coding") private var marsianCoding = ""
+    @AppStorage("marsian.model.vision") private var marsianVision = ""
+    @AppStorage("marsian.model.background") private var marsianBackground = ""
+    @AppStorage("marsian.backgroundOptIn") private var marsianBackgroundOptIn = false
+    @State private var marsianAutomationName = ""
+    @State private var marsianAutomationMinutes = 60
+    @State private var pluginPrompt = ""
+    @State private var pluginStage = ""
+    @State private var pluginReport = ""
+    @State private var pendingPluginManifest = ""
+    @State private var pendingPluginJSON = ""
+    @State private var installedPlugins: [PluginSummary] = []
+    @State private var pluginDetailID = ""
+    @State private var pluginRunText = ""
+    @State private var pluginRunResult = ""
+    @State private var pluginUpdatePrompt = ""
+    @State private var hubQuery = ""
+    @State private var hubResults: [HubSummary] = []
+    @State private var hubDetail: HubDetail?
+    @State private var hubCompatText = ""
+    @State private var hubPending = ""
+    @State private var modelTab = "Discover"
+    @State private var downloadProgress: [String: Double] = [:]
+    @State private var modelsRevision = 0
+    @State private var marsianReload = false
+    @State private var marsianMemoriesPending = false
+    @State private var marsianPrefsOpen = false
+    @State private var marsianMemoryOpen = true
+    @State private var marsianTasksOpen = true
+    @State private var confirmPluginInstall = false
+    @State private var confirmPluginRemove = false
+    @State private var pendingModelRemoval = ""
+    @State private var pendingPartialRemoval = ""
     @State private var providerFilter = ""
     @State private var connectionKey = ""
     @State private var destination = ""
@@ -2963,15 +3031,14 @@ struct Workspace: View {
     @AppStorage("recentModels") private var recentModels = ""
     struct SectionItem { let name: String; let symbol: String }
     let sections = [
-        SectionItem(name: "Chat", symbol: "bubble.left.and.bubble.right"),
-        SectionItem(name: "Local", symbol: "externaldrive.badge.icloud"),
+        SectionItem(name: "Marsian", symbol: "sparkles"),
         SectionItem(name: "Memory", symbol: "brain"),
-        SectionItem(name: "Research", symbol: "magnifyingglass"),
-        SectionItem(name: "Tasks", symbol: "checkmark.square"),
-        SectionItem(name: "Code", symbol: "chevron.left.forwardslash.chevron.right"),
-        SectionItem(name: "Downloads", symbol: "arrow.down.circle"),
-        SectionItem(name: "Settings", symbol: "gearshape"),
+        SectionItem(name: "Images", symbol: "photo.on.rectangle"),
+        SectionItem(name: "New Projects", symbol: "folder.badge.plus"),
+        SectionItem(name: "Plugins", symbol: "puzzlepiece.extension"),
+        SectionItem(name: "Models", symbol: "cpu"),
     ]
+    let legacySections = ["Local", "Research", "Tasks", "Code", "Downloads", "Settings"]
     @State private var input = ""
     @State private var field = ""
     @State private var digest = ""
@@ -3151,6 +3218,7 @@ struct Workspace: View {
             projectEntry = ""
             runner.output = ""; runner.timeline = []; runner.resetDraft()
             if section == "Chat" && !runner.active { loadConversation() }
+            if section == "Marsian" && !assistant.active { loadMarsian() }
         }
         .onChange(of: [provider, model, project, session, section]) { _ in
             runner.reasoningEffort = ""
@@ -3320,14 +3388,13 @@ struct Workspace: View {
         }
         .onDisappear { runner.stop(); discovery.stop(); authorization.cancel() }
     }
-    static let greeting = NSFullUserName().split(whereSeparator: \.isWhitespace).first
-        .map { "Welcome, \($0)." } ?? "Welcome to Mars."
+    static let greeting = "Welcome"
 
     private var onboardingView: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 BrandMark(width: 48)
-                Text(Self.greeting).font(DesignTokens.heading)
+                Text(Self.greeting).font(.system(size: 28, weight: .medium, design: .default)).tracking(-0.4)
                 Spacer()
                 SidebarRow(title: "Private storage", symbol: "lock.shield", selected: !onboardingProvider) { onboardingProvider = false }
                 SidebarRow(title: "Provider setup", symbol: "key", selected: onboardingProvider) { onboardingProvider = true }
@@ -3350,31 +3417,57 @@ struct Workspace: View {
             }.padding(24)
         }.frame(width: 820, height: 510).background(DesignTokens.workspace).interactiveDismissDisabled()
     }
-    var sidebar: some View {
-        VStack(alignment: .leading, spacing: 6 * theme.spacing) {
-            HStack(spacing: 8) {
-                BrandMark(width: 24)
-                Text("Mars").font(.system(size: 15, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
-                Spacer()
-            }
-            .padding(.bottom, 4)
-            SidebarRow(title: "New conversation", symbol: "square.and.pencil") { newSession() }
-            Menu {
-                ForEach(sections, id: \.name) { item in
-                    Button { section = item.name } label: { Label(item.name, systemImage: item.symbol) }
-                }
-            } label: { Label("Workspaces", systemImage: "square.grid.2x2").frame(maxWidth: .infinity, alignment: .leading) }
-                .menuStyle(.borderlessButton).padding(.horizontal, 8).frame(height: 28)
-            TextField("Search conversations", text: $searchTerm)
-                .font(.system(size: 13))
-                .focused($searchFocused)
-                .accessibilityLabel("Search conversations in the current project")
-                .onSubmit { runSearch() }
-            if let matches = runner.matches {
-                HStack {
-                    Text("\(matches.count) matches").font(.caption)
+    func sidebar(width: CGFloat) -> some View {
+        let compact = width < 120
+        return VStack(alignment: .leading, spacing: 6 * theme.spacing) {
+            if compact {
+                BrandMark(width: 24).frame(maxWidth: .infinity).padding(.bottom, 4)
+            } else {
+                HStack(spacing: 8) {
+                    BrandMark(width: 24)
+                    Text("Mars").font(.system(size: 15, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
                     Spacer()
-                    Button("Clear") { runner.matches = nil; searchTerm = "" }
+                }
+                .padding(.bottom, 4)
+            }
+            SidebarRow(title: "New Chat", symbol: "square.and.pencil", compact: compact) { newSession() }
+            ForEach(sections, id: \.name) { item in
+                SidebarRow(title: item.name, symbol: item.symbol, selected: section == item.name, compact: compact) {
+                    section = item.name
+                }
+            }
+            if compact {
+                Button { commitWidth(230) } label: {
+                    Image(systemName: "magnifyingglass").font(.system(size: 15)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
+                }
+                .buttonStyle(.plain).help("Search conversations").accessibilityLabel("Search conversations")
+            } else {
+                TextField("Search conversations", text: $searchTerm)
+                    .font(.system(size: 13))
+                    .focused($searchFocused)
+                    .accessibilityLabel("Search conversations in the current project")
+                    .onSubmit { runSearch() }
+                HStack(spacing: 6) {
+                    Text(project).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    Spacer()
+                    Menu("Switch") {
+                        Section("Projects") {
+                            ForEach(runner.projectIDs, id: \.self) { name in
+                                Button(name) { project = name }
+                            }
+                        }
+                        Button("List projects") { runner.run(db + ["projects"]) }
+                        Button("New project…") { section = "New Projects" }
+                    }.menuStyle(.borderlessButton).controlSize(.small)
+                }
+            }
+            if let matches = runner.matches {
+                if !compact {
+                    HStack {
+                        Text("\(matches.count) matches").font(.caption)
+                        Spacer()
+                        Button("Clear") { runner.matches = nil; searchTerm = "" }
+                    }
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -3384,22 +3477,27 @@ struct Workspace: View {
                                 searchTerm = ""
                                 selectSession(hit.label)
                             } label: {
-                                Text(hit.excerpt).lineLimit(3).multilineTextAlignment(.leading)
-                            }.buttonStyle(.plain)
+                                if compact {
+                                    Image(systemName: "doc.text.magnifyingglass")
+                                } else {
+                                    Text(hit.excerpt).lineLimit(3).multilineTextAlignment(.leading)
+                                }
+                            }.buttonStyle(.plain).help(hit.excerpt)
                         }
                     }
                 }
             } else if vaultExists || !runner.sessions.isEmpty {
-                conversationList
+                conversationList(compact: compact)
             }
             Spacer()
-            settingsAccess.padding(6)
+            settingsAccess(compact: compact).padding(compact ? 2 : 6)
         }
-        .padding(8)
+        .padding(compact ? 4 : 8)
         .background(theme.sidebar.ignoresSafeArea())
     }
     static func width(_ requested: CGFloat, available: CGFloat) -> CGFloat {
-        min(max(requested, 200), max(200, min(320, available - 460)))
+        let preferred: CGFloat = requested == 0 ? 230 : min(max(requested, 60), 420)
+        return min(max(preferred, 60), max(60, min(420, available - 360)))
     }
     private func commitWidth(_ value: CGFloat) {
         windowWidth = Double(value)
@@ -3413,7 +3511,7 @@ struct Workspace: View {
             let width = Self.width(liveWidth ?? saved, available: geometry.size.width)
             HStack(spacing: 0) {
                 if !collapsed {
-                    sidebar.frame(width: width).disabled(runner.active)
+                    sidebar(width: width).frame(width: width).disabled(runner.active)
                     Rectangle().fill(theme.sidebar)
                     .frame(width: 6).contentShape(Rectangle())
                     .onHover { inside in
@@ -3425,7 +3523,7 @@ struct Workspace: View {
                             liveWidth = Self.width((dragStart ?? width) + drag.translation.width, available: geometry.size.width)
                         }
                         .onEnded { _ in commitWidth(liveWidth ?? width) })
-                    .onTapGesture(count: 2) { commitWidth(240) }
+                    .onTapGesture(count: 2) { commitWidth(230) }
                     .accessibilityElement().accessibilityLabel("Sidebar width")
                     .accessibilityValue("\(Int(width)) points")
                     .accessibilityAdjustableAction { direction in
@@ -3438,15 +3536,23 @@ struct Workspace: View {
                     inspectorPanel(room: room)
                 }
             }
-            .onAppear { compactSplit = geometry.size.width < width + 812 }
+            .onAppear {
+                if windowWidth == 0 { collapsed = false }
+                compactSplit = geometry.size.width < width + 812
+            }
             .onChange(of: geometry.size.width < width + 812) { compact in
                 compactSplit = compact
                 if compact && showInspector { collapsed = true }
             }
         }
     }
-    @ViewBuilder var settingsAccess: some View {
-        if #available(macOS 14.0, *) {
+    @ViewBuilder func settingsAccess(compact: Bool) -> some View {
+        if compact {
+            Button { section = "Settings" } label: {
+                Image(systemName: "gearshape").font(.system(size: 16)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
+            }
+            .buttonStyle(.plain).help("Settings").accessibilityLabel("Settings")
+        } else if #available(macOS 14.0, *) {
             SettingsLink { Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading) }
                 .buttonStyle(.plain)
         } else {
@@ -3456,21 +3562,21 @@ struct Workspace: View {
             .buttonStyle(.plain)
         }
     }
-    var conversationList: some View {
+    func conversationList(compact: Bool = false) -> some View {
         let pinned = runner.sessions.filter { $0.pinned && !$0.archived }
         let active = runner.sessions.filter { !$0.pinned && !$0.archived }
         let archived = runner.sessions.filter { $0.archived }
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 3) {
                 if !pinned.isEmpty {
-                    Text("Pinned").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                    ForEach(pinned) { item in sessionRow(item) }
+                    if !compact { Text("Pinned").font(.caption.weight(.semibold)).foregroundColor(.secondary) }
+                    ForEach(pinned) { item in sessionRow(item, compact: compact) }
                 }
                 if !active.isEmpty {
-                    Text("Conversations").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                    ForEach(active) { item in sessionRow(item) }
+                    if !compact { Text("Conversations").font(.caption.weight(.semibold)).foregroundColor(.secondary) }
+                    ForEach(active) { item in sessionRow(item, compact: compact) }
                 }
-                if !archived.isEmpty {
+                if !compact && !archived.isEmpty {
                     DisclosureGroup("Archived", isExpanded: $showArchived) {
                         ForEach(archived) { item in sessionRow(item) }
                     }
@@ -3478,9 +3584,9 @@ struct Workspace: View {
             }
         }
     }
-    func sessionRow(_ item: Runner.SessionItem) -> some View {
+    func sessionRow(_ item: Runner.SessionItem, compact: Bool = false) -> some View {
         ConversationRow(item: item, selected: session == item.id,
-                        running: item.id == session && runner.active,
+                        running: item.id == session && runner.active, compact: compact,
                         onSelect: { selectSession(item.id) }) {
             Button(item.pinned ? "Unpin" : "Pin") {
                 runner.run(db + ["flags", item.id, item.pinned ? "false" : "true", item.archived ? "true" : "false"])
@@ -3562,6 +3668,12 @@ struct Workspace: View {
                         composerBlock
                             .padding(.bottom, 14)
                     }
+                } else if section == "Marsian" {
+                    marsianPage
+                } else if section == "Plugins" {
+                    pluginsPage
+                } else if section == "Models" {
+                    modelHubPage
                 } else if section == "Settings" {
                     settingsPage
                 } else {
@@ -3570,7 +3682,7 @@ struct Workspace: View {
             }
 
         }
-        .background(theme.background(welcome: section == "Chat" && runner.timeline.isEmpty && !runner.active))
+        .background(theme.background(welcome: (section == "Chat" && runner.timeline.isEmpty && !runner.active) || (section == "Marsian" && assistant.timeline.isEmpty)))
     }
     var conversationToolbar: some View {
         WorkspaceToolbar {
@@ -4408,7 +4520,7 @@ struct Workspace: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(section).font(DesignTokens.heading)
-                if ["Tasks", "Research", "Memory"].contains(section) { projectControls }
+                if ["Tasks", "Research", "Memory", "New Projects"].contains(section) { projectControls }
                 Group {
                     controls
                 }
@@ -4498,7 +4610,7 @@ struct Workspace: View {
         .accessibilityLabel("Inspector")
     }
     private var commandNames: [String] {
-        let all = sections.map { $0.name } + ["New conversation", "Toggle sidebar", "Toggle inspector", "Find conversations", "Choose model", "Focus message"]
+        let all = sections.map { $0.name } + legacySections + ["New conversation", "Toggle sidebar", "Toggle inspector", "Find conversations", "Choose model", "Focus message"]
         return all.filter { commandSearch.isEmpty || $0.localizedCaseInsensitiveContains(commandSearch) }
     }
     private func revealSearch() {
@@ -4519,8 +4631,9 @@ struct Workspace: View {
                 if command == "Choose model" { showModelPopover = true }
                 else { composerFocused = true }
             }
+        case "New Chat": newSession()
         default:
-            if sections.contains(where: { $0.name == command }) { section = command }
+            if sections.contains(where: { $0.name == command }) || legacySections.contains(command) { section = command }
         }
     }
     private func adjacentConversation(_ offset: Int) {
@@ -4957,6 +5070,15 @@ struct Workspace: View {
             if let source = runner.codePreview {
                 CodeReview(name: field, source: source).id(field)
             }
+        case "Images":
+            HStack {
+                Button("Add image…") { chooseImage() }.disabled(runner.active && section != "Images")
+                Button("Clear images") { runner.clearImages() }.disabled(runner.stagedImages.isEmpty)
+            }
+            ForEach(runner.stagedImages, id: \.name) { image in
+                Text(image.name).lineLimit(1)
+            }
+            if runner.stagedImages.isEmpty { Text("No images staged. Images are sent only with a message to a vision-capable model.").font(.caption).foregroundColor(.secondary) }
         case "Downloads":
             Text("Paste a direct HTTPS GGUF link above. Redirects are refused. The file is verified before use.")
             TextField("Expected SHA-256", text: $digest)
@@ -4966,8 +5088,920 @@ struct Workspace: View {
         default: EmptyView()
         }
     }
+    // MARK: - Marsian
+
+    var marsianDB: [String] { ["db", vault, "marsian"] }
+
+    func loadMarsian() {
+        guard vaultExists, !assistant.active else { return }
+        marsianMemoriesPending = true
+        assistant.run(marsianDB + ["timeline", "marsian-main", String(Int64.max)])
+    }
+
+    func marsianRoute() -> (route: String, model: String, slot: ProviderAccount.Slot) {
+        let preference = agentMode && !marsianCoding.isEmpty ? marsianCoding : marsianEveryday
+        if !preference.isEmpty, let selected = ModelRoute.selection(preference) {
+            return selected
+        }
+        return (provider, model, runner.slot)
+    }
+
+    func sendMarsian() {
+        guard !assistant.active, vaultExists,
+              !marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let (route, mid, slot) = marsianRoute()
+        guard ModelRoute.validModel(mid), local.contains(route) || remote.contains(route) else {
+            assistant.errorText = "Choose a model in Chat, or set a Marsian model preference in Marsian controls."
+            return
+        }
+        var consent: Runner.CloudConsent?
+        if remote.contains(route) {
+            guard let account = ProviderAccount(route, slot: slot),
+                  let approval = Runner.CloudConsent(account) else {
+                assistant.errorText = "Save a key for this account first."
+                return
+            }
+            consent = approval
+        }
+        marsianReload = true
+        if agentMode {
+            guard Runner.supportsAgent(runner.modelInfo[mid]) else {
+                marsianReload = false
+                assistant.errorText = "This model does not advertise agent tools. Turn off Agent mode in Marsian controls."
+                return
+            }
+            guard !agentFolder.isEmpty else {
+                marsianReload = false
+                assistant.errorText = "Choose an agent workspace folder in Chat agent settings first."
+                return
+            }
+            assistant.sendChat(["agent", vault, "marsian", "marsian-main", route, mid,
+                                useInstructions ? "start-guided" : "start", agentFolder],
+                               prompt: marsianInput, cloud: remote.contains(route) ? route : nil,
+                               approved: nil, consent: consent, images: [])
+        } else {
+            let prompt = marsianInstructions.isEmpty
+                ? marsianInput : marsianInstructions + "\n\n" + marsianInput
+            assistant.sendChat(["chat", vault, "marsian", "marsian-main", route, mid],
+                               prompt: prompt, cloud: remote.contains(route) ? route : nil,
+                               approved: nil, consent: consent, images: [])
+        }
+        if assistant.active { marsianInput = "" }
+    }
+
+    var marsianComposer: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            TextEditor(text: $marsianInput)
+                .font(DesignTokens.prose).scrollContentBackground(.hidden).background(Color.clear)
+                .frame(height: 54).accessibilityLabel("Message Marsian")
+            if assistant.active {
+                Button { assistant.stop() } label: {
+                    Image(systemName: "stop.fill").font(.system(size: 15, weight: .bold))
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Stop")
+            } else {
+                Button { sendMarsian() } label: {
+                    Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
+                        .frame(width: 32, height: 32)
+                        .foregroundColor(DesignTokens.onInk)
+                        .background(DesignTokens.ink, in: Circle())
+                }.buttonStyle(.plain)
+                .disabled(marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .keyboardShortcut(.return, modifiers: .command)
+                .accessibilityLabel("Send to Marsian").help("Send message (⌘Return)")
+            }
+        }
+        .padding(14 * theme.spacing).frame(maxWidth: DesignTokens.composerWidth)
+        .background(theme.composer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    var marsianPage: some View {
+        VStack(spacing: 0) {
+            WorkspaceToolbar {
+                Button { toggleSidebar() } label: { Image(systemName: "sidebar.left") }
+                    .buttonStyle(.plain).accessibilityLabel("Toggle sidebar")
+                Text("Marsian").font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                Spacer()
+                Menu {
+                    Button("Controls, memory and tasks…") { showMarsianControls = true }
+                    Button("Permissions…") { showMarsianPermissions = true }
+                    Toggle("Agent mode", isOn: $agentMode)
+                } label: { Image(systemName: "slider.horizontal.3") }
+                .menuStyle(.borderlessButton).help("Marsian controls").accessibilityLabel("Marsian controls")
+            } trailing: {
+                if !assistant.usage.isEmpty {
+                    Text(assistant.usage).font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
+                }
+                Button { toggleInspector() } label: { Image(systemName: "sidebar.right") }
+                    .buttonStyle(.plain).help("Inspector").accessibilityLabel("Toggle inspector")
+            }
+            if assistant.timeline.isEmpty && !assistant.active && assistant.output.isEmpty {
+                VStack(spacing: 12) {
+                    Spacer(minLength: 8)
+                    Text("Marsian").font(.system(size: 34, weight: .medium, design: .default))
+                        .tracking(-0.8).foregroundStyle(Color.primary.opacity(0.85))
+                    Spacer(minLength: 8)
+                    marsianComposer.padding(.bottom, 12)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14 * theme.spacing) {
+                        ForEach(assistant.timeline) { message in messageView(message) }
+                        if assistant.active || !assistant.output.isEmpty {
+                            MessageContent(source: assistant.output).font(DesignTokens.prose)
+                                .lineSpacing(4).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }.padding(16).frame(maxWidth: DesignTokens.readingColumn, alignment: .leading)
+                        .frame(maxWidth: .infinity)
+                }
+                marsianComposer.padding(.bottom, 14)
+            }
+            if !assistant.errorText.isEmpty {
+                HStack(spacing: 8) {
+                    Text(assistant.errorText).font(.system(size: 12)).lineLimit(3)
+                    Spacer()
+                    Button { assistant.errorText = "" } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel("Dismiss error")
+                }.padding(10)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .frame(maxWidth: DesignTokens.composerWidth)
+            }
+        }
+        .onAppear { if assistant.timeline.isEmpty { loadMarsian() } }
+        .onChange(of: assistant.runSerial) { _ in
+            if let instructions = assistant.preferences.first(where: { $0.id == "instructions" }) {
+                marsianInstructions = instructions.value
+            }
+            guard !assistant.active else { return }
+            if marsianMemoriesPending {
+                marsianMemoriesPending = false
+                assistant.run(marsianDB + ["memories"])
+                return
+            }
+            guard marsianReload else { return }
+            marsianReload = false
+            loadMarsian()
+        }
+        .sheet(isPresented: $showMarsianControls) { marsianControls }
+        .sheet(isPresented: $showMarsianPermissions) {
+            AgentSettingsView(runner: assistant, database: marsianDB)
+        }
+    }
+
+    var marsianControls: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Marsian controls").font(DesignTokens.heading)
+                    Spacer()
+                    Button("Done") { showMarsianControls = false }
+                }
+                Text("Personal instructions").font(.headline)
+                TextEditor(text: $marsianInstructions).frame(height: 90)
+                    .accessibilityLabel("Marsian personal instructions")
+                HStack {
+                    Button("Save instructions") {
+                        assistant.run(marsianDB + ["remember", "instructions"], input: marsianInstructions)
+                    }.disabled(assistant.active)
+                    Button("Reload") { assistant.run(marsianDB + ["memories"]) }.disabled(assistant.active)
+                }
+                Text("Saved instructions are stored only in the encrypted Marsian project.").font(.caption).foregroundColor(.secondary)
+                DisclosureGroup("Model preferences", isExpanded: $marsianPrefsOpen) {
+                    marsianPrefRow("Everyday", value: $marsianEveryday)
+                    marsianPrefRow("Reasoning", value: $marsianReasoning)
+                    marsianPrefRow("Coding", value: $marsianCoding)
+                    marsianPrefRow("Vision", value: $marsianVision)
+                    marsianPrefRow("Background", value: $marsianBackground)
+                    Text("Format: provider|model, optionally |Work. Empty follows the model selected in Chat. Marsian never switches providers silently; it uses only a saved preference or your current Chat selection.").font(.caption).foregroundColor(.secondary)
+                }
+                DisclosureGroup("Memory", isExpanded: $marsianMemoryOpen) {
+                    if assistant.preferences.isEmpty {
+                        Text("No Marsian memories.").font(.caption).foregroundColor(.secondary)
+                    }
+                    ForEach(assistant.preferences) { preference in
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading) {
+                                Text(preference.id).font(.headline)
+                                Text(verbatim: preference.value).textSelection(.enabled)
+                                Text(preference.source).font(.caption).foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Button("Forget", role: .destructive) {
+                                assistant.run(marsianDB + ["forget", preference.id])
+                            }.disabled(assistant.active)
+                        }
+                    }
+                }
+                DisclosureGroup("Tasks and schedules", isExpanded: $marsianTasksOpen) {
+                    HStack {
+                        Button("Refresh tasks") { assistant.run(marsianDB + ["tasks"]) }
+                        Button("Run due task") { assistant.run(marsianDB + ["claim"]) }
+                    }.disabled(assistant.active)
+                    ForEach(assistant.tasks) { task in
+                        HStack {
+                            Text("#\(task.id) · \(task.label)").font(.caption)
+                            Text(verbatim: task.excerpt).lineLimit(2)
+                            Spacer()
+                            if task.label == "waiting" || task.label == "running" {
+                                Button("Cancel") {
+                                    assistant.run(marsianDB + ["finish", String(task.id), "cancelled"], input: "User cancelled")
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Text("Scheduled prompt").font(.headline)
+                    TextField("Name", text: $marsianAutomationName)
+                    Stepper("Every \(marsianAutomationMinutes) minutes", value: $marsianAutomationMinutes, in: 15...1440, step: 15)
+                    Button("Add schedule from composer text") {
+                        guard !marsianAutomationName.isEmpty, !marsianInput.isEmpty else { return }
+                        assistant.run(marsianDB + ["automation-add", marsianAutomationName,
+                                                   String(marsianAutomationMinutes * 60),
+                                                   String(Int64(Date().timeIntervalSince1970)),
+                                                   "true"], input: marsianInput)
+                    }.disabled(assistant.active || marsianAutomationName.isEmpty || marsianInput.isEmpty)
+                    Button("List schedules") { assistant.run(marsianDB + ["automation-list"]) }
+                    Toggle("Allow background execution while Mars is open", isOn: $marsianBackgroundOptIn)
+                    Text("Mars does not run while the Mac is off. No always-on service is installed.").font(.caption).foregroundColor(.secondary)
+                    if !assistant.output.isEmpty {
+                        Text(verbatim: assistant.output).font(.caption).textSelection(.enabled)
+                    }
+                }
+                Toggle("Agent mode (permission-controlled tools)", isOn: $agentMode)
+                if !agentFolder.isEmpty { Text(agentFolder).font(.caption).textSelection(.enabled).lineLimit(1) }
+            }.padding(20)
+        }
+        .frame(width: 520, height: 560)
+        .onAppear {
+            assistant.run(marsianDB + ["memories"])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                if !assistant.active { assistant.run(marsianDB + ["tasks"]) }
+            }
+        }
+        .onChange(of: assistant.runSerial) { _ in
+            if let instructions = assistant.preferences.first(where: { $0.id == "instructions" }) {
+                marsianInstructions = instructions.value
+            }
+        }
+    }
+
+    func marsianPrefRow(_ label: String, value: Binding<String>) -> some View {
+        HStack {
+            Text(label).frame(width: 90, alignment: .leading)
+            TextField("provider|model (empty follows Chat)", text: value).font(.system(size: 12))
+            Button("Clear") { value.wrappedValue = "" }.disabled(value.wrappedValue.isEmpty)
+        }
+    }
+
+    // MARK: - Plugin Studio
+
+    var pluginsRoot: String { home.appendingPathComponent("plugins").path }
+    var modelsDirectory: URL { home.appendingPathComponent("models") }
+
+    func pluginFixture(for manifest: String) -> String {
+        let input: [String: Any] = manifest.contains("count_files")
+            ? ["root": home.path]
+            : ["text": "# Title\nHello Mars plugin test.\nSecond line of text."]
+        let data = try? JSONSerialization.data(withJSONObject: input)
+        return data.map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
+    func refreshPlugins() {
+        pendingPluginJSON = "list"
+        pluginRunner.run(["plugin-list", pluginsRoot])
+    }
+
+    func generatePlugin(from request: String, existing: String? = nil) {
+        guard !generator.active, !pluginRunner.active, ModelRoute.validModel(model) else {
+            pluginStage = "Choose a model in Chat first."
+            return
+        }
+        var consent: Runner.CloudConsent?
+        if remote.contains(provider) {
+            guard let account = ProviderAccount(provider, slot: runner.slot),
+                  let approval = Runner.CloudConsent(account) else {
+                pluginStage = "Save a provider key first."
+                return
+            }
+            consent = approval
+        }
+        pluginStage = "Designing…"
+        pluginReport = ""
+        var prompt = """
+        You design a declarative Mars plugin. Output ONLY one JSON object with no markdown and no commentary, matching exactly these fields:
+        {"id":"kebab-id","name":"Name","description":"Short description","version":"1.0.0","author":"Mars","runtime":"declarative-1","entry":"main","min_mars":"0.1.0","permissions":["files.read"],"tools":[{"name":"tool_name","description":"What it does","steps":[{"op":"count_files","extensions":["rs"],"max_depth":3}]}],"limits":{"max_output_bytes":65536}}
+        Allowed permissions: files.read, text.transform, docs.analyze. Allowed steps only:
+        {"op":"count_files","extensions":["rs"],"max_depth":3}
+        {"op":"transform_text","operation":"uppercase|lowercase|trim_lines|replace|reverse_lines","from":"x","to":"y"}
+        {"op":"analyze_text","operation":"word_count|headings|first_lines|reading_stats","limit":100}
+        Request: \(request)
+        """
+        if let existing {
+            prompt += "\nThis is an update to an existing plugin. Produce the complete new manifest:\n\(existing)"
+        }
+        generator.run(["ask", provider, model], input: prompt,
+                      cloud: remote.contains(provider) ? provider : nil, consent: consent)
+    }
+
+    func extractManifest(_ output: String) -> String? {
+        guard let start = output.firstIndex(of: "{"), let end = output.lastIndex(of: "}"), start < end else {
+            return nil
+        }
+        return String(output[start...end])
+    }
+
+    var pluginsPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Plugins").font(DesignTokens.heading)
+                TextEditor(text: $pluginPrompt)
+                    .font(DesignTokens.prose).scrollContentBackground(.hidden)
+                    .frame(height: 72).accessibilityLabel("Describe what you want to build")
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(DesignTokens.border))
+                HStack {
+                    if generator.active || pluginStage.contains("…") {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(pluginStage.isEmpty ? "Describe what you want to build..." : pluginStage)
+                        .font(.caption).foregroundColor(.secondary)
+                    Spacer()
+                    Button("Create a plugin") {
+                        generatePlugin(from: pluginPrompt)
+                    }.buttonStyle(.borderedProminent).tint(theme.accent)
+                    .disabled(generator.active || pluginRunner.active ||
+                              pluginPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if !pluginReport.isEmpty {
+                    Text(pluginReport).font(.caption).textSelection(.enabled)
+                        .padding(10).background(DesignTokens.well, in: RoundedRectangle(cornerRadius: 8))
+                }
+                if !pendingPluginManifest.isEmpty {
+                    HStack {
+                        Button("Install plugin…") { confirmPluginInstall = true }
+                            .disabled(pluginRunner.active || generator.active)
+                        Button("Discard") {
+                            pendingPluginManifest = ""
+                            pluginStage = ""
+                            pluginReport = ""
+                        }
+                    }
+                    .confirmationDialog("Install this declarative plugin?",
+                                        isPresented: $confirmPluginInstall, titleVisibility: .visible) {
+                        Button("Install") {
+                            pendingPluginJSON = "install"
+                            pluginStage = "Installing…"
+                            pluginRunner.run(["plugin-install", pluginsRoot], input: pendingPluginManifest)
+                        }
+                    } message: {
+                        Text(pluginReport.isEmpty ? "The manifest will be validated again before installation." : pluginReport)
+                    }
+                }
+                if !pluginRunner.errorText.isEmpty {
+                    Text(pluginRunner.errorText).font(.caption).foregroundColor(DesignTokens.error).lineLimit(3)
+                }
+                Divider()
+                HStack {
+                    Text("Installed").font(.headline)
+                    Spacer()
+                    Button("Refresh") { refreshPlugins() }.disabled(pluginRunner.active)
+                    Button("Import…") { importPlugin() }.disabled(pluginRunner.active)
+                }
+                if installedPlugins.isEmpty {
+                    Text("No plugins installed.").foregroundColor(.secondary)
+                }
+                ForEach(installedPlugins) { plugin in
+                    HStack(spacing: 10) {
+                        Image(systemName: "puzzlepiece.extension").foregroundColor(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(plugin.name).lineLimit(1)
+                            Text(plugin.description).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { plugin.enabled },
+                            set: { enabled in setPluginEnabled(plugin, enabled) }))
+                            .labelsHidden().disabled(pluginRunner.active)
+                            .accessibilityLabel("Enable \(plugin.name)")
+                        Button("Configure") { pluginDetailID = plugin.id }
+                    }.padding(8).obsidianPanel()
+                }
+            }.padding(20).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
+        }
+        .onAppear { refreshPlugins() }
+        .onChange(of: generator.runSerial) { _ in
+            guard !generator.active else { return }
+            guard let manifest = extractManifest(generator.output) else {
+                pluginStage = generator.errorText.isEmpty ? "The model did not return a plugin manifest." :
+                    "Generation failed: \(generator.errorText)"
+                return
+            }
+            pendingPluginManifest = manifest
+            pluginStage = "Validating…"
+            pendingPluginJSON = "validate"
+            pluginRunner.run(["plugin-validate"], input: manifest)
+        }
+        .onChange(of: pluginRunner.runSerial) { _ in
+            guard !pluginRunner.active else { return }
+            switch pendingPluginJSON {
+            case "list":
+                installedPlugins = (try? JSONDecoder().decode([PluginSummary].self,
+                    from: Data(pluginRunner.output.utf8))) ?? []
+            case "validate" where pluginRunner.errorText.isEmpty:
+                pluginReport = pluginRunner.output
+                pluginStage = "Testing…"
+                pendingPluginJSON = "test"
+                let fixture = pluginFixture(for: pendingPluginManifest)
+                pluginRunner.run(["plugin-test"],
+                                 input: pendingPluginManifest + "\n" + fixture)
+            case "test" where pluginRunner.errorText.isEmpty:
+                pluginStage = "Ready to install"
+                pluginReport += "\nTest: " + pluginRunner.output
+            case "install" where pluginRunner.errorText.isEmpty:
+                pluginStage = "Installed"
+                pendingPluginManifest = ""
+                pluginReport = pluginRunner.output
+                refreshPlugins()
+            default:
+                if !pluginRunner.errorText.isEmpty && !pendingPluginJSON.isEmpty {
+                    pluginStage = "Failed"
+                    pluginReport = pluginRunner.errorText
+                } else if pendingPluginJSON == "run" {
+                    pluginRunResult = pluginRunner.output
+                } else if pendingPluginJSON == "action" {
+                    pluginStage = pluginRunner.errorText.isEmpty ? "Done" : "Failed"
+                    refreshPlugins()
+                }
+            }
+            if pendingPluginJSON != "list" { pendingPluginJSON = "" }
+        }
+        .sheet(isPresented: Binding(get: { !pluginDetailID.isEmpty },
+                                     set: { if !$0 { pluginDetailID = "" } })) {
+            if let plugin = installedPlugins.first(where: { $0.id == pluginDetailID }) {
+                pluginInspector(plugin)
+            }
+        }
+    }
+
+    func setPluginEnabled(_ plugin: PluginSummary, _ enabled: Bool) {
+        pendingPluginJSON = "action"
+        pluginRunner.run(["plugin-set", pluginsRoot, plugin.id, enabled ? "true" : "false"])
+    }
+
+    func pluginManifestText(for plugin: PluginSummary) -> String? {
+        let dir = home.appendingPathComponent("plugins/\(plugin.id)/v\(plugin.installedVersion ?? 1)/manifest.json")
+        return try? String(contentsOf: dir, encoding: .utf8)
+    }
+
+    func importPlugin() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url,
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+        pendingPluginManifest = text
+        pluginStage = "Validating…"
+        pendingPluginJSON = "validate"
+        pluginRunner.run(["plugin-validate"], input: text)
+    }
+
+    func pluginInspector(_ plugin: PluginSummary) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(plugin.name).font(DesignTokens.heading)
+                    Spacer()
+                    Button("Done") { pluginDetailID = "" }
+                }
+                Text(plugin.description).foregroundColor(.secondary)
+                LabeledContent("Version", value: plugin.version)
+                if let permissions = plugin.permissions, !permissions.isEmpty {
+                    LabeledContent("Permissions", value: permissions.joined(separator: ", "))
+                }
+                if let tools = plugin.tools, !tools.isEmpty {
+                    LabeledContent("Tools", value: tools.joined(separator: ", "))
+                }
+                if let checksum = plugin.checksum {
+                    LabeledContent("Checksum", value: String(checksum.prefix(12)) + "…")
+                }
+                Divider()
+                Text("Run a tool").font(.headline)
+                TextEditor(text: $pluginRunText).frame(height: 70)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(DesignTokens.border))
+                Text("Text input. For file-counting tools, leave empty to scan the Mars data folder read-only.").font(.caption).foregroundColor(.secondary)
+                HStack {
+                    ForEach(plugin.tools ?? [], id: \.self) { tool in
+                        Button("Run \(tool)") {
+                            let input: [String: Any] = pluginRunText.isEmpty
+                                ? ["root": home.path] : ["text": pluginRunText]
+                            let data = (try? JSONSerialization.data(withJSONObject: input)) ?? Data("{}".utf8)
+                            pendingPluginJSON = "run"
+                            pluginRunResult = ""
+                            pluginRunner.run(["plugin-run", pluginsRoot, plugin.id, tool],
+                                             input: String(decoding: data, as: UTF8.self))
+                        }.disabled(pluginRunner.active)
+                    }
+                }
+                if !pluginRunResult.isEmpty {
+                    Text(pluginRunResult).font(.caption).textSelection(.enabled)
+                }
+                Divider()
+                Text("Update with a prompt").font(.headline)
+                TextField("e.g. Make this plugin support Swift files as well", text: $pluginUpdatePrompt)
+                Button("Propose update") {
+                    generatePlugin(from: pluginUpdatePrompt, existing: pluginManifestText(for: plugin))
+                }.disabled(generator.active || pluginUpdatePrompt.isEmpty)
+                if !pluginStage.isEmpty { Text(pluginStage).font(.caption).foregroundColor(.secondary) }
+                if !pluginReport.isEmpty {
+                    Text(pluginReport).font(.caption).textSelection(.enabled)
+                    if !pendingPluginManifest.isEmpty {
+                        Button("Install proposed update…") { confirmPluginInstall = true }
+                    }
+                }
+                Divider()
+                HStack {
+                    Button("Rollback") {
+                        pendingPluginJSON = "action"
+                        pluginRunner.run(["plugin-rollback", pluginsRoot, plugin.id])
+                    }.disabled(pluginRunner.active)
+                    Button("Export…") { exportPlugin(plugin) }
+                    Button("Remove…", role: .destructive) { confirmPluginRemove = true }
+                        .confirmationDialog("Remove \(plugin.name)?", isPresented: $confirmPluginRemove) {
+                            Button("Remove plugin", role: .destructive) {
+                                pendingPluginJSON = "action"
+                                pluginRunner.run(["plugin-remove", pluginsRoot, plugin.id])
+                                pluginDetailID = ""
+                            }
+                        }
+                }
+            }.padding(20)
+        }.frame(width: 520, height: 580)
+    }
+
+    func exportPlugin(_ plugin: PluginSummary) {
+        guard let text = pluginManifestText(for: plugin) else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(plugin.id).json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    // MARK: - Model Hub
+
+    var modelHubPage: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Models").font(DesignTokens.heading)
+                Spacer()
+                Picker("Section", selection: $modelTab) {
+                    Text("Discover").tag("Discover")
+                    Text("Installed").tag("Installed")
+                    Text("Downloads").tag("Downloads")
+                }.pickerStyle(.segmented).frame(width: 300)
+            }
+            if modelTab == "Discover" {
+                discoverTab
+            } else if modelTab == "Installed" {
+                installedTab
+            } else {
+                downloadsTab
+            }
+        }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: hubRunner.runSerial) { _ in
+            guard !hubRunner.active else { return }
+            switch hubPending {
+            case "search":
+                hubResults = (try? JSONDecoder().decode([HubSummary].self,
+                    from: Data(hubRunner.output.utf8))) ?? []
+            case "detail":
+                hubDetail = try? JSONDecoder().decode(HubDetail.self, from: Data(hubRunner.output.utf8))
+            case "compat":
+                hubCompatText = hubRunner.output
+            default: break
+            }
+            hubPending = ""
+        }
+        .onChange(of: downloadRunner.runSerial) { _ in
+            if !downloadRunner.active { modelsRevision += 1 }
+        }
+    }
+
+    var discoverTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                TextField("Search Hugging Face models", text: $hubQuery)
+                    .onSubmit { searchHub() }.accessibilityLabel("Search models")
+                Button("Search") { searchHub() }.disabled(hubRunner.active)
+                if hubRunner.active { ProgressView().controlSize(.small) }
+            }
+            if !hubRunner.errorText.isEmpty {
+                Text(hubRunner.errorText).font(.caption).foregroundColor(DesignTokens.error)
+            }
+            HStack(alignment: .top, spacing: 16) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(hubResults) { model in
+                            Button { loadHubModel(model.id) } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(model.id).lineLimit(1)
+                                        Text(model.pipeline ?? "").font(.caption).foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    if let downloads = model.downloads {
+                                        Text("\(downloads.formatted()) downloads").font(.caption).foregroundColor(.secondary)
+                                    }
+                                }.padding(.horizontal, 10).frame(minHeight: 40)
+                                .background(hubDetail?.id == model.id ? DesignTokens.selected : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                        if hubResults.isEmpty && !hubRunner.active {
+                            Text("Search for a model to see published metadata.").foregroundColor(.secondary)
+                        }
+                    }
+                }.frame(maxWidth: .infinity)
+                if let detail = hubDetail {
+                    HubDetailView(detail: detail, compatText: hubCompatText,
+                                  busy: downloadRunner.active,
+                                  onCompat: { file in checkCompat(file) },
+                                  onDownload: { file in startDownload(file, detail: detail) })
+                    .frame(width: 340)
+                }
+            }
+        }
+    }
+
+    func searchHub() {
+        hubPending = "search"
+        hubRunner.run(["hub-search", hubQuery])
+    }
+
+    func loadHubModel(_ id: String) {
+        hubPending = "detail"
+        hubDetail = nil
+        hubCompatText = ""
+        hubRunner.run(["hub-model", id])
+    }
+
+    func checkCompat(_ file: HubFile) {
+        guard let size = file.size else { return }
+        let memory = ProcessInfo.processInfo.physicalMemory
+        let available = (try? FileManager.default.attributesOfFileSystem(forPath: home.path))?[.systemFreeSize] as? NSNumber
+        hubPending = "compat"
+        hubRunner.run(["hub-compat", String(size), String(memory),
+                       String(available?.uint64Value ?? 0), "4096"])
+    }
+
+    func startDownload(_ file: HubFile, detail: HubDetail) {
+        guard let sha = file.sha256, let size = file.size, let repo = detail.id,
+              !downloadRunner.active else { return }
+        try? FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
+        let url = "https://huggingface.co/\(repo)/resolve/main/\(file.name)"
+        let sidecar: [String: Any] = ["url": url, "sha256": sha, "size": size,
+                                      "repo": repo, "file": file.name]
+        if let data = try? JSONSerialization.data(withJSONObject: sidecar) {
+            try? data.write(to: modelsDirectory.appendingPathComponent("\(sha).json"), options: .atomic)
+        }
+        downloadProgress[file.name] = 0
+        downloadRunner.run(["download", modelsDirectory.path, sha, String(size)], input: url)
+        Task { @MainActor in
+            while downloadRunner.active {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                let partial = modelsDirectory.appendingPathComponent("\(sha).partial")
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: partial.path),
+                   let bytes = attrs[.size] as? NSNumber {
+                    downloadProgress[file.name] = min(1, Double(bytes.uint64Value) / Double(size))
+                }
+            }
+        }
+    }
+
+    func resumeDownload(_ sha: String) {
+        guard !downloadRunner.active,
+              let data = try? Data(contentsOf: modelsDirectory.appendingPathComponent("\(sha).json")),
+              let sidecar = try? JSONDecoder().decode(HubSidecar.self, from: data) else { return }
+        downloadRunner.run(["download", modelsDirectory.path, sidecar.sha256,
+                            String(sidecar.size)], input: sidecar.url)
+    }
+
+    func localModelPaths() -> [String] {
+        var paths = Set<String>()
+        if let entries = try? FileManager.default.contentsOfDirectory(atPath: modelsDirectory.path) {
+            for entry in entries where entry.lowercased().hasSuffix(".gguf") {
+                paths.insert(modelsDirectory.appendingPathComponent(entry).path)
+            }
+        }
+        for path in hubRunner.catalog?.models ?? [] { paths.insert(path) }
+        return paths.sorted()
+    }
+
+    var installedTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button("Scan folder…") { hubRunner.chooseModelFolder() }
+                Button("Refresh") { modelsRevision += 1 }
+                Spacer()
+                if hubRunner.active { ProgressView().controlSize(.small) }
+            }
+            let _ = modelsRevision
+            let paths = localModelPaths()
+            if paths.isEmpty {
+                Text("No local GGUF models found. Download one from Discover or scan a folder.").foregroundColor(.secondary)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(paths, id: \.self) { path in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text((path as NSString).lastPathComponent).lineLimit(1)
+                                Text(path).font(.caption).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer()
+                            Button("Plan") {
+                                hubPending = "installed"
+                                hubRunner.run(["gguf-plan", path, String(ProcessInfo.processInfo.physicalMemory)])
+                            }
+                            Button("Use") {
+                                runner.localModel = path
+                                section = "Local"
+                            }
+                            if path.hasPrefix(modelsDirectory.path + "/") {
+                                Button("Remove…", role: .destructive) { pendingModelRemoval = path }
+                                    .confirmationDialog("Remove this downloaded model file?",
+                                                        isPresented: Binding(get: { pendingModelRemoval == path },
+                                                                             set: { _ in pendingModelRemoval = "" })) {
+                                        Button("Remove file", role: .destructive) {
+                                            try? FileManager.default.removeItem(atPath: path)
+                                            modelsRevision += 1
+                                        }
+                                    }
+                            }
+                        }.padding(8).obsidianPanel()
+                        if hubPending.isEmpty && !hubRunner.output.isEmpty && path == paths.first {
+                            Text(hubRunner.output).font(.caption).textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear { modelsRevision += 1 }
+    }
+
+    var downloadsTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button("Refresh") { modelsRevision += 1 }
+                if downloadRunner.active {
+                    Button("Pause") { downloadRunner.stop() }
+                }
+                Spacer()
+                if downloadRunner.active { ProgressView().controlSize(.small) }
+            }
+            let _ = modelsRevision
+            let entries = (try? FileManager.default.contentsOfDirectory(atPath: modelsDirectory.path)) ?? []
+            let partials = entries.filter { $0.hasSuffix(".partial") }
+            let completed = entries.filter { $0.lowercased().hasSuffix(".gguf") }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(partials, id: \.self) { name in
+                        let sha = String(name.dropLast(".partial".count))
+                        HStack {
+                            Text(name).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            if let progress = downloadProgress[sha] {
+                                Text("\(Int(progress * 100))%")
+                            }
+                            Button("Resume") { resumeDownload(sha) }.disabled(downloadRunner.active)
+                            Button("Delete…", role: .destructive) {
+                                pendingPartialRemoval = sha
+                            }
+                            .confirmationDialog("Delete this partial download?", isPresented: Binding(
+                                get: { pendingPartialRemoval == sha }, set: { _ in pendingPartialRemoval = "" })) {
+                                Button("Delete partial file", role: .destructive) {
+                                    try? FileManager.default.removeItem(at: modelsDirectory.appendingPathComponent(name))
+                                    try? FileManager.default.removeItem(at: modelsDirectory.appendingPathComponent("\(sha).json"))
+                                    modelsRevision += 1
+                                }
+                            }
+                        }.padding(8).obsidianPanel()
+                    }
+                    ForEach(completed, id: \.self) { name in
+                        HStack {
+                            Text(name).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Button("Use") {
+                                runner.localModel = modelsDirectory.appendingPathComponent(name).path
+                                section = "Local"
+                            }
+                        }.padding(8).obsidianPanel()
+                    }
+                    if partials.isEmpty && completed.isEmpty {
+                        Text("No downloads yet.").foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+        .onAppear { modelsRevision += 1 }
+    }
+
 }
 
+struct PluginSummary: Decodable, Identifiable {
+    let id, name, description, version: String
+    let enabled: Bool
+    let checksum: String?
+    let permissions: [String]?
+    let tools: [String]?
+    let installedVersion: Int?
+    enum CodingKeys: String, CodingKey {
+        case id, name, description, version, enabled, checksum, permissions, tools
+        case installedVersion = "installed_version"
+    }
+}
+
+struct HubSummary: Decodable, Identifiable {
+    let id: String
+    let author: String?
+    let downloads: Int64?
+    let likes: Int64?
+    let pipeline: String?
+    let license: String?
+}
+
+struct HubFile: Decodable, Identifiable {
+    let name: String
+    let size: Int64?
+    let sha256: String?
+    let paramsB: Double?
+    var id: String { name }
+    enum CodingKeys: String, CodingKey { case name, size, sha256, paramsB = "params_b" }
+}
+
+struct HubDetail: Decodable {
+    let id: String?
+    let author: String?
+    let pipeline: String?
+    let license: String?
+    let description: String?
+    let paramsB: Double?
+    let files: [HubFile]?
+    enum CodingKeys: String, CodingKey {
+        case id, author, pipeline, license, description, files
+        case paramsB = "params_b"
+    }
+}
+
+struct HubSidecar: Decodable {
+    let url, sha256: String
+    let size: Int64
+}
+
+struct HubDetailView: View {
+    let detail: HubDetail
+    let compatText: String
+    let busy: Bool
+    var onCompat: (HubFile) -> Void
+    var onDownload: (HubFile) -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(detail.id ?? "Unknown").font(.headline).lineLimit(2)
+            LabeledContent("Publisher", value: detail.author ?? "Unknown")
+            LabeledContent("License", value: detail.license ?? "Unknown")
+            if let params = detail.paramsB {
+                LabeledContent("Parameters", value: String(format: "%.1fB", params))
+            }
+            if let pipeline = detail.pipeline {
+                LabeledContent("Pipeline", value: pipeline)
+            }
+            if !compatText.isEmpty {
+                Text(compatText).font(.caption).textSelection(.enabled)
+            }
+            Divider()
+            Text("GGUF files").font(.headline)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(detail.files ?? []) { file in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(file.name).lineLimit(1).truncationMode(.middle)
+                                if let size = file.size {
+                                    Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                                        .font(.caption).foregroundColor(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button("Compatibility") { onCompat(file) }.disabled(file.size == nil)
+                            Button("Download") { onDownload(file) }
+                                .disabled(busy || file.sha256 == nil)
+                        }.padding(6)
+                    }
+                }
+            }
+        }.padding(12).obsidianPanel()
+    }
+}
 private struct MarsWindowCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     var body: some Commands {

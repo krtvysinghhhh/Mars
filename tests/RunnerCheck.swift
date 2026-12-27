@@ -14,6 +14,21 @@ struct RunnerCheck {
         precondition(VaultKey.normalize(VaultKey.hexString(keyBytes)) == keyBytes)
         precondition(VaultKey.normalize(Data(repeating: 43, count: 64)) == nil)
         precondition(VaultKey.normalize(Data(repeating: 48, count: 63)) == nil)
+        precondition(Workspace.greeting == "Welcome")
+        precondition(Workspace.width(30, available: 1280) == 60)
+        precondition(Workspace.width(230, available: 1280) == 230)
+        precondition(Workspace.width(900, available: 1600) == 420)
+        precondition(Workspace.width(0, available: 1280) == 230)
+        let home = Workspace(home: FileManager.default.temporaryDirectory)
+        precondition(home.sections.map(\.name) == ["Marsian", "Memory", "Images", "New Projects", "Plugins", "Models"])
+        precondition(home.sections.map(\.symbol) == ["sparkles", "brain", "photo.on.rectangle",
+                                                     "folder.badge.plus", "puzzlepiece.extension", "cpu"])
+        let pluginJSON = #"[{"id":"source-stats","name":"Source Stats","description":"Counts","version":"1.0.0","installed_version":2,"enabled":true,"checksum":"abc","permissions":["files.read"],"tools":["count"]}]"#
+        let plugins = try JSONDecoder().decode([PluginSummary].self, from: Data(pluginJSON.utf8))
+        precondition(plugins.first?.installedVersion == 2 && plugins.first?.tools == ["count"])
+        let hubJSON = #"{"id":"unsloth/Qwen3.5-2B-GGUF","author":"unsloth","license":"apache-2.0","params_b":2.0,"files":[{"name":"Qwen3.5-2B-Q4_K_M.gguf","size":1280835840,"sha256":"aaf4","params_b":2.0}]}"#
+        let hub = try JSONDecoder().decode(HubDetail.self, from: Data(hubJSON.utf8))
+        precondition(hub.files?.first?.size == 1_280_835_840 && hub.paramsB == 2.0)
         precondition(RouterAuthorization.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") ==
                      "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
         let callback = "GET /mars/session?code=test HTTP/1.1\r\nHost: localhost:1234\r\n\r\n"
@@ -101,9 +116,9 @@ struct RunnerCheck {
         for rejected in ["http://models.example.org/v1","https://127.0.0.1/v1","https://user@models.example.org/v1","https://models.example.org/v1?token=fake","https://models.example.org/v1/"] {
             precondition(ModelRoute.gateway(rejected) == nil)
         }
-        precondition(Workspace.width(90, available: 940) == 200)
-        precondition(Workspace.width(400, available: 760) == 300)
-        precondition(Workspace.width(800, available: 1200) == 320)
+        precondition(Workspace.width(90, available: 940) == 90)
+        precondition(Workspace.width(400, available: 760) == 400)
+        precondition(Workspace.width(800, available: 1200) == 420)
         precondition(Workspace.inspectorSize(720, room: 1280) == 560)
         precondition(Workspace.inspectorSize(420, room: 810) == 324)
         precondition(Workspace.suggestions(for: "/mo") == ["/model"])

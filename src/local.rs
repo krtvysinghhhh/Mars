@@ -37,7 +37,7 @@ pub fn complete(binary: &Path, model: &Path, prompt: &Path) -> io::Result<()> {
         .arg(model.canonicalize()?)
         .arg("-f")
         .arg(prompt.canonicalize()?)
-        .args(["-no-cnv", "-c", "2048", "-n", "256"])
+        .args(["--single-turn", "-c", "2048", "-n", "256"])
         .stdin(Stdio::null())
         .spawn()?;
     let start = Instant::now();
@@ -94,8 +94,12 @@ pub fn configuration(model: &Path, memory: u64) -> io::Result<Plan> {
 pub fn run_stdin(binary: &Path, model: &Path, memory: u64, metal: bool) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     if !binary.is_absolute()
-        || binary.file_name() != Some("llama-cli".as_ref())
-        || !binary.symlink_metadata()?.is_file()
+        || binary
+            .canonicalize()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_owned()))
+            != Some("llama-cli".into())
+        || !binary.canonicalize()?.is_file()
         || metal && !cfg!(all(target_os = "macos", target_arch = "aarch64"))
     {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -108,7 +112,7 @@ pub fn run_stdin(binary: &Path, model: &Path, memory: u64, metal: bool) -> io::R
         .args([
             "-f",
             "/dev/stdin",
-            "-no-cnv",
+            "--single-turn",
             "--no-display-prompt",
             "--no-escape",
             "--no-context-shift",

@@ -27,4 +27,6 @@ pub extern "C" fn mars_pressure(bytes: u64) -> u8 {
     }
 }
 pub mod download;
+pub mod hub;
 pub mod local;
+pub mod plugins;

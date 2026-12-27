@@ -298,7 +298,9 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             ) if private => {}
             Some(
                 "models" | "ask" | "download" | "preview" | "attachments" | "attachment" | "image"
-                | "gguf-select" | "local-catalog" | "gguf-plan",
+                | "gguf-select" | "local-catalog" | "gguf-plan" | "providers" | "hub-search"
+                | "hub-model" | "hub-compat" | "plugin-validate" | "plugin-test" | "plugin-install"
+                | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove" | "plugin-rollback",
             ) if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
@@ -496,6 +498,81 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         ["gguf", binary, model, prompt] => {
             mars_core::local::complete(binary.as_ref(), model.as_ref(), prompt.as_ref())
                 .map_err(|e| e.to_string())?
+        }
+        ["hub-search", query @ ..] => {
+            println!("{}", mars_core::hub::search(&query.join(" "))?);
+        }
+        ["hub-model", repo] => {
+            println!("{}", mars_core::hub::detail(repo)?);
+        }
+        ["hub-compat", size, memory, available, ctx] => {
+            let parse = |s: &&str| s.parse::<u64>().map_err(|_| "Invalid number".to_string());
+            println!(
+                "{}",
+                mars_core::hub::compat(parse(size)?, parse(memory)?, parse(available)?, parse(ctx)?)
+            );
+        }
+        ["plugin-validate"] => {
+            let text = input()?;
+            let manifest: serde_json::Value =
+                serde_json::from_str(&text).map_err(|_| "Manifest is not valid JSON".to_string())?;
+            println!(
+                "{}",
+                mars_core::plugins::validate(&manifest)?
+            );
+        }
+        ["plugin-test"] => {
+            let text = input()?;
+            let (manifest, fixture) = text
+                .split_once('\n')
+                .ok_or("Missing plugin test fixture".to_string())?;
+            let fixture: serde_json::Value = serde_json::from_str(fixture)
+                .map_err(|_| "Fixture is not valid JSON".to_string())?;
+            println!(
+                "{}",
+                mars_core::plugins::test(manifest, &fixture)?
+            );
+        }
+        ["plugin-install", root] => {
+            let text = input()?;
+            println!(
+                "{}",
+                mars_core::plugins::install(root.as_ref(), &text)?
+            );
+        }
+        ["plugin-list", root] => {
+            println!(
+                "{}",
+                mars_core::plugins::list(root.as_ref())?
+            );
+        }
+        ["plugin-run", root, id, tool] => {
+            let text = input()?;
+            let fixture: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|_| "Input is not valid JSON".to_string())?;
+            println!(
+                "{}",
+                mars_core::plugins::run(root.as_ref(), id, tool, &fixture)?
+            );
+        }
+        ["plugin-set", root, id, enabled] => {
+            println!(
+                "{}",
+                mars_core::plugins::set_enabled(root.as_ref(), id, *enabled == "true")
+                    ?
+            );
+        }
+        ["plugin-remove", root, id] => {
+            println!(
+                "{}",
+                mars_core::plugins::remove(root.as_ref(), id)?
+            );
+        }
+        ["plugin-rollback", root, id] => {
+            println!(
+                "{}",
+                mars_core::plugins::rollback(root.as_ref(), id)?
+            );
         }
         ["providers"] => println!("{}", mars_core::provider::provider_manifest()),
         ["models","opencode","public"] if !piped=>{

@@ -75,11 +75,40 @@ async fn transfer(
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| Error::Network)?;
-        let mut request = client.get(url);
-        if pos > 0 {
-            request = request.header("Range", format!("bytes={pos}-"));
-        }
-        let mut response = request.send().await.map_err(|_| Error::Network)?;
+        // Follow at most three redirects, only to revalidated public
+        // Hugging Face hosts (e.g. /resolve/ → CDN). All other hosts keep
+        // the original no-redirect behaviour.
+        let mut target = url.clone();
+        let mut hops = 0u32;
+        let mut response = loop {
+            let mut request = client.get(target.clone());
+            if pos > 0 {
+                request = request.header("Range", format!("bytes={pos}-"));
+            }
+            let response = request.send().await.map_err(|_| Error::Network)?;
+            if !matches!(response.status().as_u16(), 301 | 302 | 307 | 308) {
+                break response;
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or(Error::Http(response.status().as_u16(), None))?;
+            let next = target.join(location).map_err(|_| Error::Invalid)?;
+            let host_ok = next.host_str().is_some_and(|host| {
+                host == "huggingface.co"
+                    || host.ends_with(".huggingface.co")
+                    || host.ends_with(".hf.co")
+            });
+            if !host_ok || !crate::routing::public_url(&next) {
+                return Err(Error::Http(response.status().as_u16(), None));
+            }
+            target = next;
+            hops += 1;
+            if hops > 3 {
+                return Err(Error::Http(response.status().as_u16(), None));
+            }
+        };
         match response.status().as_u16() {
             206 => {
                 let wanted = format!("bytes {pos}-{}/{size}", size - 1);
