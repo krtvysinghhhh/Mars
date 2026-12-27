@@ -1,5 +1,21 @@
 # Mars engineering handoff · 27 December 2026
 
+## Continuation · 27 December 2026
+
+Working from `cd8f828da2b7906043f21abd7595a9c7844c8cd2` (+28 commits from the supplied reference), in a clean development clone. The original review branch and its pending plugin edits are separate. PR #1 remains a draft. The baseline [push](https://github.com/krtvysinghhhh/Mars/actions/runs/52062830283) and [PR](https://github.com/krtvysinghhhh/Mars/actions/runs/52062835551) both failed Ubuntu and macOS verification. [Prototype](https://github.com/krtvysinghhhh/Mars/actions/runs/52062835557) passed. Ubuntu push annotation reports verify.sh exit 101. Local failures cannot establish the remote cause.
+
+### Implementation checklist
+
+1. Audit provider contracts, isolate discovery retries and add opt-in account tests.
+2. Bound multimodal requests, output reservations and compaction. Preserve original history.
+3. Strengthen per-call approval, cancellation and isolation tests.
+4. Extend MCP negotiation and durable automation without implicit privileges.
+5. Measure accessible M2 workloads with timestamps and explicit scope.
+6. Repair clean packaging, rerun regression checks and record unresolved release gates.
+
+Baseline on Mac14,2 (Apple M2, 8 GB, macOS 27.2.1), Rust 1.100.1, Swift 6.4.4. Offline cargo build, fmt and Clippy passed. Full Rust run 78 passed, 4 failed, 1 ignored. Three socket binds were denied (EPERM) and a sandboxed filter returned 71. CLI/protocol fixtures also require sockets. Debug vault 18, storage 5, client RSS 3, plugins 4, release attachments 3 passed. Clean native build stopped at invalid iconset. No authorization for billable requests, publishing, production signing or notarization.
+
+
 Branch `dev/headless-core`, [draft PR 1](https://github.com/krtvysinghhhh/Mars/pull/1). Keep it open. No merge or release.
 
 ## Marsian, Plugin Studio, Model Hub · `da78b33`
