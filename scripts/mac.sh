@@ -19,14 +19,17 @@ cp target/release/mars-core target/release/mars-extract "$app/Contents/MacOS/"
 cp "$logo" "$app/Contents/Resources/BrandMark.png"
 target/release/mars-core providers > target/release/Providers.json
 cp target/release/Providers.json "$app/Contents/Resources/"
-mkdir -p target/AppIcon.iconset
-for size in 16 32 64 128 256 512; do
-  sips -z "$size" "$size" "$logo" --out "target/AppIcon.iconset/icon_${size}x${size}.png" >/dev/null
+# Always generate a clean iconset. @2x filenames encode points, not pixels.
+icons=$(mktemp -d target/icons.XXXXXX)
+trap 'rm -rf "$icons"' EXIT
+iconset="$icons/AppIcon.iconset"
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+  double=$((size * 2))
+  sips -z "$size" "$size" "$logo" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z "$double" "$double" "$logo" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
-for size in 32 64 128 256 512 1024; do
-  sips -z "$size" "$size" "$logo" --out "target/AppIcon.iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns target/AppIcon.iconset -o "$app/Contents/Resources/AppIcon.icns"
+xcrun swift scripts/IconArchive.swift "$iconset" "$app/Contents/Resources/AppIcon.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

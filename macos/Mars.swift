@@ -8,6 +8,10 @@ import Network
 import CryptoKit
 import UniformTypeIdentifiers
 
+// Use the deployable SwiftUI property wrapper on all SDKs. On newer
+// toolchains @State also names a build-time compiler plugin.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
 private enum KeyServices {
     #if MARS_KEYCHAIN_TEST
     // The separate hosted test binary cannot select production service names.
@@ -576,12 +580,12 @@ private struct AgentSettingsView: View {
     @ObservedObject var runner: Runner
     let database: [String]
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var target = ""
-    @State private var transport = "http"
-    @State private var action = "write"
-    @State private var denied = ""
-    @State private var confirmServer = false
+    @ViewState private var name = ""
+    @ViewState private var target = ""
+    @ViewState private var transport = "http"
+    @ViewState private var action = "write"
+    @ViewState private var denied = ""
+    @ViewState private var confirmServer = false
 
     private func refresh() { runner.run(database + ["agent-settings"]) }
 
@@ -1827,7 +1831,7 @@ struct MessageRow: View {
     var onEdit: (() -> Void)?
     var onRegenerate: (() -> Void)?
     var actionsEnabled = true
-    @State private var hovering = false
+    @ViewState private var hovering = false
     var body: some View {
         Group {
             if message.role == "user" {
@@ -1914,7 +1918,7 @@ struct VaultControlsView: View {
     @ObservedObject var runner: Runner
     let home: URL
     @AppStorage("activeVault") private var activeVault = "history.mars"
-    @State private var vaults = [String]()
+    @ViewState private var vaults = [String]()
     var legacy: String { home.appendingPathComponent("history.sqlite").path }
     var vault: String {
         home.appendingPathComponent(Workspace.validVault(activeVault) ? activeVault : "history.mars").path
@@ -1986,14 +1990,14 @@ struct ProviderEditor: View {
     @ObservedObject var runner: Runner
     @Binding var provider: String
     var useModel: ((String) -> Void)? = nil
-    @State private var secret = ""
-    @State private var secretDestination: String?
-    @State private var connecting = false
-    @State private var customBase = ""
-    @State private var removing = false
-    @State private var saving = false
-    @State private var status = ""
-    @State private var revealModels = false
+    @ViewState private var secret = ""
+    @ViewState private var secretDestination: String?
+    @ViewState private var connecting = false
+    @ViewState private var customBase = ""
+    @ViewState private var removing = false
+    @ViewState private var saving = false
+    @ViewState private var status = ""
+    @ViewState private var revealModels = false
 
     @AppStorage("mars.gatewayBases") private var savedBases = ""
     private var providers: [String] { ModelRoute.routes(provider, saved: savedBases) }
@@ -2207,10 +2211,10 @@ struct GeneralPreferences: View {
 struct SettingsView: View {
     @ObservedObject var runner: Runner
     let home: URL
-    @State private var settingsProvider = "local"
-    @State private var page = "General"
-    @State private var project = "personal"
-    @State private var showPermissions = false
+    @ViewState private var settingsProvider = "local"
+    @ViewState private var page = "General"
+    @ViewState private var project = "personal"
+    @ViewState private var showPermissions = false
     @AppStorage("activeVault") private var vaultName = "history.mars"
     @AppStorage("agentWorkspace") private var agentFolder = ""
     @AppStorage("mars.favoriteModels") private var favorites = ""
@@ -2586,7 +2590,7 @@ struct SidebarRow: View {
     var selected: Bool = false
     var compact = false
     var action: () -> Void
-    @State private var hovering = false
+    @ViewState private var hovering = false
     var body: some View {
         Button(action: action) {
             if compact {
@@ -2629,7 +2633,7 @@ struct ConversationRow<MenuContent: View>: View {
     var compact = false
     var onSelect: () -> Void
     @ViewBuilder var menu: () -> MenuContent
-    @State private var hovering = false
+    @ViewState private var hovering = false
     var body: some View {
         HStack(spacing: 2) {
         Button(action: onSelect) {
@@ -2872,9 +2876,9 @@ struct ReviewedChange {
 private struct CodeReview: View {
     let name: String
     let source: String
-    @State private var draft: String
-    @State private var pending: ReviewedChange?
-    @State private var status = ""
+    @ViewState private var draft: String
+    @ViewState private var pending: ReviewedChange?
+    @ViewState private var status = ""
     init(name: String, source: String) {
         self.name = name
         self.source = source
@@ -2936,7 +2940,7 @@ struct Workspace: View {
     @StateObject private var runner = Runner()
     let home: URL
     @SceneStorage("mars.provider") private var provider = UserDefaults.standard.string(forKey: "lastProvider") ?? "local"
-    @State private var model = UserDefaults.standard.string(forKey: "lastModel").flatMap {
+    @ViewState private var model = UserDefaults.standard.string(forKey: "lastModel").flatMap {
         ModelRoute.validModel($0) ? $0 : nil
     } ?? ""
     @ObservedObject private var theme = MarsTheme.shared
@@ -2948,29 +2952,29 @@ struct Workspace: View {
     @SceneStorage("mars.session") private var session = "first"
     @SceneStorage("mars.collapsed") private var collapsed = false
     @SceneStorage("mars.width") private var windowWidth = 0.0
-    @State private var dragStart: CGFloat?
-    @State private var liveWidth: CGFloat?
-    @State private var moveTarget: String?
-    @State private var moveProject = ""
-    @State private var reviewFiles = false
-    @State private var onboarding = false
+    @ViewState private var dragStart: CGFloat?
+    @ViewState private var liveWidth: CGFloat?
+    @ViewState private var moveTarget: String?
+    @ViewState private var moveProject = ""
+    @ViewState private var reviewFiles = false
+    @ViewState private var onboarding = false
     @AppStorage("sidebarWidth") private var storedSidebarWidth = 230.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @SceneStorage("mars.inspectorWidth") private var inspectorWidth = 420.0
-    @State private var inspectorStart: CGFloat?
-    @State private var compactSplit = false
-    @State private var showInspector = false
-    @State private var paletteIndex = 0
-    @State private var onboardingProvider = false
-    @State private var showPalette = false
-    @State private var commandSearch = ""
+    @ViewState private var inspectorStart: CGFloat?
+    @ViewState private var compactSplit = false
+    @ViewState private var showInspector = false
+    @ViewState private var paletteIndex = 0
+    @ViewState private var onboardingProvider = false
+    @ViewState private var showPalette = false
+    @ViewState private var commandSearch = ""
     @FocusState private var commandFocused: Bool
-    @State private var searchTerm = ""
+    @ViewState private var searchTerm = ""
     @FocusState private var searchFocused: Bool
     @FocusState private var composerFocused: Bool
-    @State private var followLatest = true
-    @State private var showArchived = false
-    @State private var showModelPopover = false
+    @ViewState private var followLatest = true
+    @ViewState private var showArchived = false
+    @ViewState private var showModelPopover = false
     @StateObject private var discovery = Runner()
     @StateObject private var authorization = RouterAuthorization()
     @StateObject private var assistant = Runner()
@@ -2978,55 +2982,55 @@ struct Workspace: View {
     @StateObject private var generator = Runner()
     @StateObject private var hubRunner = Runner()
     @StateObject private var downloadRunner = Runner()
-    @State private var marsianInput = ""
-    @State private var marsianInstructions = ""
-    @State private var showMarsianControls = false
-    @State private var showMarsianPermissions = false
+    @ViewState private var marsianInput = ""
+    @ViewState private var marsianInstructions = ""
+    @ViewState private var showMarsianControls = false
+    @ViewState private var showMarsianPermissions = false
     @AppStorage("marsian.model.everyday") private var marsianEveryday = ""
     @AppStorage("marsian.model.reasoning") private var marsianReasoning = ""
     @AppStorage("marsian.model.coding") private var marsianCoding = ""
     @AppStorage("marsian.model.vision") private var marsianVision = ""
     @AppStorage("marsian.model.background") private var marsianBackground = ""
     @AppStorage("marsian.backgroundOptIn") private var marsianBackgroundOptIn = false
-    @State private var marsianAutomationName = ""
-    @State private var marsianAutomationMinutes = 60
-    @State private var pluginPrompt = ""
-    @State private var pluginStage = ""
-    @State private var pluginReport = ""
-    @State private var pendingPluginManifest = ""
-    @State private var pendingPluginJSON = ""
-    @State private var installedPlugins: [PluginSummary] = []
-    @State private var pluginDetailID = ""
-    @State private var pluginRunText = ""
-    @State private var pluginRunResult = ""
-    @State private var pluginUpdatePrompt = ""
-    @State private var hubQuery = ""
-    @State private var hubResults: [HubSummary] = []
-    @State private var hubDetail: HubDetail?
-    @State private var hubCompatText = ""
-    @State private var hubPending = ""
-    @State private var modelTab = "Discover"
-    @State private var downloadProgress: [String: Double] = [:]
-    @State private var modelsRevision = 0
-    @State private var marsianReload = false
-    @State private var marsianMemoriesPending = false
-    @State private var marsianPrefsOpen = false
-    @State private var marsianMemoryOpen = true
-    @State private var marsianTasksOpen = true
-    @State private var confirmPluginInstall = false
-    @State private var confirmPluginRemove = false
-    @State private var pendingModelRemoval = ""
-    @State private var pendingPartialRemoval = ""
-    @State private var providerFilter = ""
-    @State private var connectionKey = ""
-    @State private var destination = ""
-    @State private var savedAddresses = Set<String>()
-    @State private var switching = false
-    @State private var replaceKey = false
-    @State private var manageConnection = false
-    @State private var pendingAccountModel: String?
-    @State private var modelIndex = 0
-    @State private var modelFilter = ""
+    @ViewState private var marsianAutomationName = ""
+    @ViewState private var marsianAutomationMinutes = 60
+    @ViewState private var pluginPrompt = ""
+    @ViewState private var pluginStage = ""
+    @ViewState private var pluginReport = ""
+    @ViewState private var pendingPluginManifest = ""
+    @ViewState private var pendingPluginJSON = ""
+    @ViewState private var installedPlugins: [PluginSummary] = []
+    @ViewState private var pluginDetailID = ""
+    @ViewState private var pluginRunText = ""
+    @ViewState private var pluginRunResult = ""
+    @ViewState private var pluginUpdatePrompt = ""
+    @ViewState private var hubQuery = ""
+    @ViewState private var hubResults: [HubSummary] = []
+    @ViewState private var hubDetail: HubDetail?
+    @ViewState private var hubCompatText = ""
+    @ViewState private var hubPending = ""
+    @ViewState private var modelTab = "Discover"
+    @ViewState private var downloadProgress: [String: Double] = [:]
+    @ViewState private var modelsRevision = 0
+    @ViewState private var marsianReload = false
+    @ViewState private var marsianMemoriesPending = false
+    @ViewState private var marsianPrefsOpen = false
+    @ViewState private var marsianMemoryOpen = true
+    @ViewState private var marsianTasksOpen = true
+    @ViewState private var confirmPluginInstall = false
+    @ViewState private var confirmPluginRemove = false
+    @ViewState private var pendingModelRemoval = ""
+    @ViewState private var pendingPartialRemoval = ""
+    @ViewState private var providerFilter = ""
+    @ViewState private var connectionKey = ""
+    @ViewState private var destination = ""
+    @ViewState private var savedAddresses = Set<String>()
+    @ViewState private var switching = false
+    @ViewState private var replaceKey = false
+    @ViewState private var manageConnection = false
+    @ViewState private var pendingAccountModel: String?
+    @ViewState private var modelIndex = 0
+    @ViewState private var modelFilter = ""
     @FocusState private var modelFilterFocused: Bool
     @AppStorage("recentModels") private var recentModels = ""
     struct SectionItem { let name: String; let symbol: String }
@@ -3039,35 +3043,35 @@ struct Workspace: View {
         SectionItem(name: "Models", symbol: "cpu"),
     ]
     let legacySections = ["Local", "Research", "Tasks", "Code", "Downloads", "Settings"]
-    @State private var input = ""
-    @State private var field = ""
-    @State private var digest = ""
-    @State private var bytes = ""
+    @ViewState private var input = ""
+    @ViewState private var field = ""
+    @ViewState private var digest = ""
+    @ViewState private var bytes = ""
     enum ChatMode: Hashable { case prompt, history, temporary }
-    @State private var mode: ChatMode = .prompt
-    @State private var agentMode = false
-    @State private var showAgentSettings = false
-    @State private var useInstructions = false
-    @State private var restoring: Runner.Activity?
+    @ViewState private var mode: ChatMode = .prompt
+    @ViewState private var agentMode = false
+    @ViewState private var showAgentSettings = false
+    @ViewState private var useInstructions = false
+    @ViewState private var restoring: Runner.Activity?
     @AppStorage("agentWorkspace") private var agentFolder = ""
-    @State private var confirmAttachment = false
-    @State private var confirmRemoval = false
-    @State private var projectEntry = ""
-    @State private var cancelTask: Int64?
-    @State private var taskScheduled = false
-    @State private var taskDate = Date()
-    @State private var taskPriority = 0
-    @State private var confirmForget = false
-    @State private var consent: Runner.CloudConsent?
-    @State private var folder = ""
-    @State private var localExecutable = ""
-    @State private var mlxPython = FileManager.default.homeDirectoryForCurrentUser
+    @ViewState private var confirmAttachment = false
+    @ViewState private var confirmRemoval = false
+    @ViewState private var projectEntry = ""
+    @ViewState private var cancelTask: Int64?
+    @ViewState private var taskScheduled = false
+    @ViewState private var taskDate = Date()
+    @ViewState private var taskPriority = 0
+    @ViewState private var confirmForget = false
+    @ViewState private var consent: Runner.CloudConsent?
+    @ViewState private var folder = ""
+    @ViewState private var localExecutable = ""
+    @ViewState private var mlxPython = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".local/share/uv/tools/mlx-lm/bin/python").path
-    @State private var mlxFolder = ""
-    @State private var confirmMLX = false
-    @State private var requestMetal = false
-    @State private var confirmLocal = false
-    @State private var serverPort = ""
+    @ViewState private var mlxFolder = ""
+    @ViewState private var confirmMLX = false
+    @ViewState private var requestMetal = false
+    @ViewState private var confirmLocal = false
+    @ViewState private var serverPort = ""
     var local: [String] {
         ["local", "ollama", "lmstudio"] + (provider.hasPrefix("local:") ? [provider] : [])
     }
@@ -3096,7 +3100,7 @@ struct Workspace: View {
         return home.appendingPathComponent(Self.validVault(activeVault) ? activeVault : "history.mars").path
     }
     #if MARS_RUNNER_TEST
-    @State private var testVault: String?
+    @ViewState private var testVault: String?
     /// Deterministic composer-submission probe input, consumed in onAppear
     /// where @State/@SceneStorage setters are effective.
     static var composerProbe: (text: String, provider: String, model: String, vault: String, project: String, session: String)?
@@ -3614,9 +3618,9 @@ struct Workspace: View {
             }
         }
     }
-    @State private var pendingRemovalSession = ""
-    @State private var renameTarget: String?
-    @State private var renameText = ""
+    @ViewState private var pendingRemovalSession = ""
+    @ViewState private var renameTarget: String?
+    @ViewState private var renameText = ""
     static func inspectorSize(_ preferred: CGFloat, room: CGFloat) -> CGFloat {
         min(max(preferred, 320), max(320, min(560, room - 486)))
     }
@@ -4764,12 +4768,12 @@ struct Workspace: View {
         section = "Chat"
         runner.timeline = []
     }
-    @State private var queuedPrompt: String?
-    @State private var reloadScope = false
-    @State private var pendingSessions = false
-    @State private var pendingDraft = false
-    @State private var pendingTimeline = false
-    @State private var didAutoSelect = false
+    @ViewState private var queuedPrompt: String?
+    @ViewState private var reloadScope = false
+    @ViewState private var pendingSessions = false
+    @ViewState private var pendingDraft = false
+    @ViewState private var pendingTimeline = false
+    @ViewState private var didAutoSelect = false
     func loadConversation() {
         guard vaultExists else { return }
         // A load requested while a helper is running must not be dropped:
