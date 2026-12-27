@@ -1,24 +1,32 @@
-# MARS engineering handoff · 26 December 2026
+# Mars engineering handoff · 27 December 2026
 
 Branch `dev/headless-core`, [draft PR 1](https://github.com/krtvysinghhhh/Mars/pull/1). Keep it open. No merge or release.
 
-## Native product refinement and critical fixes
+## Acceptance evidence · 27 December
 
-Head commit: `0c4d25f` (“Fix Gemini catalog robustness, vault key decoding and clean the native UI”).
+**Installed source: `efcfb37e7f9f60a6b2d8e5e8dd833b3dd50a4eaf`.** `bash scripts/install.sh` installed `~/Applications/Mars.app`; recursive comparison against `target/Mars.app`, master logo comparison and strict deep ad hoc signature verification passed. All three binaries are ARM64. Name/display name/executable are `Mars`, identifier `dev.mars.workspace`. Signed rollback: `~/Library/Application Support/Mars/Backups.noindex/Mars.app` (`293ba04`); pre-refinement rollback preserved under `prior.L5AKNV/Mars.app` there. No production relaunch.
+
+`293ba04` corrected a regression in `0c4d25f`: the hex decoder appended 32 bytes to 32 zero bytes. RunnerCheck now covers raw and hex round trips and malformed input. The existing Keychain value was **32 raw bytes**, not a hex string. A noninteractive read and read-only SQLCipher verification of the original default vault passed. An initial temporary copy failed verification; a fresh copy at a canonical path passed with a second independent Keychain read and the final installed helper. Never replace the key or original vault. No live conversation was edited. The final installed helper passed create, append, reopen, edit, search, rename, delete and recovery-backup verification on disposable encrypted data.
+
+Ubuntu push 52034912883 failed on concurrent append (`database is locked`); the same revision's PR Ubuntu job passed. `efcfb37` reserves the writer with bounded retries before any insert, never replaying a write. Six concurrent writers must return exactly IDs 1–48. Local `scripts/verify.sh` passed (77 Rust passed, one ignored; 71 Python executions including release repeats, protocol replay, fmt and Clippy). Native Swift runner, PDF/OCR, image preflight, installer rotation and rollback recovery passed. Focused Semgrep, Gitleaks, Ruff and ShellCheck passed; no SwiftLint findings on changed lines. Hosted `efcfb37` prototype checks passed; headless PR 52035390858 in progress, push 52035386424 queued at last check. Hosted contention and disposable Keychain checks are not confirmed green.
+
+No `dev.mars.provider` accounts were visible to Security.framework (status -25300). Gemini and other authenticated discovery, selection, switching and streaming remain unverified. Public catalogs and loopback are not substitutes. With `293ba04` the installed helper streamed the cached Qwen3.5-2B MLX 4-bit model offline: first chunk at 2,861 ms, SIGTERM to exit 39 ms; next request succeeded (six pipe chunks, first at 2,699 ms, exit 210 ms later). This is not a GUI latency measurement.
+
+The empty conversation now has the personalized heading, original mark and bottom composer. Refined hit areas, send contrast and tooltips. An offscreen SwiftUI test process (no inference or helpers) sampled 34,603,920 bytes physical footprint idle and 41,812,904 / 44,073,896 / 44,843,944 bytes with 1,000 synthetic messages at light 920×620, dark 1280×840, then light 920×620. These are samples, not peaks. No visible window was opened. Physical appearance, interactive resizing, accessibility, soak and aggregate 100 MB acceptance remain open.
+
+## Earlier native product refinement
+
+Source: `0c4d25f` (handoff `44c7076`).
 
 - Gemini model discovery now skips individual rows that lack required identifiers or generation methods instead of failing the whole response with “Malformed provider response.”
-- The private-storage Keychain value is read as a 64-character hex string and decoded to the required 32 raw bytes, matching the existing vault key. New keys are stored in the same hex form.
+- Added hex storage alongside existing raw keys; see the decoder correction above.
 - Sidebar cleanup: the Commands row, the divider before search, and the bottom project-folder row and divider were removed.
 - Composer cleanup: icon-only controls in the required order, no visible “Image/Attach/Tools/Send” labels, updated placeholder to “Ask Mars anything...”.
 - Welcome heading now uses the first name from `NSFullUserName()` (for example, “Welcome, Kartavya.”).
 - Attachment OpenPanel explanatory messages were removed.
 - Cloud-request banner text and the “History stays local…” line were removed; the contextual send-approval button remains.
 
-The corrected build is present at `target/Mars.app` and has `CFBundleName = Mars`, `CFBundleDisplayName = Mars`, `CFBundleExecutable = Mars`. Installation was **deferred** because an active `Mars.app` process is running; it was not restarted or killed. The previous installed bundle remains in place. Run `bash scripts/install.sh` only after you quit the active session.
-
-## Reconciliation from `13915af`
-
-The last successful install was `b944faddf9536f590f4c07a83acfd2130b9493c6`; that bundle remains at `~/Applications/Mars.app`. The later corrected build is present at `target/Mars.app` but was not installed because an active `Mars.app` process is running. No restart or launch was performed; the running session remains on the prior build until the user quits and reopens MARS.
+## Historical reconciliation from `13915af`
 
 Local `scripts/verify.sh`: 77 Rust tests passed, one manual test ignored, 71 Python test executions including release repeats, and native protocol replay passed. Swift RunnerCheck, PDF/OCR, image preflight and installer regression checks passed, including injected staging and rollback failures. Clippy, Ruff, ShellCheck, focused Semgrep rules and Gitleaks passed. SwiftLint reported 276 findings overall, none on changed lines. Check GitHub Actions for the pushed head separately.
 
