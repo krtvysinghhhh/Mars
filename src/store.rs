@@ -121,7 +121,41 @@ impl Store {
         tx.commit()
     }
     pub fn append(&self, p: &str, s: &str, role: &str, body: &str) -> Result<i64> {
-        self.0.query_row("INSERT INTO message(session_id,role,body) SELECT id,?3,?4 FROM session WHERE project_id=?1 AND id=?2 RETURNING id",params![p,s,role,body],|r|r.get(0))
+        // Reserve the writer before reading the session. A contended lock can
+        // be retried here without replaying an insert or an uncertain commit.
+        // The 4 s retry window is not a deadline: a final BEGIN can still
+        // wait for SQLite's 3 s busy timeout on either connection path.
+        let start = std::time::Instant::now();
+        let mut delays = [10, 40, 160, 320].into_iter();
+        let tx = loop {
+            match rusqlite::Transaction::new_unchecked(
+                &self.0,
+                rusqlite::TransactionBehavior::Immediate,
+            ) {
+                Err(e)
+                    if matches!(
+                        e.sqlite_error_code(),
+                        Some(
+                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                        )
+                    ) && start.elapsed() < std::time::Duration::from_secs(4) =>
+                {
+                    let Some(ms) = delays.next() else {
+                        return Err(e);
+                    };
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+                result => break result?,
+            }
+        };
+        let id = tx.query_row(
+            "INSERT INTO message(session_id,role,body)
+             SELECT id,?3,?4 FROM session WHERE project_id=?1 AND id=?2 RETURNING id",
+            params![p, s, role, body],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        Ok(id)
     }
     /// Newest page of full message bodies for timeline rendering: at most 50
     /// messages and 4 MiB of body text, each body capped at 256 KiB with the
