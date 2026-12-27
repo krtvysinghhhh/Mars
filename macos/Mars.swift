@@ -91,12 +91,12 @@ enum VaultKey {
     static func normalize(_ data: Data) -> Data? {
         if data.count == 32 { return data }
         guard data.count == 64, let text = String(data: data, encoding: .ascii) else { return nil }
-        var out = Data(count: 32)
-        for i in stride(from: 0, to: text.count, by: 2) {
-            let start = text.index(text.startIndex, offsetBy: i)
-            let end = text.index(start, offsetBy: 2)
-            guard let byte = UInt8(text[start..<end], radix: 16) else { return nil }
-            out.append(byte)
+        var out = Data(capacity: 32)
+        var digits = text.makeIterator()
+        for _ in 0..<32 {
+            guard let high = digits.next()?.hexDigitValue,
+                  let low = digits.next()?.hexDigitValue else { return nil }
+            out.append(UInt8(high << 4 | low))
         }
         return out
     }
@@ -2202,21 +2202,21 @@ struct ChatComposer<ToolsContent: View>: View {
             HStack(spacing: 12) {
                 Button(action: onImage) {
                     Image(systemName: "photo").font(.system(size: 16, weight: .medium))
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isActive)
                 .help("Add an image for a vision-capable model")
                 .accessibilityLabel("Add image for model input")
-                .frame(width: 32, height: 32)
                 Button(action: onAttach) {
                     Image(systemName: "paperclip").font(.system(size: 16, weight: .medium))
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(isActive)
                 .help("Attach text, PDF text or image OCR")
                 .accessibilityLabel("Attach a file for text review")
-                .frame(width: 32, height: 32)
                 Menu {
                     tools()
                 } label: {
@@ -2229,33 +2229,36 @@ struct ChatComposer<ToolsContent: View>: View {
                 .frame(width: 32, height: 32)
                 Button(action: openModels) {
                     Image(systemName: "cpu").font(.system(size: 16, weight: .medium))
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isActive)
                 .help("Model: \(selectedModel.isEmpty ? "none" : selectedModel)")
                 .accessibilityLabel("Choose model for message: \(selectedModel.isEmpty ? "none" : selectedModel)")
-                .frame(width: 32, height: 32)
                 Spacer(minLength: 0)
                 if isActive {
                     Button(action: onStop) {
                         Image(systemName: "stop.fill").font(.system(size: 16, weight: .bold))
+                            .frame(width: 32, height: 32).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("Stop generating")
                     .accessibilityIdentifier("mars.stop")
-                    .frame(width: 32, height: 32)
+                    .help("Stop generating (Esc)")
                 } else {
                     Button(action: onSend) {
                         Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
+                            .frame(width: 32, height: 32)
+                            .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText)
+                            .background(canSend ? DesignTokens.ink : DesignTokens.hover, in: Circle())
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!canSend)
                     .accessibilityLabel("Send message")
                     .accessibilityIdentifier("mars.send")
-                    .frame(width: 32, height: 32)
-                    .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText)
+                    .help("Send message (⌘Return)")
                 }
             }
         }
@@ -2283,10 +2286,10 @@ struct EmptyConversationView<ComposerContent: View>: View {
         VStack(spacing: 12) {
             Spacer(minLength: 8)
             BrandMark(width: 48)
-            Text("Ready when you are").font(DesignTokens.display).tracking(-0.4)
-            Text("Choose a model, then type / for commands or @ to add context.")
-                .foregroundColor(DesignTokens.secondaryText).font(.system(size: 13))
-                .multilineTextAlignment(.center)
+            Text("Welcome, \(Workspace.userDisplayName()).")
+                .font(DesignTokens.display).tracking(-0.4)
+                .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
+                .padding(.horizontal, 24)
             Spacer(minLength: 8)
             composer().padding(.bottom, 12)
         }

@@ -9,6 +9,11 @@ struct RunnerCheck {
     @MainActor
     static func main() async throws {
         signal(SIGPIPE, SIG_IGN)
+        let keyBytes = Data(0..<32)
+        precondition(VaultKey.normalize(keyBytes) == keyBytes)
+        precondition(VaultKey.normalize(VaultKey.hexString(keyBytes)) == keyBytes)
+        precondition(VaultKey.normalize(Data(repeating: 43, count: 64)) == nil)
+        precondition(VaultKey.normalize(Data(repeating: 48, count: 63)) == nil)
         if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--bonsai" {
             try await bonsai(port: CommandLine.arguments[2], model: CommandLine.arguments[3])
             return

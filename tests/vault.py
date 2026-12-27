@@ -1,12 +1,12 @@
 """Black-box vault checks with disposable keys and directories."""
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
 import time
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target" / os.getenv("PROFILE", "debug") / "mars-core"
@@ -23,7 +23,7 @@ class Vault(unittest.TestCase):
         self.key = os.urandom(32)
 
     def invoke(self, *args, data="", key=None, fail=False):
-        result = subprocess.run([BIN, "--vault", *args], capture_output=True, timeout=20,
+        result = subprocess.run([BIN, "--vault", *args], check=False, capture_output=True, timeout=20,
                                 input=(self.key if key is None else key) + data.encode())
         self.assertNotIn(MARK.encode(), result.stderr)
         if fail:
@@ -248,7 +248,7 @@ class Vault(unittest.TestCase):
             return self.db("append", "s", "user", data=f"body {i}")
         def copy(_):
             return subprocess.run([BIN, "--vault", "backup", self.path, backup],
-                                  input=self.key, capture_output=True, timeout=30).returncode
+                                  check=False, input=self.key, capture_output=True, timeout=30).returncode
         with ThreadPoolExecutor(max_workers=4) as pool:
             ids = list(pool.map(append, range(32)))
             winners = list(pool.map(copy, range(4)))
@@ -278,7 +278,7 @@ class Vault(unittest.TestCase):
                              "append", "s", "user"]).encode()
         token = MARK.encode()
         frame = len(header).to_bytes(4, "big") + header + self.key + len(token).to_bytes(2, "big") + token
-        result = subprocess.run([BIN, "--native"], input=frame, capture_output=True, timeout=5)
+        result = subprocess.run([BIN, "--native"], check=False, input=frame, capture_output=True, timeout=5)
         self.assertNotIn(token, result.stdout + result.stderr)
         self.assertEqual(self.db("history", "s"), [])
         self.assertNotEqual(result.returncode, 0)
@@ -286,7 +286,7 @@ class Vault(unittest.TestCase):
     def test_native_frame_fails_closed(self):
         def send(header, body=b""):
             raw = json.dumps(header).encode()
-            return subprocess.run([BIN, "--native"], capture_output=True, timeout=10,
+            return subprocess.run([BIN, "--native"], check=False, capture_output=True, timeout=10,
                                   input=len(raw).to_bytes(4, "big") + raw + body)
         db = ["db", str(self.path), "p", "create", "s"]
         self.assertNotEqual(send(db).returncode, 0)

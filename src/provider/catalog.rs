@@ -248,7 +248,9 @@ fn records(format: Format, body: &Value) -> Result<BTreeMap<String, Value>, Erro
             continue;
         }
         let id = if gemini {
-            let Some(methods) = row["supportedGenerationMethods"].as_array() else { continue; };
+            let Some(methods) = row["supportedGenerationMethods"].as_array() else {
+                continue;
+            };
             if !methods.iter().any(|s| s == "generateContent") {
                 continue;
             }
@@ -363,7 +365,10 @@ fn catalog_routes_and_formats() {
         ["claude-example"]
     );
     assert_eq!(
-        parse(Format::Chat, br#"{"data":[{}]}"#).unwrap().into_keys().collect::<Vec<_>>(),
+        parse(Format::Chat, br#"{"data":[{}]}"#)
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>(),
         Vec::<String>::new()
     );
 }
