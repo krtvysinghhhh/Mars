@@ -138,7 +138,7 @@ extension Workspace {
                         .foregroundColor(DesignTokens.onInk)
                         .background(DesignTokens.ink, in: Circle())
                 }.buttonStyle(.plain)
-                .disabled(marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!vaultExists || marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("Send to Marsian").help("Send message (⌘Return)")
             }
@@ -178,6 +178,12 @@ extension Workspace {
                     Text("Marsian").font(.system(size: 34, weight: .medium, design: .default))
                         .tracking(-0.8).foregroundStyle(Color.primary.opacity(0.85))
                     Spacer(minLength: 8)
+                    if !vaultExists {
+                        Text("Marsian needs encrypted storage for conversations and instructions.").font(.callout)
+                        Button("Open Settings") { section = "Settings" }
+                    } else if !ModelRoute.validModel(marsianRoute().model) {
+                        Button("Choose a model in Chat") { section = "Chat"; showModelPopover = true }
+                    }
                     marsianComposer.padding(.bottom, 12)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -196,7 +202,7 @@ extension Workspace {
             }
             if !assistant.errorText.isEmpty {
                 HStack(spacing: 8) {
-                    Text(assistant.errorText).font(.system(size: 12)).lineLimit(3)
+                    Text(assistant.errorText).font(.callout).foregroundColor(DesignTokens.error).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button { assistant.errorText = "" } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain).accessibilityLabel("Dismiss error")
@@ -232,7 +238,7 @@ extension Workspace {
                 HStack {
                     Text("Marsian controls").font(DesignTokens.heading)
                     Spacer()
-                    Button("Done") { showMarsianControls = false }
+                    Button("Done") { showMarsianControls = false }.keyboardShortcut(.cancelAction)
                 }
                 Text("Personal instructions").font(.headline)
                 TextEditor(text: $marsianInstructions).frame(height: 90)
