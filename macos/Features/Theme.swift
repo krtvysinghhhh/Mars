@@ -182,10 +182,10 @@ enum DesignTokens {
     static let error = adaptive(light: 0xBA1A1A, dark: 0xFFB4AB)
     static let readingColumn: CGFloat = 720
     static let composerWidth: CGFloat = 680
-    static let prose = Font.body
+    static let prose = Font.system(size: 16, relativeTo: .body)
     static let mono = Font.system(.callout, design: .monospaced)
-    static let heading = Font.title2.weight(.semibold)
-    static let display = Font.system(.largeTitle, weight: .medium)
+    static let heading = Font.system(size: 20, weight: .semibold, design: .default, relativeTo: .title2)
+    static let display = Font.system(size: 30, weight: .medium, design: .default, relativeTo: .largeTitle)
     static let rowHeight: CGFloat = 28
     static let rowRadius: CGFloat = 6
 }
