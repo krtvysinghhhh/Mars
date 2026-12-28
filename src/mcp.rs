@@ -798,6 +798,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn review_ipv6() {
+        assert!(http_target("http://[::1]:8888/mcp").is_ok());
+        assert!(http_target("http://[::2]:8888/mcp").is_err());
+    }
+    #[test]
     fn streamed_result_handles_partial_utf8_and_matching_errors() {
         let mut events = Events::default();
         let frame = "data: {\"jsonrpc\":\"2.0\",\r\ndata: \"id\":3,\"result\":\"🌙\"}\r\n\r";
