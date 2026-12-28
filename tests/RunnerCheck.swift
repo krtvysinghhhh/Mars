@@ -9,6 +9,12 @@ struct RunnerCheck {
     @MainActor
     static func main() async throws {
         signal(SIGPIPE, SIG_IGN)
+        #if MARS_PHYSICAL
+        if CommandLine.arguments.dropFirst().first == "--physical" {
+            try await physical()
+            return
+        }
+        #endif
         let keyBytes = Data(0..<32)
         precondition(VaultKey.normalize(keyBytes) == keyBytes)
         precondition(VaultKey.normalize(VaultKey.hexString(keyBytes)) == keyBytes)
@@ -705,16 +711,32 @@ extension RunnerCheck {
         print("Native direct image staging and capability preflight passed")
     }
 
-    @MainActor static func checkDocuments(_ runner: Runner, root: URL) async throws {
-        let pdf = root.appendingPathComponent("sample.pdf")
-        let image = root.appendingPathComponent("sample.png")
+    @MainActor static func sampleDocuments() throws -> (pdf: Data, png: Data) {
         let string = NSAttributedString(string: "MARS SAMPLE TEXT", attributes: [
             .font: NSFont.systemFont(ofSize: 48, weight: .bold), .foregroundColor: NSColor.black
         ])
         _ = NSApplication.shared
         let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 640, height: 128))
         view.textStorage?.setAttributedString(string)
-        try view.dataWithPDF(inside: view.bounds).write(to: pdf)
+        let pdf = view.dataWithPDF(inside: view.bounds)
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 128,
+                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.white.setFill()
+        NSBezierPath(rect: NSRect(x: 0, y: 0, width: 640, height: 128)).fill()
+        string.draw(at: NSPoint(x: 40, y: 32))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+        return (pdf, png)
+    }
+
+    @MainActor static func checkDocuments(_ runner: Runner, root: URL) async throws {
+        let pdf = root.appendingPathComponent("sample.pdf")
+        let image = root.appendingPathComponent("sample.png")
+        let samples = try sampleDocuments()
+        try samples.pdf.write(to: pdf)
         runner.stage([pdf])
         try await finish(runner)
         precondition(runner.copies.count == 1 && runner.copies[0].contains("MARS SAMPLE TEXT"))
@@ -729,16 +751,7 @@ extension RunnerCheck {
         runner.stage([image])
         try await finish(runner)
         precondition(!runner.errorText.isEmpty && runner.attachment == saved)
-        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 128,
-                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        NSColor.white.setFill()
-        NSBezierPath(rect: NSRect(x: 0, y: 0, width: 640, height: 128)).fill()
-        string.draw(at: NSPoint(x: 40, y: 32))
-        NSGraphicsContext.restoreGraphicsState()
-        try rep.representation(using: .png, properties: [:])!.write(to: image)
+        try samples.png.write(to: image)
         runner.stage([image])
         try await finish(runner)
         precondition(runner.copies.count == 2 && runner.copies[1].localizedCaseInsensitiveContains("SAMPLE"))

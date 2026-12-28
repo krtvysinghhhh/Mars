@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 test "$(uname -s)" = Darwin
+xcrun swiftc -typecheck scripts/LiveProvider.swift
 logo=assets/brand/mars-logo-master.png
 test -s "$logo"
 dimensions=$(sips -g pixelWidth -g pixelHeight "$logo" | awk '/pixelWidth/ {w=$2} /pixelHeight/ {h=$2} END {print w, h}')

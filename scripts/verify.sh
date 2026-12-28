@@ -15,3 +15,6 @@ python3 tests/runner_check.py --protocol
 python3 tests/attachment.py
 python3 tests/client_rss.py
 python3 tests/plugins.py
+
+python3 tests/physical.py
+python3 tests/mcp.py
