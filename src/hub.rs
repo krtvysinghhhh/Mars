@@ -90,7 +90,7 @@ pub fn search(query: &str) -> Result<String, String> {
                 "license": license,
                 "tags": row["tags"].as_array().map(|t| {
                     t.iter().filter_map(|x| x.as_str().map(str::to_owned)).filter(|x| {
-                        !(x.contains(':') && !x.starts_with("license:"))
+                        !x.contains(':') || x.starts_with("license:")
                     }).collect::<Vec<_>>()
                 }),
             }))
@@ -110,7 +110,7 @@ pub fn params_billions(text: &str) -> Option<f64> {
         while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
             start -= 1;
         }
-        if start == i || start == 0 && false {
+        if start == i || start == 0 {
             continue;
         }
         if start > 0 && !matches!(bytes[start - 1], b'-' | b'_' | b'/' | b'x') {
