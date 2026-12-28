@@ -312,12 +312,24 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
     }
     let mut failure = |error: mars_core::provider::Error, operation: &str, draft: bool| {
         use mars_core::provider::Error;
-        let message = error.describe();
+        let local = operation == "models"
+            && args
+                .windows(2)
+                .find(|pair| pair[0] == "models")
+                .and_then(|pair| Endpoint::named(&pair[1], "catalog").ok())
+                .is_some_and(|ep| ep.is_local());
+        let message = match (&error,local) {
+            (Error::Connect,true) => "Could not connect to the local server. Start it and check its listening port.".into(),
+            (Error::Http(404,_),true) => "Server reached but /v1/models was not found. Check the port and enable the OpenAI-compatible API.".into(),
+            (Error::Protocol,true) => "Malformed model catalog. Check that the port serves the OpenAI-compatible API.".into(),
+            _=>error.describe()
+        };
         if versioned {
             let kind = match error {
                 Error::ToolRequested => "tool_blocked",
                 Error::Truncated => "truncated",
-                Error::Http(401 | 403, _) => "authentication",
+                Error::Http(401, _) => "authentication",
+                Error::Http(403, _) => "access",
                 Error::Http(429, _) => "rate_limit",
                 Error::Quota | Error::Http(402, _) => "quota",
                 Error::Http(_, _) => "http",

@@ -1099,7 +1099,11 @@ final class Runner: ObservableObject {
                     output = models.isEmpty ? "No usable model IDs returned. Enter an ID manually." :
                         "Found \(models.count) model IDs. Type part of an ID to filter. Chat support varies."
                 } else { errorText = "Unable to read the model list." }
-                if errorText.isEmpty && !models.isEmpty { catalogRoute = args[1] }
+                if errorText.isEmpty {
+                    if models.isEmpty {
+                        errorText = "Connected, but no usable models were returned. Load a model or check account access."
+                    } else { catalogRoute = args[1] }
+                }
             }
 
         }

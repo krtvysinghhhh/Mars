@@ -46,8 +46,9 @@ impl Error {
             Error::Busy => "Too many concurrent requests. Wait for a response to finish.".into(),
             Error::Integrity => "Stored data failed its integrity check.".into(),
             Error::Timeout => "Request timed out. Retry when the provider is responsive.".into(),
-            Error::Http(401 | 403, _) => {
-                "Authentication failed. Check or replace the provider key in Settings.".into()
+            Error::Http(403, _) => "Access denied (403). Check permissions for this account, project or model.".into(),
+            Error::Http(401, _) => {
+                "Authentication failed (401). Check or replace the provider key in Settings.".into()
             }
             Error::Quota | Error::Http(402, _) => {
                 "Provider quota or credit exhausted. Check account limits before retrying.".into()
@@ -1991,9 +1992,7 @@ fn error_descriptions_are_actionable_and_secret_free() {
     assert!(Error::Http(401, None)
         .describe()
         .contains("Authentication failed"));
-    assert!(Error::Http(403, None)
-        .describe()
-        .contains("Authentication failed"));
+    assert!(Error::Http(403, None).describe().contains("Access denied"));
     assert!(Error::Http(404, None).describe().contains("not found"));
     let limited = Error::Http(429, Some("30".into())).describe();
     assert!(limited.contains("Rate limited") && limited.contains("30"));
