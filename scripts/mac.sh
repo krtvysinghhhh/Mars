@@ -70,6 +70,7 @@ codesign --verify --strict --deep target/Mars.app
 cp "$logo" target/release/BrandMark.png
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
     -D MARS_RUNNER_TEST macos/Mars.swift tests/RunnerCheck.swift -o target/release/runner-check
+target/release/runner-check --offline
 python3 tests/runner_check.py target/release/runner-check
 
 # Only hosted ephemeral runners exercise the real Keychain. Local builds use

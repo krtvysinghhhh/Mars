@@ -150,6 +150,27 @@ struct RunnerCheck {
         for n in 1...4 { precondition(Runner.prefixEnd(Data(unicode.prefix(n)), from: 0) == 1) }
         precondition(Runner.prefixEnd(unicode, from: 1) == 5)
         precondition(Runner.prefixEnd(Data([255, 65]), from: 0) == 2)
+        if CommandLine.arguments.dropFirst() == ["--offline"] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkImageStaging(runner, root: root)
+            let samples = try sampleDocuments()
+            let pdf = root.appendingPathComponent("review.pdf")
+            try samples.pdf.write(to: pdf)
+            runner.stageImage(pdf, document: true)
+            try await finish(runner)
+            precondition(runner.stagedImages.count == 1 && runner.stagedImages.first?.data == samples.pdf, runner.errorText)
+            runner.run(["ask", "local:1", "fixture"], input: "look", images: runner.stagedImages)
+            precondition(!runner.active && runner.errorText.contains("Native PDF unavailable"))
+            runner.clearImages()
+            try Data("%PDF-invalid".utf8).write(to: pdf)
+            runner.stageImage(pdf, document: true)
+            try await finish(runner)
+            precondition(runner.stagedImages.isEmpty && !runner.errorText.isEmpty)
+            print("Native PDF staging, unsupported routing and invalid document rejection passed")
+            return
+        }
         let file = CommandLine.arguments[1]
         let result = ReviewedChange("a\nb\nc", "a\nB\nc")!
         precondition(result.start == 2 && result.removed == "- b" && result.added == "+ B")
