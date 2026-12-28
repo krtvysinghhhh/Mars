@@ -16,6 +16,7 @@ pub struct AgentRun {
     pub step: i64,
     pub turn_id: i64,
     pub instructions: String,
+    pub(crate) guard: String,
     pub estimated: u64,
     pub compacted: usize,
 }
@@ -117,9 +118,19 @@ impl super::Store {
         new: &NewAgentRun<'_>,
         instructions: &str,
     ) -> Result<()> {
-        self.0.execute(
-            "INSERT INTO agent_run(id,project_id,session_id,workspace,provider,model,prompt,limits,state,step,turn_id,instructions)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'running',0,?9,?10)",
+        self.agent_start_guarded(new, instructions, "")
+    }
+
+    pub(crate) fn agent_start_guarded(
+        &self,
+        new: &NewAgentRun<'_>,
+        instructions: &str,
+        guard: &str,
+    ) -> Result<()> {
+        let inserted = self.0.execute(
+            "INSERT INTO agent_run(id,project_id,session_id,workspace,provider,model,prompt,limits,state,step,turn_id,instructions,guard)
+             SELECT ?1,?2,?3,?4,?5,?6,?7,?8,'running',0,?9,?10,?11
+             WHERE EXISTS(SELECT 1 FROM session WHERE id=?3 AND project_id=?2)",
             params![
                 new.id,
                 new.p,
@@ -129,10 +140,28 @@ impl super::Store {
                 new.model,
                 new.prompt,
                 new.limits,
-                new.turn, instructions
+                new.turn, instructions, guard
             ],
         )?;
+        if inserted != 1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         Ok(())
+    }
+
+    /// One irreversible reservation per model step. If the worker dies after
+    /// taking it, a resume must never silently replay a possibly billed POST.
+    pub(crate) fn agent_reserve(
+        &self,
+        scope: &AgentScope<'_>,
+        run: &AgentRun,
+        reserved: &str,
+    ) -> Result<bool> {
+        Ok(self.0.execute(
+            "UPDATE agent_run SET guard=?6 WHERE project_id=?1 AND session_id=?2 AND id=?3
+             AND state='running' AND step=?4 AND guard=?5",
+            params![scope.p, scope.s, scope.run, run.step, run.guard, reserved],
+        )? == 1)
     }
 
     pub fn agent_ensure_session(&self, p: &str, s: &str) -> Result<()> {
@@ -169,7 +198,7 @@ impl super::Store {
     pub fn agent_get(&self, p: &str, s: &str, id: &str) -> Result<Option<AgentRun>> {
         self.0
             .query_row(
-                "SELECT id,workspace,provider,model,prompt,limits,error,state,step,turn_id,instructions,estimated,compacted FROM agent_run WHERE project_id=?1 AND session_id=?2 AND id=?3",
+                "SELECT id,workspace,provider,model,prompt,limits,error,state,step,turn_id,instructions,estimated,compacted,guard FROM agent_run WHERE project_id=?1 AND session_id=?2 AND id=?3",
                 params![p, s, id],
                 |row| {
                     Ok(AgentRun {
@@ -186,6 +215,7 @@ impl super::Store {
                         instructions: row.get(10)?,
                         estimated: row.get(11)?,
                         compacted: row.get(12)?,
+                        guard: row.get(13)?,
                     })
                 },
             )
@@ -516,39 +546,7 @@ impl super::Store {
     }
 
     pub fn automation_add(&self, new: &AutomationInput<'_>) -> Result<()> {
-        let (p, id, name, prompt) = (new.p, new.id, new.name, new.prompt);
-        if id.is_empty()
-            || id.len() > 64
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            || name.trim().is_empty()
-            || name.len() > 128
-            || name.chars().any(char::is_control)
-            || prompt.trim().is_empty()
-            || prompt.len() > 262144
-            || !(60..=31_536_000).contains(&new.interval)
-            || new.next_due < 0
-        {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        self.0.execute(
-            "INSERT INTO project VALUES(?1,?1) ON CONFLICT DO NOTHING",
-            [p],
-        )?;
-        self.0.execute(
-            "INSERT INTO automation(id,project_id,name,prompt,interval_seconds,next_due,enabled) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![
-                id,
-                p,
-                name,
-                prompt,
-                new.interval,
-                new.next_due,
-                new.enabled as i64
-            ],
-        )?;
-        Ok(())
+        super::automation::insert(&self.0, new)
     }
 
     pub fn automation_list(&self, p: &str) -> Result<Vec<AutomationRow>> {
@@ -593,7 +591,9 @@ impl super::Store {
 
     pub fn automation_due(&self, p: &str, now: i64) -> Result<Vec<(String, String, String)>> {
         let mut query = self.0.prepare(
-            "SELECT id,name,prompt FROM automation WHERE project_id=?1 AND enabled=1 AND next_due<=?2 ORDER BY next_due,id LIMIT 20",
+            "SELECT id,name,prompt FROM automation WHERE project_id=?1 AND enabled=1 AND next_due<=?2
+             AND NOT EXISTS(SELECT 1 FROM automation_rule WHERE schedule_id=automation.id AND kind='wake')
+             ORDER BY next_due,id LIMIT 20",
         )?;
         let rows = query.query_map(params![p, now], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -606,7 +606,8 @@ impl super::Store {
         let interval: Option<i64> = self
             .0
             .query_row(
-                "SELECT interval_seconds FROM automation WHERE project_id=?1 AND id=?2 AND enabled=1 AND next_due<=?3",
+                "SELECT interval_seconds FROM automation WHERE project_id=?1 AND id=?2 AND enabled=1 AND next_due<=?3
+                 AND NOT EXISTS(SELECT 1 FROM automation_rule WHERE schedule_id=automation.id)",
                 params![p, id, now],
                 |row| row.get(0),
             )
@@ -616,7 +617,8 @@ impl super::Store {
         };
         let next = now.saturating_add(interval);
         if self.0.execute(
-            "UPDATE automation SET next_due=?3 WHERE project_id=?1 AND id=?2 AND next_due<=?4",
+            "UPDATE automation SET next_due=?3 WHERE project_id=?1 AND id=?2 AND next_due<=?4 AND enabled=1
+             AND NOT EXISTS(SELECT 1 FROM automation_rule WHERE schedule_id=automation.id)",
             params![p, id, next, now],
         )? == 1
         {
@@ -648,12 +650,15 @@ impl super::Store {
             "INSERT INTO project VALUES(?1,?1) ON CONFLICT DO NOTHING",
             [p],
         )?;
-        self.0.execute(
+        let changed = self.0.execute(
             "INSERT INTO mcp_server(id,project_id,name,transport,target,args,enabled) VALUES(?1,?2,?3,?4,?5,?6,?7)
              ON CONFLICT(id) DO UPDATE SET name=excluded.name,transport=excluded.transport,target=excluded.target,args=excluded.args,enabled=excluded.enabled
              WHERE mcp_server.project_id=excluded.project_id",
             params![id, p, name, transport, target, args, new.enabled as i64],
         )?;
+        if changed != 1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         Ok(())
     }
 

@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod automation;
 pub mod vault;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::path::Path;
@@ -51,7 +52,7 @@ impl Store {
     }
     fn migrate(db: &Connection) -> Result<()> {
         let version: i32 = db.query_row("pragma user_version", [], |r| r.get(0))?;
-        if version > 6 {
+        if version > 7 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version == 0 {
@@ -71,6 +72,9 @@ impl Store {
         }
         if version < 6 {
             db.execute_batch(include_str!("006.sql"))?;
+        }
+        if version < 7 {
+            db.execute_batch(include_str!("007.sql"))?;
         }
         Ok(())
     }
