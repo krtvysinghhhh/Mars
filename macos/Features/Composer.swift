@@ -138,7 +138,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 if text.isEmpty {
-                    Text("Ask Mars anything...")
+                    Text("Ask anything...")
                         .font(DesignTokens.prose)
                         .foregroundColor(DesignTokens.mutedText)
                         .padding(.top, 1)
