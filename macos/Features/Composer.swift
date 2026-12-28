@@ -13,13 +13,14 @@ struct SidebarRow: View {
     let symbol: String
     var selected: Bool = false
     var compact = false
+    var prominent = true
     var action: () -> Void
     @ViewState private var hovering = false
     var body: some View {
         Button(action: action) {
             if compact {
                 Image(systemName: symbol)
-                    .font(.system(size: 16))
+                    .font(.system(.title3))
                     .foregroundColor(DesignTokens.primaryText.opacity(selected ? 1 : 0.8))
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: DesignTokens.rowHeight)
@@ -28,11 +29,11 @@ struct SidebarRow: View {
             } else {
             HStack(spacing: 10) {
                 Image(systemName: symbol)
-                    .font(.system(size: 16))
+                    .font(.system(.title3))
                     .foregroundColor(DesignTokens.primaryText.opacity(0.8))
                     .frame(width: 20)
                 Text(title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(.body, weight: prominent ? .semibold : .regular))
                     .foregroundColor(DesignTokens.primaryText)
                 Spacer()
             }
@@ -58,21 +59,26 @@ struct ConversationRow<MenuContent: View>: View {
     var onSelect: () -> Void
     @ViewBuilder var menu: () -> MenuContent
     @ViewState private var hovering = false
+    @FocusState private var focused: Bool
+    @FocusState private var menuFocused: Bool
     var body: some View {
         HStack(spacing: 2) {
         Button(action: onSelect) {
             HStack(spacing: 8) {
-                if item.pinned {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(DesignTokens.mutedText)
-                }
+                // Reserved slot keeps every title's left edge aligned.
+                Group {
+                    if item.pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(.footnote))
+                            .foregroundColor(DesignTokens.mutedText)
+                    }
+                }.frame(width: compact ? 0 : 12)
                 if compact {
                     Image(systemName: running ? "arrow.triangle.2.circlepath" : "bubble.left")
-                        .font(.system(size: 13))
+                        .font(.system(.body))
                 } else {
                     Text(item.title.isEmpty ? item.id : item.title)
-                        .font(.system(size: 13))
+                        .font(.system(.body))
                         .foregroundColor(DesignTokens.primaryText)
                         .lineLimit(1)
                 }
@@ -87,14 +93,19 @@ struct ConversationRow<MenuContent: View>: View {
                         in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
         }
         .buttonStyle(.plain)
+        .focused($focused)
         .onHover { hovering = $0 }
         .modifier(HoverMotion(hovering: hovering))
         .contextMenu { menu() }
         .help(item.title.isEmpty ? item.id : item.title)
         .accessibilityLabel("Open conversation \(item.title)")
         if !compact {
+            // Revealed on hover or keyboard focus. Opacity (not removal)
+            // keeps the menu in the accessibility hierarchy for VoiceOver.
             Menu { menu() } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .focused($menuFocused)
+                .opacity(hovering || focused || menuFocused ? 1 : 0)
                 .accessibilityLabel("Actions for \(item.title)")
         }
         }
@@ -146,7 +157,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
             }
             HStack(spacing: 12) {
                 Button(action: onImage) {
-                    Image(systemName: "photo").font(.system(size: 16, weight: .medium))
+                    Image(systemName: "photo").font(.system(.title3, weight: .medium))
                         .frame(width: 32, height: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -154,7 +165,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 .help("Add an image for a vision-capable model")
                 .accessibilityLabel("Add image for model input")
                 Button(action: onAttach) {
-                    Image(systemName: "paperclip").font(.system(size: 16, weight: .medium))
+                    Image(systemName: "paperclip").font(.system(.title3, weight: .medium))
                         .frame(width: 32, height: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -165,7 +176,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 Menu {
                     tools()
                 } label: {
-                    Image(systemName: "wrench.and.screwdriver").font(.system(size: 16, weight: .medium))
+                    Image(systemName: "wrench.and.screwdriver").font(.system(.title3, weight: .medium))
                 }
                 .menuStyle(.borderlessButton)
                 .disabled(isActive)
@@ -173,11 +184,27 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 .accessibilityLabel("Tools")
                 .frame(width: 32, height: 32)
                 Button { showModels = true } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: verified ? "checkmark.circle.fill" : "circle.dotted")
-                        Text(connectionState).font(.callout)
-                        Image(systemName: "chevron.down").font(.caption)
-                    }.frame(minHeight: 32).contentShape(Rectangle())
+                    if selectedModel.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "link")
+                            Text("Connect a model").font(.callout.weight(.semibold))
+                        }
+                        .foregroundColor(DesignTokens.onInk)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 32)
+                        .background(DesignTokens.ink, in: Capsule())
+                        .contentShape(Capsule())
+                    } else {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(verified ? Color.green : (listed ? Color.orange : Color.secondary))
+                                .frame(width: 8, height: 8)
+                                .accessibilityHidden(true)
+                            Text(selectedModel).font(.callout).lineLimit(1).truncationMode(.middle)
+                            Text(connectionState).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.caption)
+                        }.frame(minHeight: 32).contentShape(Rectangle())
+                    }
                 }
                 .buttonStyle(.plain)
                 .disabled(isActive)
@@ -189,7 +216,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 Spacer(minLength: 0)
                 if isActive {
                     Button(action: onStop) {
-                        Image(systemName: "stop.fill").font(.system(size: 16, weight: .bold))
+                        Image(systemName: "stop.fill").font(.system(.title3, weight: .bold))
                             .frame(width: 32, height: 32).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -199,17 +226,22 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                     .help("Stop generating (Esc)")
                 } else {
                     Button(action: onSend) {
-                        Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
-                            .frame(width: 32, height: 32)
-                            .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText)
-                            .background(canSend ? DesignTokens.ink : DesignTokens.hover, in: Circle())
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up").font(.system(.title3, weight: .semibold))
+                            if canSend { Text("Send").font(.callout.weight(.semibold)) }
+                        }
+                        .padding(.horizontal, canSend ? 12 : 0)
+                        .frame(width: canSend ? nil : 32, height: 32)
+                        .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText.opacity(0.55))
+                        .background(canSend ? DesignTokens.ink : DesignTokens.hover, in: Capsule())
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!canSend)
                     .accessibilityLabel("Send message")
                     .accessibilityIdentifier("mars.send")
-                    .help("Send message (⌘Return)")
+                    .help(canSend ? "Send message (⌘Return)" : "Type a message to enable Send")
                 }
             }
         }

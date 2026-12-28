@@ -128,12 +128,12 @@ extension Workspace {
                 .frame(height: 54).accessibilityLabel("Message Marsian")
             if assistant.active {
                 Button { assistant.stop() } label: {
-                    Image(systemName: "stop.fill").font(.system(size: 15, weight: .bold))
+                    Image(systemName: "stop.fill").font(.system(.title3, weight: .bold))
                         .frame(width: 32, height: 32).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Stop")
             } else {
                 Button { sendMarsian() } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
+                    Image(systemName: "arrow.up").font(.system(.title3, weight: .semibold))
                         .frame(width: 32, height: 32)
                         .foregroundColor(DesignTokens.onInk)
                         .background(DesignTokens.ink, in: Circle())
@@ -152,7 +152,7 @@ extension Workspace {
             WorkspaceToolbar {
                 Button { toggleSidebar() } label: { Image(systemName: "sidebar.left") }
                     .buttonStyle(.plain).accessibilityLabel("Toggle sidebar")
-                Text("Marsian").font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                Text("Marsian").font(.system(.title3, weight: .semibold)).lineLimit(1)
                 Spacer()
                 Menu {
                     Button("Controls, memory and tasks…") { showMarsianControls = true }
@@ -166,7 +166,7 @@ extension Workspace {
                 .menuStyle(.borderlessButton).help("Marsian controls").accessibilityLabel("Marsian controls")
             } trailing: {
                 if !assistant.usage.isEmpty {
-                    Text(assistant.usage).font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
+                    Text(assistant.usage).font(.system(.callout)).foregroundColor(DesignTokens.mutedText)
                 }
                 Button { toggleInspector() } label: { Image(systemName: "sidebar.right") }
                     .buttonStyle(.plain).help("Inspector").accessibilityLabel("Toggle inspector")
@@ -175,7 +175,7 @@ extension Workspace {
             if assistant.timeline.isEmpty && !assistant.active && assistant.output.isEmpty {
                 VStack(spacing: 12) {
                     Spacer(minLength: 8)
-                    Text("Marsian").font(.system(size: 34, weight: .medium, design: .default))
+                    Text("Marsian").font(.system(.largeTitle, weight: .medium))
                         .tracking(-0.8).foregroundStyle(Color.primary.opacity(0.85))
                     Spacer(minLength: 8)
                     if !vaultExists {
@@ -321,7 +321,7 @@ extension Workspace {
     func marsianPrefRow(_ label: String, value: Binding<String>) -> some View {
         HStack {
             Text(label).frame(width: 90, alignment: .leading)
-            TextField("provider|model (empty follows Chat)", text: value).font(.system(size: 12))
+            TextField("provider|model (empty follows Chat)", text: value).font(.system(.callout))
             Button("Clear") { value.wrappedValue = "" }.disabled(value.wrappedValue.isEmpty)
         }
     }

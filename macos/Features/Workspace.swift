@@ -30,7 +30,7 @@ struct Workspace: View {
     @ViewState var moveProject = ""
     @ViewState var reviewFiles = false
     @ViewState var onboarding = false
-    @AppStorage("sidebarWidth") var storedSidebarWidth = 230.0
+    @AppStorage("sidebarWidth") var storedSidebarWidth = 260.0
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @SceneStorage("mars.inspectorWidth") var inspectorWidth = 420.0
     @ViewState var inspectorStart: CGFloat?
@@ -108,7 +108,7 @@ struct Workspace: View {
         SectionItem(name: "Marsian", symbol: "sparkles"),
         SectionItem(name: "Memory", symbol: "brain"),
         SectionItem(name: "Images", symbol: "photo.on.rectangle"),
-        SectionItem(name: "New Projects", symbol: "folder.badge.plus"),
+        SectionItem(name: "Projects", symbol: "folder.badge.plus"),
         SectionItem(name: "Plugins", symbol: "puzzlepiece.extension"),
         SectionItem(name: "Models", symbol: "cpu"),
     ]
@@ -198,7 +198,6 @@ struct Workspace: View {
         .frame(minWidth: 920, minHeight: 620)
         .modifier(HiddenWindowTitle())
         .foregroundColor(theme.text)
-        .tint(theme.accent)
         .preferredColorScheme(theme.scheme)
         .confirmationDialog("Remove \(pendingRemovalSession) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
             Button("Save a copy and remove…", role: .destructive) { exportSession(pendingRemovalSession, removing: true) }
@@ -491,7 +490,7 @@ struct Workspace: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 BrandMark(width: 48)
-                Text(Self.greeting).font(.system(size: 28, weight: .medium, design: .default)).tracking(-0.4)
+                Text(Self.greeting).font(.system(.largeTitle, weight: .medium)).tracking(-0.4)
                 Spacer()
                 SidebarRow(title: "Private storage", symbol: "lock.shield", selected: !onboardingProvider) { onboardingProvider = false }
                 SidebarRow(title: "Provider setup", symbol: "key", selected: onboardingProvider) { onboardingProvider = true }
@@ -522,30 +521,42 @@ struct Workspace: View {
             } else {
                 HStack(spacing: 8) {
                     BrandMark(width: 24)
-                    Text("Mars").font(.system(size: 15, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
+                    Text("Mars").font(.system(.title3, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
                     Spacer()
                 }
                 .padding(.bottom, 4)
             }
             SidebarRow(title: "New Chat", symbol: "square.and.pencil", compact: compact) { newSession() }
-            ForEach(sections, id: \.name) { item in
-                SidebarRow(title: item.name, symbol: item.symbol, selected: section == item.name, compact: compact) {
+            // Marsian stays prominent with New Chat; the remaining
+            // destinations group compactly below it.
+            if let marsian = sections.first {
+                SidebarRow(title: marsian.name, symbol: marsian.symbol, selected: section == marsian.name, compact: compact) {
+                    section = marsian.name
+                }
+            }
+            if !compact {
+                Text("Library").font(.caption2.weight(.semibold)).foregroundColor(.secondary)
+                    .padding(.top, 2)
+                Divider()
+            }
+            ForEach(sections.dropFirst(), id: \.name) { item in
+                SidebarRow(title: item.name, symbol: item.symbol, selected: section == item.name, compact: compact, prominent: false) {
                     section = item.name
                 }
             }
             if compact {
-                Button { commitWidth(230) } label: {
-                    Image(systemName: "magnifyingglass").font(.system(size: 15)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
+                Button { commitWidth(260) } label: {
+                    Image(systemName: "magnifyingglass").font(.system(.title3)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
                 }
                 .buttonStyle(.plain).help("Search conversations").accessibilityLabel("Search conversations")
             } else {
                 TextField("Search conversations", text: $searchTerm)
-                    .font(.system(size: 13))
+                    .font(.system(.body))
                     .focused($searchFocused)
                     .accessibilityLabel("Search conversations in the current project")
                     .onSubmit { runSearch() }
                 HStack(spacing: 6) {
-                    Text(project).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    Text(project).font(.system(.callout, weight: .medium)).lineLimit(1)
                     Spacer()
                     Menu("Switch") {
                         Section("Projects") {
@@ -554,7 +565,7 @@ struct Workspace: View {
                             }
                         }
                         Button("List projects") { runner.run(db + ["projects"]) }
-                        Button("New project…") { section = "New Projects" }
+                        Button("New project…") { section = "Projects" }
                     }.menuStyle(.borderlessButton).controlSize(.small)
                 }
             }
@@ -585,6 +596,12 @@ struct Workspace: View {
                 }
             } else if vaultExists || !runner.sessions.isEmpty {
                 conversationList(compact: compact)
+            } else if !compact {
+                // First-run state: nothing stored yet.
+                Text("No conversations yet. Connect a model below, then send your first message — it will appear here.")
+                    .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 6)
             }
             Spacer()
             settingsAccess(compact: compact).padding(compact ? 2 : 6)
@@ -593,7 +610,7 @@ struct Workspace: View {
         .background(theme.sidebar.ignoresSafeArea())
     }
     static func width(_ requested: CGFloat, available: CGFloat) -> CGFloat {
-        let preferred: CGFloat = requested == 0 ? 230 : min(max(requested, 60), 420)
+        let preferred: CGFloat = requested == 0 ? 260 : min(max(requested, 60), 420)
         return min(max(preferred, 60), max(60, min(420, available - 360)))
     }
     func commitWidth(_ value: CGFloat) {
@@ -646,7 +663,7 @@ struct Workspace: View {
     @ViewBuilder func settingsAccess(compact: Bool) -> some View {
         if compact {
             Button { section = "Settings" } label: {
-                Image(systemName: "gearshape").font(.system(size: 16)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
+                Image(systemName: "gearshape").font(.system(.title3)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
             }
             .buttonStyle(.plain).help("Settings").accessibilityLabel("Settings")
         } else if #available(macOS 14.0, *) {
@@ -788,11 +805,11 @@ struct Workspace: View {
             Text(project).foregroundColor(DesignTokens.secondaryText).lineLimit(1)
             Text("/").foregroundColor(DesignTokens.secondaryText)
             Text(runner.sessions.first(where: { $0.id == session })?.title ?? "New conversation")
-                .font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                .font(.system(.body, weight: .semibold)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
         } trailing: {
             if !runner.usage.isEmpty {
-                Text(runner.usage).font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
+                Text(runner.usage).font(.system(.callout)).foregroundColor(DesignTokens.mutedText)
             }
             Button { toggleInspector() } label: {
                 Image(systemName: "sidebar.right")
@@ -1248,27 +1265,27 @@ struct Workspace: View {
             if runner.attachment != nil {
                 HStack {
                     Image(systemName: "doc.text").foregroundColor(DesignTokens.secondaryText)
-                    Text("\(runner.copies.count) text copies · review before sending").font(.system(size: 12))
+                    Text("\(runner.copies.count) text copies · review before sending").font(.system(.callout))
                     Spacer()
                     Button("Review") { reviewFiles = true }
                     Button("Remove") { runner.clearAttachment(); consent = nil }
                 }
-                .font(.system(size: 12))
+                .font(.system(.callout))
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
             if !runner.stagedImages.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "photo").foregroundColor(DesignTokens.secondaryText)
                     Text("\(runner.stagedImages.count) original files for native input")
-                        .font(.system(size: 12))
+                        .font(.system(.callout))
                     if let first = runner.stagedImages.first {
                         Text(first.name + (runner.stagedImages.count > 1 ? " +\(runner.stagedImages.count - 1)" : ""))
-                            .font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
+                            .font(.system(.callout)).foregroundColor(DesignTokens.mutedText)
                             .lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
                     Button("Clear originals") { runner.clearImages(); consent = nil }
-                        .font(.system(size: 12))
+                        .font(.system(.callout))
                 }
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
@@ -1281,9 +1298,9 @@ struct Workspace: View {
                     Image(systemName: runner.providerFailure?.kind == "tool_blocked" ? "lock.shield.fill" : "exclamationmark.triangle.fill")
                         .accessibilityHidden(true)
                         .foregroundColor(.orange)
-                        .font(.system(size: 12))
+                        .font(.system(.callout))
                     Text(runner.errorText)
-                        .font(.system(size: 12))
+                        .font(.system(.callout))
                         .textSelection(.enabled)
                         .lineLimit(4)
                     Spacer()
@@ -1301,7 +1318,7 @@ struct Workspace: View {
                             .disabled(runner.active)
                     }
                     Button { runner.errorText = "" } label: {
-                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                        Image(systemName: "xmark").font(.system(.footnote, weight: .semibold))
                     }
                     .buttonStyle(.plain)
                     .foregroundColor(DesignTokens.secondaryText)
@@ -1330,7 +1347,7 @@ struct Workspace: View {
                             }
                             consent = approval
                         }.disabled(runner.active || input.isEmpty || !ModelRoute.validModel(model))
-                            .font(.system(size: 12))
+                            .font(.system(.callout))
                     }
                 }
                 .frame(maxWidth: DesignTokens.composerWidth)
@@ -1339,10 +1356,10 @@ struct Workspace: View {
             if let report = runner.agent, !report.pending.isEmpty { approvalPanel(report) }
             if let report = runner.agent, report.state == "running", report.pending.isEmpty {
                 HStack {
-                    Text("Agent run \(report.run) was interrupted.").font(.system(size: 12))
+                    Text("Agent run \(report.run) was interrupted.").font(.system(.callout))
                     Spacer()
-                    Button("Resume") { resumeAgent() }.font(.system(size: 12)).disabled(runner.active)
-                    Button("Cancel run") { cancelAgent() }.font(.system(size: 12)).disabled(runner.active)
+                    Button("Resume") { resumeAgent() }.font(.system(.callout)).disabled(runner.active)
+                    Button("Cancel run") { cancelAgent() }.font(.system(.callout)).disabled(runner.active)
                 }.frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
             completions
@@ -1370,7 +1387,7 @@ struct Workspace: View {
             }
             if !runner.contextEstimate.isEmpty {
                 Text(runner.contextEstimate)
-                    .font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
+                    .font(.system(.subheadline)).foregroundColor(DesignTokens.mutedText)
                     .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
         }
@@ -1425,7 +1442,7 @@ struct Workspace: View {
             } else {
                 Text("Each read requires approval. Model steps can incur charges.").foregroundColor(.secondary)
             }
-        }.disabled(runner.active).font(.system(size: 12)).frame(maxWidth: DesignTokens.composerWidth)
+        }.disabled(runner.active).font(.system(.callout)).frame(maxWidth: DesignTokens.composerWidth)
     }
 
     @ViewBuilder var agentPanel: some View {
@@ -1452,7 +1469,7 @@ struct Workspace: View {
             Button("Load latest run") {
                 runner.run(["agent", db[1], project, session, provider, model, "latest"])
             }.disabled(runner.active || !vaultExists)
-        }.font(.system(size: 12)).frame(maxWidth: DesignTokens.composerWidth)
+        }.font(.system(.callout)).frame(maxWidth: DesignTokens.composerWidth)
         if let report = runner.agent {
             let summary = "\(report.state.capitalized) · step \(report.step)/\(report.stepLimit ?? 12) · \(report.activity.count) tools"
             DisclosureGroup("\(summary) · ~\(report.estimated) input tokens") {
@@ -1484,7 +1501,7 @@ struct Workspace: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(maxHeight: 180)
             }
-            .font(.system(size: 12)).frame(maxWidth: DesignTokens.composerWidth)
+            .font(.system(.callout)).frame(maxWidth: DesignTokens.composerWidth)
             .confirmationDialog("Restore this file from the checkpoint?", isPresented: Binding(
                 get: { restoring != nil }, set: { if !$0 { restoring = nil } }
             ), titleVisibility: .visible, presenting: restoring) { item in
@@ -1498,28 +1515,28 @@ struct Workspace: View {
         HStack(spacing: 8) {
             Image(systemName: "wrench.and.screwdriver").foregroundColor(DesignTokens.secondaryText)
             if agentFolder.isEmpty {
-                Text("Choose a workspace folder for agent tools.").font(.system(size: 12))
+                Text("Choose a workspace folder for agent tools.").font(.system(.callout))
             } else {
-                Text(agentFolder).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+                Text(agentFolder).font(.system(.callout)).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
             if runner.modelInfo[model]?.tools != true {
-                Text("Selected model does not advertise tools.").font(.system(size: 12)).foregroundColor(.orange)
+                Text("Selected model does not advertise tools.").font(.system(.callout)).foregroundColor(.orange)
             }
-            Button("Choose folder") { chooseAgentFolder() }.font(.system(size: 12))
+            Button("Choose folder") { chooseAgentFolder() }.font(.system(.callout))
             if !agentFolder.isEmpty {
-                Button("Clear") { agentFolder = ""; savedReadGrant = ""; sessionReadGrant = ""; consent = nil }.font(.system(size: 12))
+                Button("Clear") { agentFolder = ""; savedReadGrant = ""; sessionReadGrant = ""; consent = nil }.font(.system(.callout))
             }
-            Button("Off") { agentMode = false; consent = nil }.font(.system(size: 12))
+            Button("Off") { agentMode = false; consent = nil }.font(.system(.callout))
         }
         .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
     }
     func approvalPanel(_ report: Runner.AgentReport) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Approval needed · \(report.workspace) · step \(report.step)")
-                .font(.system(size: 12, weight: .semibold)).textSelection(.enabled)
+                .font(.system(.callout, weight: .semibold)).textSelection(.enabled)
             Text("One call only. Tool results and decisions continue to \(report.provider) / \(report.model).")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(.callout, weight: .semibold))
             ScrollView {
             ForEach(report.pending) { pending in
                 VStack(alignment: .leading, spacing: 4) {
@@ -1529,11 +1546,11 @@ struct Workspace: View {
                     HStack {
                         Button("Approve once") { decideAgent(pending, approve: true) }
                         Button("Deny", role: .destructive) { decideAgent(pending, approve: false) }
-                    }.font(.system(size: 12)).disabled(runner.active)
+                    }.font(.system(.callout)).disabled(runner.active)
                 }
             }
             }.frame(maxHeight: 220)
-            Button("Cancel run") { cancelAgent() }.font(.system(size: 12)).disabled(runner.active)
+            Button("Cancel run") { cancelAgent() }.font(.system(.callout)).disabled(runner.active)
         }
         .padding(10)
         .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
@@ -1683,7 +1700,7 @@ struct Workspace: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(section).font(DesignTokens.heading)
-                if ["Tasks", "Research", "Memory", "New Projects"].contains(section) { projectControls }
+                if ["Tasks", "Research", "Memory", "Projects"].contains(section) { projectControls }
                 Group {
                     controls
                 }

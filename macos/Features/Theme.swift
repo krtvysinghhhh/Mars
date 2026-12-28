@@ -169,7 +169,11 @@ enum DesignTokens {
     static let elevated = sidebar
     static let hover = adaptive(light: 0xF1EDED, dark: 0x201F20)
     static let selected = adaptive(light: 0xEBE7E7, dark: 0x2B2A2A)
-    static let border = adaptive(light: 0xCBC6CD, dark: 0x514D53, contrast: true)
+    // Control boundaries: >=3:1 against every surface (light 0x8E8A8F is
+    // 3.08:1 on sidebar-light; dark 0x737075 is 3.28:1 on composer-dark).
+    static let border = adaptive(light: 0x8E8A8F, dark: 0x737075, contrast: true)
+    // Decorative separators only (message bubbles): intentionally quieter.
+    static let hairline = adaptive(light: 0xCBC6CD, dark: 0x514D53, contrast: true)
     static let primaryText = adaptive(light: 0x1C1B1C, dark: 0xE5E2E1)
     static let secondaryText = adaptive(light: 0x47464B, dark: 0xA1A0A5)
     static let mutedText = secondaryText
@@ -181,15 +185,16 @@ enum DesignTokens {
     static let prose = Font.body
     static let mono = Font.system(.callout, design: .monospaced)
     static let heading = Font.title2.weight(.semibold)
-    static let display = Font.system(size: 36, weight: .medium)
+    static let display = Font.system(.largeTitle, weight: .medium)
     static let rowHeight: CGFloat = 28
     static let rowRadius: CGFloat = 6
 }
 
 extension View {
-    func obsidianPanel(_ fill: Color = DesignTokens.sidebar, radius: CGFloat = 8) -> some View {
+    func obsidianPanel(_ fill: Color = DesignTokens.sidebar, radius: CGFloat = 8,
+                       border: Color = DesignTokens.border) -> some View {
         background(fill, in: RoundedRectangle(cornerRadius: radius))
-            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(DesignTokens.border, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(border, lineWidth: 1))
     }
 }
 

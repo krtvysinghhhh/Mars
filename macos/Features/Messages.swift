@@ -109,7 +109,9 @@ struct MessageContent: View, Equatable {
         func flush() {
             guard !word.isEmpty else { return }
             var part = AttributedString(word)
-            if Self.keywords.contains(word) { part.foregroundColor = Color.accentColor }
+            // Accent is reserved for primary actions/selection; keywords
+            // are distinguished by weight instead of color.
+            if Self.keywords.contains(word) { part.font = Font.system(.callout, weight: .semibold).monospaced() }
             else if word.allSatisfy({ $0.isNumber }) { part.foregroundColor = Color.purple }
             output.append(part)
             word = ""
@@ -157,7 +159,7 @@ struct MessageContent: View, Equatable {
                     ForEach(rows.indices, id: \.self) { r in
                         GridRow {
                             ForEach(rows[r].indices, id: \.self) { c in
-                                Text(verbatim: rows[r][c]).font(.system(size: 13)).padding(4).fontWeight(r == 0 ? .semibold : .regular)
+                                Text(verbatim: rows[r][c]).font(.system(.body)).padding(4).fontWeight(r == 0 ? .semibold : .regular)
                             }
                         }
                         if r < rows.count - 1 { Divider().gridCellUnsizedAxes(.horizontal) }
@@ -182,6 +184,7 @@ struct MessageRow: View {
     var onRegenerate: (() -> Void)?
     var actionsEnabled = true
     @ViewState private var hovering = false
+    @FocusState private var actionsFocused: Bool
     var body: some View {
         Group {
             if message.role == "user" {
@@ -192,7 +195,7 @@ struct MessageRow: View {
                             .textSelection(.enabled)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
-                            .obsidianPanel()
+                            .obsidianPanel(border: DesignTokens.hairline)
                         actions
                     }
                 }
@@ -200,7 +203,7 @@ struct MessageRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         BrandMark(width: 16)
-                        Text("Mars").font(.system(size: 12, weight: .semibold))
+                        Text("Mars").font(.system(.callout, weight: .semibold))
                     }.padding(.bottom, 6)
                     MessageContent(source: message.body).equatable().font(DesignTokens.prose).lineSpacing(4)
                         .textSelection(.enabled)
@@ -222,6 +225,7 @@ struct MessageRow: View {
                 Label("Copy", systemImage: "doc.on.doc").labelStyle(.iconOnly)
             }
             .buttonStyle(.plain)
+            .focused($actionsFocused)
             .foregroundColor(.secondary)
             .help("Copy message")
             .accessibilityLabel("Copy message")
@@ -232,6 +236,7 @@ struct MessageRow: View {
                 .buttonStyle(.plain)
                 .foregroundColor(.secondary)
                 .disabled(!actionsEnabled)
+                .focused($actionsFocused)
                 .help("Branch through this message")
                 .accessibilityLabel("Branch through this message")
             }
@@ -242,6 +247,7 @@ struct MessageRow: View {
                 .buttonStyle(.plain)
                 .foregroundColor(.secondary)
                 .disabled(!actionsEnabled)
+                .focused($actionsFocused)
                 .help("Edit in new branch")
                 .accessibilityLabel("Edit in new branch")
             }
@@ -252,11 +258,12 @@ struct MessageRow: View {
                 .buttonStyle(.plain)
                 .foregroundColor(.secondary)
                 .disabled(!actionsEnabled)
+                .focused($actionsFocused)
                 .help("Review prompt for regeneration")
                 .accessibilityLabel("Review prompt for regeneration")
             }
         }
-        .opacity(hovering ? 1 : 0.8)
+        .opacity(hovering || actionsFocused ? 1 : 0)
     }
     func copy(_ value: String) {
         NSPasteboard.general.clearContents()

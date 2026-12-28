@@ -24,9 +24,9 @@ struct RunnerCheck {
         precondition(Workspace.width(30, available: 1280) == 60)
         precondition(Workspace.width(230, available: 1280) == 230)
         precondition(Workspace.width(900, available: 1600) == 420)
-        precondition(Workspace.width(0, available: 1280) == 230)
+        precondition(Workspace.width(0, available: 1280) == 260)
         let home = Workspace(home: FileManager.default.temporaryDirectory)
-        precondition(home.sections.map(\.name) == ["Marsian", "Memory", "Images", "New Projects", "Plugins", "Models"])
+        precondition(home.sections.map(\.name) == ["Marsian", "Memory", "Images", "Projects", "Plugins", "Models"])
         precondition(home.sections.map(\.symbol) == ["sparkles", "brain", "photo.on.rectangle",
                                                      "folder.badge.plus", "puzzlepiece.extension", "cpu"])
         let pluginJSON = #"[{"id":"source-stats","name":"Source Stats","description":"Counts","version":"1.0.0","installed_version":2,"enabled":true,"checksum":"abc","permissions":["files.read"],"tools":["count"]}]"#

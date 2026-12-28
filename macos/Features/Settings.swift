@@ -70,7 +70,6 @@ struct SettingsView: View {
         }
         .frame(width: 820, height: 550).background(theme.main)
         .preferredColorScheme(theme.scheme)
-        .tint(theme.accent)
         .onChange(of: page) { _ in runner.output = ""; runner.preferences = [] }
         .onChange(of: vaultName) { _ in runner.resetScope() }
         .sheet(isPresented: $showPermissions) { AgentSettingsView(runner: runner, database: database) }
