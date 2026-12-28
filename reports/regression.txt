@@ -1,0 +1,62 @@
+101 cargo test --locked --no-fail-fast
+test result: FAILED. 67 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.40s
+error: test failed, to rerun pass `--lib`
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: FAILED. 16 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+error: test failed, to rerun pass `--test core`
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+error: test failed, to rerun pass `--test transport`
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+error: 3 targets failed:
+0 python3 tests/storage.py
+Ran 5 tests in 0.005s
+OK
+1 python3 tests/cli.py
+Ran 12 tests in 0.803s
+FAILED (errors=3)
+0 python3 tests/vault.py
+Ran 20 tests in 4.898s
+OK
+1 python3 tests/runner_check.py --protocol
+0 python3 tests/attachment.py
+Ran 3 tests in 0.515s
+OK
+0 python3 tests/client_rss.py
+Ran 3 tests in 0.001s
+OK
+0 python3 tests/plugins.py
+Ran 5 tests in 0.367s
+OK
+1 env PROFILE=release python3 tests/cli.py
+Ran 12 tests in 0.519s
+FAILED (errors=3)
+0 env PROFILE=release python3 tests/vault.py
+Ran 20 tests in 3.241s
+OK
+
+Additional local results
+test download::tests::resume ... FAILED
+test exec::tests::direct_command_has_clean_environment_and_bounded_output ... FAILED
+called `Result::unwrap()` on an `Err` value: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+  left: Some(71)
+ right: Some(0)
+test result: FAILED. 67 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.40s
+test loopback_stream ... FAILED
+called `Result::unwrap()` on an `Err` value: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+test result: FAILED. 16 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+test stalled_read_cancel ... FAILED
+called `Result::unwrap()` on an `Err` value: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Native direct image staging and capability preflight passed
+Native PDF staging, unsupported routing and invalid document rejection passed
+Both CLI profiles had three loopback bind errors. The protocol driver and three MCP cases were blocked by the same EPERM.
+Five physical accounting tests and five release plugin tests passed.
+cargo fmt --check, all-target Clippy with warnings denied, Ruff and shellcheck passed.
+Opt-in 100,000-row encrypted search profile passed separately in release mode. See encrypted-search-m2-20261228.json.
+0.05.783.743 I common_perf_print: prompt eval time =    2684.20 ms /    15 tokens (  178.95 ms per token,     5.59 tokens per second)
+0.05.783.744 I common_perf_print:        eval time =    1499.88 ms /    11 runs   (  136.35 ms per token,     7.33 tokens per second)
