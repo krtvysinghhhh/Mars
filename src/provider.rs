@@ -1,5 +1,5 @@
 //! Explicit-destination streaming for text and image input parts.
-use crate::context::{plan_history, BudgetError, Limits, Plan};
+use crate::context::{plan_history, plan_with_media, Limits, Plan};
 use crate::image::{encode, ImageInput, MAX_IMAGE_BYTES, MAX_IMAGE_TOTAL};
 use crate::tools::{self, ToolCall, ToolDefinition, ToolResult};
 use serde_json::{json, Value};
@@ -24,6 +24,8 @@ pub enum Error {
     ToolRequested,
     Empty,
     UnsupportedImage,
+    UnsupportedDocument,
+    UnsupportedModality,
     UnsupportedTools,
     ContextOverflow,
     Cancelled,
@@ -64,6 +66,8 @@ impl Error {
             }
             Error::Http(code, _) => format!("Provider rejected the request (HTTP {code})."),
             Error::Oversize => "Request or response exceeds the size limit. Shorten the prompt.".into(),
+            Error::UnsupportedDocument => "Native PDF input requires an explicitly supported Claude model. Use Attach for local text extraction.".into(),
+            Error::UnsupportedModality => "This model does not support the requested text or stream mode.".into(),
             Error::UnsupportedImage => {
                 "This model does not advertise image input. Choose a vision model or extract text locally."
                     .into()
@@ -377,6 +381,18 @@ impl Endpoint {
     pub fn supports_images(&self) -> bool {
         self.limits.as_ref().is_some_and(Limits::permits_image)
     }
+    /// Validate fixed costs before a local chat appends its user turn.
+    pub fn preflight(&self, prompt: &str, media: &[ImageInput]) -> Result<(), Error> {
+        let limits = self.limits.as_ref();
+        if limits.is_some_and(|l| !l.supports_text(true)) {
+            return Err(Error::UnsupportedModality);
+        }
+        let reserve = media_reserve(self.format, media, limits)?;
+        plan_with_media(&[], prompt.len(), 0, reserve, limits)
+            .map_err(|_| Error::ContextOverflow)?;
+        Ok(())
+    }
+
     pub fn with_effort(mut self, effort: Option<&str>) -> Result<Self, Error> {
         if let Some(value) = effort {
             if self.url != "https://openrouter.ai/api/v1/chat/completions" {
@@ -492,6 +508,9 @@ impl Endpoint {
         if cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
+        if self.limits.as_ref().is_some_and(|l| !l.supports_text(true)) {
+            return Err(Error::UnsupportedModality);
+        }
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         let req = self.authenticate(client()?.post(&self.url), key)?;
         let (mut body, plan) = payload_agent(
@@ -585,6 +604,9 @@ impl Endpoint {
         }
         if content.prompt.len() > 262144 {
             return Err(Error::Oversize);
+        }
+        if self.limits.as_ref().is_some_and(|l| !l.supports_text(true)) {
+            return Err(Error::UnsupportedModality);
         }
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         let req = self.authenticate(client()?.post(&self.url), key)?;
@@ -1194,8 +1216,71 @@ fn dispatch_with(
     }
 }
 
-/// Build a provider request body from explicit parts. Unsupported image
-/// input and unknown context limits fail closed instead of being guessed.
+// Local reservations, not measured provider usage. A PDF may contain
+// compressed pages and text, so a byte/4 estimate would be misleading.
+fn media_reserve(
+    format: Format,
+    media: &[ImageInput],
+    limits: Option<&Limits>,
+) -> Result<u64, Error> {
+    let mut total = 0usize;
+    let mut tokens = 0u64;
+    if media.len() > 4 {
+        return Err(Error::Oversize);
+    }
+    for part in media {
+        total = total.saturating_add(part.data.len());
+        if part.data.is_empty() || part.data.len() > MAX_IMAGE_BYTES || total > MAX_IMAGE_TOTAL {
+            return Err(Error::Oversize);
+        }
+        if part.mime == "application/pdf" {
+            if format != Format::Claude
+                || limits.is_none_or(|l| l.pdf != Some(true) || l.input.or(l.context).is_none())
+            {
+                return Err(Error::UnsupportedDocument);
+            }
+            if crate::image::sniff(&part.data) != Some(part.mime) {
+                return Err(Error::Invalid);
+            }
+            tokens += 32768;
+        } else {
+            if !limits.is_some_and(Limits::permits_image)
+                || crate::image::code_from_mime(part.mime).is_none()
+            {
+                return Err(Error::UnsupportedImage);
+            }
+            tokens += match format {
+                Format::Claude => 4096,
+                Format::Gemini => 8192,
+                _ => 8192,
+            };
+        }
+    }
+    Ok(tokens)
+}
+
+// When enabled, include at most one short extract of a relevant older
+// exchange. Never change roles or replace a recent pair to make it fit.
+fn extract(history: &[(String, String)], prompt: &str) -> Option<(String, String)> {
+    let words: Vec<_> = prompt
+        .split_whitespace()
+        .filter(|s| s.len() >= 4 && s.len() <= 64)
+        .take(12)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let pair = history.iter().rev().find(|(question, _)| {
+        let lower = question.to_ascii_lowercase();
+        words.iter().any(|w| lower.contains(w))
+    })?;
+    let excerpt = |text: &str| {
+        format!(
+            "[Earlier excerpt] {}",
+            text.chars().take(96).collect::<String>()
+        )
+    };
+    Some((excerpt(&pair.0), excerpt(&pair.1)))
+}
+
 fn payload(
     format: Format,
     model: &str,
@@ -1207,25 +1292,40 @@ fn payload(
     if prompt.len() > 262144 || images.len() > 4 {
         return Err(Error::Oversize);
     }
-    if !images.is_empty() {
-        if !limits.is_some_and(Limits::permits_image) {
-            return Err(Error::UnsupportedImage);
-        }
-        let mut total = 0usize;
-        for image in images {
-            if image.data.is_empty() || image.data.len() > MAX_IMAGE_BYTES {
-                return Err(Error::Oversize);
+    if limits.is_some_and(|l| !l.supports_text(false)) {
+        return Err(Error::UnsupportedModality);
+    }
+    let media = media_reserve(format, images, limits)?;
+    let (mut selected, mut plan) = plan_with_media(history, prompt.len(), 0, media, limits)
+        .map_err(|_| Error::ContextOverflow)?;
+    let summary;
+    if plan.dropped_pairs > 0 && limits.is_some_and(|l| l.summarize == Some(true)) {
+        summary = extract(&history[..plan.dropped_pairs], prompt);
+        if let Some(ref pair) = summary {
+            let extra = pair.0.len() + pair.1.len();
+            let role_cost = if limits.is_some_and(|l| l.margin.is_some()) {
+                24
+            } else {
+                0
+            };
+            let result =
+                plan_with_media(history, prompt.len() + extra + role_cost, 0, media, limits);
+            if let Ok((_, mut adjusted)) = result {
+                if adjusted.history_pairs == selected.len()
+                    && selected.len() < crate::context::MAX_HISTORY_PAIRS
+                    && adjusted.history_bytes + extra <= crate::context::MAX_HISTORY_BYTES
+                {
+                    adjusted.summary_pairs = 1;
+                    adjusted.input_bytes -= role_cost;
+                    adjusted.input_tokens_estimate =
+                        crate::context::estimate_tokens(adjusted.input_bytes);
+                    adjusted.history_bytes += extra;
+                    selected.insert(0, pair);
+                    plan = adjusted;
+                }
             }
-            total = total.saturating_add(image.data.len());
-        }
-        if total > MAX_IMAGE_TOTAL {
-            return Err(Error::Oversize);
         }
     }
-    let (selected, plan) =
-        plan_history(history, prompt.len(), 0, limits).map_err(|error| match error {
-            BudgetError::ContextOverflow => Error::ContextOverflow,
-        })?;
     let mut messages = Vec::new();
     let message = |reply: bool, text: &str| {
         if format == Format::Gemini {
@@ -1238,83 +1338,74 @@ fn payload(
         messages.push(message(false, user));
         messages.push(message(true, assistant));
     }
-    let encoded: Vec<(&str, String)> = images
-        .iter()
-        .map(|image| (image.mime, encode(&image.data)))
-        .collect();
-    messages.push(match format {
-        Format::Chat if !encoded.is_empty() => {
-            let mut parts = vec![json!({"type":"text","text":prompt})];
-            for (mime, data) in &encoded {
-                parts.push(json!({
-                    "type": "image_url",
-                    "image_url": {"url": format!("data:{mime};base64,{data}")}
-                }));
-            }
-            json!({"role":"user","content":parts})
+    if images.is_empty() {
+        messages.push(message(false, prompt));
+    } else {
+        // Move each base64 string into its final JSON slot. Serializing a
+        // collection through json! here would clone the entire media payload.
+        let mut parts = Vec::with_capacity(images.len() + 1);
+        match format {
+            Format::Chat => parts.push(json!({"type":"text","text":prompt})),
+            Format::Responses => parts.push(json!({"type":"input_text","text":prompt})),
+            _ => {}
         }
-        Format::Claude if !encoded.is_empty() => {
-            let mut parts = Vec::new();
-            for (mime, data) in &encoded {
-                parts.push(json!({
-                    "type": "image",
-                    "source": {"type": "base64", "media_type": mime, "data": data}
-                }));
+        for image in images {
+            let mime = image.mime;
+            let mut part = match format {
+                Format::Chat => json!({"type":"image_url","image_url":{}}),
+                Format::Responses => json!({"type":"input_image"}),
+                Format::Claude => {
+                    json!({"type":if mime=="application/pdf" {"document"}else{"image"},"source":{"type":"base64","media_type":mime}})
+                }
+                Format::Gemini => json!({"inline_data":{"mime_type":mime}}),
+            };
+            let data = encode(&image.data);
+            match format {
+                Format::Chat => {
+                    part["image_url"]["url"] = Value::String(format!("data:{mime};base64,{data}"))
+                }
+                Format::Responses => {
+                    part["image_url"] = Value::String(format!("data:{mime};base64,{data}"))
+                }
+                Format::Claude => part["source"]["data"] = Value::String(data),
+                Format::Gemini => part["inline_data"]["data"] = Value::String(data),
             }
-            parts.push(json!({"type": "text", "text": prompt}));
-            json!({"role": "user", "content": parts})
+            parts.push(part);
         }
-        Format::Gemini if !encoded.is_empty() => {
-            let mut parts = Vec::new();
-            for (mime, data) in &encoded {
-                parts.push(json!({"inline_data": {"mime_type": mime, "data": data}}));
-            }
-            parts.push(json!({"text": prompt}));
-            json!({"role": "user", "parts": parts})
+        match format {
+            Format::Claude => parts.push(json!({"type":"text","text":prompt})),
+            Format::Gemini => parts.push(json!({"text":prompt})),
+            _ => {}
         }
-        Format::Responses if !encoded.is_empty() => {
-            let mut parts = vec![json!({"type":"input_text","text":prompt})];
-            for (mime, data) in &encoded {
-                parts.push(json!({
-                    "type": "input_image",
-                    "image_url": format!("data:{mime};base64,{data}")
-                }));
-            }
-            json!({"role":"user","content":parts})
-        }
-        _ => message(false, prompt),
-    });
-    let output = limits.and_then(|value| value.output);
-    let claude_output = limits.map(Limits::output_reserve).unwrap_or(2048);
-    let body = match format {
-        Format::Responses => {
-            let mut body = json!({"model":model,"stream":true,"store":false,"input":messages});
-            if let Some(limit) = output {
-                body["max_output_tokens"] = json!(limit);
-            }
-            body
-        }
-        Format::Gemini => {
-            let mut body = json!({"contents":messages});
-            if let Some(limit) = output {
-                body["generationConfig"] = json!({"maxOutputTokens": limit});
-            }
-            body
-        }
-        Format::Claude => json!({
-            "model": model,
-            "stream": true,
-            "messages": messages,
-            "max_tokens": claude_output
-        }),
-        Format::Chat => {
-            let mut body = json!({"model":model,"stream":true,"messages":messages});
-            if let Some(limit) = output {
-                body["max_tokens"] = json!(limit);
-            }
-            body
-        }
+        let mut last = json!({"role":"user"});
+        last[if format == Format::Gemini {
+            "parts"
+        } else {
+            "content"
+        }] = Value::Array(parts);
+        messages.push(last);
+    }
+    let output = limits.and_then(|v| v.output.or_else(|| v.margin.map(|_| v.output_reserve())));
+    let mut body = match format {
+        Format::Gemini => json!({}),
+        Format::Responses => json!({"model":model,"stream":true,"store":false}),
+        _ => json!({"model":model,"stream":true}),
     };
+    let field = match format {
+        Format::Gemini => "contents",
+        Format::Responses => "input",
+        _ => "messages",
+    };
+    body[field] = Value::Array(messages);
+    if format == Format::Claude {
+        body["max_tokens"] = json!(limits.map(Limits::output_reserve).unwrap_or(2048));
+    } else if let Some(limit) = output {
+        match format {
+            Format::Responses => body["max_output_tokens"] = json!(limit),
+            Format::Gemini => body["generationConfig"] = json!({"maxOutputTokens":limit}),
+            _ => body["max_tokens"] = json!(limit),
+        }
+    }
     Ok((body, limits.map(|_| plan)))
 }
 
@@ -1599,7 +1690,11 @@ fn payload_agent(
             items
         }
     };
-    let output = limits.and_then(|value| value.output);
+    let output = limits.and_then(|value| {
+        value
+            .output
+            .or_else(|| value.margin.map(|_| value.output_reserve()))
+    });
     let body = match format {
         Format::Chat => {
             let tools: Vec<Value> = tools
@@ -2067,4 +2162,62 @@ fn credentials_are_sensitive_and_bound_to_the_protocol() {
     }
     let local = Endpoint::local(8080).unwrap();
     assert!(local.authenticate(client.get(&local.url), token).is_err());
+}
+
+#[test]
+fn native_pdf_and_image_reservations_fail_before_upload() {
+    let pdf = ImageInput {
+        mime: "application/pdf",
+        data: b"%PDF-1.7\n%%EOF".to_vec(),
+    };
+    let photo = ImageInput {
+        mime: "image/png",
+        data: b"\x89PNG\r\n\x1a\n".to_vec(),
+    };
+    let media = [pdf, photo];
+    let mut limits =
+        Limits::parse(r#"{"input":50000,"output":1024,"margin":10,"image":true,"file":true}"#)
+            .unwrap();
+    assert_eq!(
+        payload(Format::Claude, "model", "p", &[], &media, Some(&limits)),
+        Err(Error::UnsupportedDocument)
+    );
+    limits.pdf = Some(true);
+    let (body, plan) = payload(Format::Claude, "model", "p", &[], &media, Some(&limits)).unwrap();
+    assert_eq!(body["messages"][0]["content"][0]["type"], "document");
+    assert_eq!(body["messages"][0]["content"][1]["type"], "image");
+    assert_eq!(plan.unwrap().media_tokens, 36864);
+    for protocol in [Format::Gemini, Format::Chat, Format::Responses] {
+        assert_eq!(
+            payload(protocol, "model", "p", &[], &media, Some(&limits)),
+            Err(Error::UnsupportedDocument)
+        );
+    }
+    limits.input = Some(35000);
+    let ep = Endpoint::named("anthropic", "m")
+        .unwrap()
+        .with_limits(Some(limits));
+    assert_eq!(ep.preflight("p", &media), Err(Error::ContextOverflow));
+}
+
+#[test]
+fn compacted_excerpts_do_not_evict_recent_turns_or_modify_records() {
+    let history = vec![
+        ("orchard project".into(), "x".repeat(4000)),
+        ("recent".into(), "yes".into()),
+    ];
+    let original = history.clone();
+    let mut limits = Limits::parse(r#"{"input":500,"margin":5,"summarize":true}"#).unwrap();
+    let (body, plan) = payload(Format::Chat, "m", "orchard", &history, &[], Some(&limits)).unwrap();
+    assert_eq!(plan.unwrap().summary_pairs, 1);
+    assert_eq!(
+        body["messages"][0]["content"],
+        "[Earlier excerpt] orchard project"
+    );
+    assert_eq!(body["messages"][2]["content"], "recent");
+    limits.input = Some(80);
+    let (body, plan) = payload(Format::Chat, "m", "orchard", &history, &[], Some(&limits)).unwrap();
+    assert_eq!(plan.unwrap().summary_pairs, 0);
+    assert_eq!(body["messages"][0]["content"], "recent");
+    assert_eq!(history, original);
 }

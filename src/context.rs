@@ -15,6 +15,16 @@ pub const DEFAULT_OUTPUT_RESERVE: u64 = 2048;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Limits {
     pub context: Option<u64>,
+    pub input: Option<u64>,
+    pub margin: Option<u64>,
+    pub pdf: Option<bool>,
+    pub text_input: Option<bool>,
+    pub text_output: Option<bool>,
+    pub audio_input: Option<bool>,
+    pub audio_output: Option<bool>,
+    pub streaming: Option<bool>,
+    pub summarize: Option<bool>,
+
     pub output: Option<u64>,
     pub image: Option<bool>,
     pub file: Option<bool>,
@@ -36,6 +46,23 @@ impl Limits {
         for (key, value) in object {
             match key.as_str() {
                 "context" => limits.context = Some(size(value)?),
+                "input" => limits.input = Some(size(value)?),
+                "margin" => {
+                    limits.margin = Some(
+                        value
+                            .as_u64()
+                            .filter(|n| *n <= 25)
+                            .ok_or("Invalid margin")?,
+                    )
+                }
+                "pdf" => limits.pdf = Some(flag(value)?),
+                "text_input" => limits.text_input = Some(flag(value)?),
+                "text_output" => limits.text_output = Some(flag(value)?),
+                "audio_input" => limits.audio_input = Some(flag(value)?),
+                "audio_output" => limits.audio_output = Some(flag(value)?),
+                "streaming" => limits.streaming = Some(flag(value)?),
+                "summarize" => limits.summarize = Some(flag(value)?),
+
                 "output" => limits.output = Some(size(value)?),
                 "image" => limits.image = Some(flag(value)?),
                 "file" => limits.file = Some(flag(value)?),
@@ -62,10 +89,39 @@ impl Limits {
     /// Input byte ceiling derived from the advertised context window minus
     /// reserved output. `None` means the limit is unknown.
     pub fn input_byte_limit(&self) -> Option<usize> {
-        let context = self.context?;
-        let reserve = self.output_reserve().min(context);
-        let tokens = context.saturating_sub(reserve);
-        usize::try_from(tokens.saturating_mul(ESTIMATE_BYTES_PER_TOKEN as u64)).ok()
+        let tokens = self.input_tokens()?.saturating_sub(self.safety_tokens());
+        // The native planner uses a conservative UTF-8 byte ceiling in
+        // addition to the old byte/4 display estimate. Legacy envelopes
+        // retain their original planning rules.
+        let multiplier = if self.margin.is_some() {
+            1
+        } else {
+            ESTIMATE_BYTES_PER_TOKEN
+        };
+        usize::try_from(tokens.saturating_mul(multiplier as u64)).ok()
+    }
+
+    fn input_tokens(&self) -> Option<u64> {
+        let shared = self
+            .context
+            .map(|n| n.saturating_sub(self.output_reserve()));
+        match (shared, self.input) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    pub fn safety_tokens(&self) -> u64 {
+        self.input_tokens()
+            .unwrap_or(0)
+            .saturating_mul(self.margin.unwrap_or(0))
+            .div_ceil(100)
+    }
+
+    pub fn supports_text(&self, stream: bool) -> bool {
+        self.text_input != Some(false)
+            && self.text_output != Some(false)
+            && (!stream || self.streaming != Some(false))
     }
 
     pub fn permits_image(&self) -> bool {
@@ -86,7 +142,20 @@ impl Limits {
         if let Some(value) = self.output {
             object.insert("output".into(), value.into());
         }
+        if let Some(value) = self.input {
+            object.insert("input".into(), value.into());
+        }
+        if let Some(value) = self.margin {
+            object.insert("margin".into(), value.into());
+        }
         for (name, value) in [
+            ("pdf", self.pdf),
+            ("text_input", self.text_input),
+            ("text_output", self.text_output),
+            ("audio_input", self.audio_input),
+            ("audio_output", self.audio_output),
+            ("streaming", self.streaming),
+            ("summarize", self.summarize),
             ("image", self.image),
             ("file", self.file),
             ("tools", self.tools),
@@ -121,6 +190,10 @@ pub fn estimate_tokens(bytes: usize) -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub input_bytes: usize,
+    pub media_tokens: u64,
+    pub safety_tokens: u64,
+    pub accounting_tokens: u64,
+    pub summary_pairs: usize,
     pub input_tokens_estimate: u64,
     pub limit_tokens: Option<u64>,
     pub output_reserved: u64,
@@ -145,7 +218,36 @@ pub fn plan_history<'a>(
     tool_schema_bytes: usize,
     limits: Option<&Limits>,
 ) -> Result<(Vec<&'a Exchange>, Plan), BudgetError> {
-    let explicit_limit = limits.and_then(Limits::input_byte_limit);
+    plan_with_media(
+        history,
+        prompt_and_system_bytes,
+        tool_schema_bytes,
+        0,
+        limits,
+    )
+}
+
+pub fn plan_with_media<'a>(
+    history: &'a [Exchange],
+    prompt_and_system_bytes: usize,
+    tool_schema_bytes: usize,
+    media_tokens: u64,
+    limits: Option<&Limits>,
+) -> Result<(Vec<&'a Exchange>, Plan), BudgetError> {
+    let strict = limits.is_some_and(|value| value.margin.is_some());
+    let role_tokens = if strict { 12 } else { 0 };
+    let explicit_limit = limits
+        .and_then(Limits::input_byte_limit)
+        .map(|cap| {
+            let multiplier = if strict { 1 } else { ESTIMATE_BYTES_PER_TOKEN };
+            let cost = usize::try_from(media_tokens)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(multiplier);
+            cap.checked_sub(cost)
+                .and_then(|n| n.checked_sub(role_tokens))
+                .ok_or(BudgetError::ContextOverflow)
+        })
+        .transpose()?;
     let fixed = prompt_and_system_bytes.saturating_add(tool_schema_bytes);
     let history_budget = match explicit_limit {
         Some(limit) => {
@@ -163,7 +265,8 @@ pub fn plan_history<'a>(
             break;
         }
         let size = pair.0.len().saturating_add(pair.1.len());
-        if size > history_budget - used {
+        let overhead: usize = 2 * role_tokens * (selected.len() + 1);
+        if size.saturating_add(overhead) > history_budget - used {
             break;
         }
         used += size;
@@ -177,8 +280,18 @@ pub fn plan_history<'a>(
         selected,
         Plan {
             input_bytes,
+            media_tokens,
+            safety_tokens: limits.map(Limits::safety_tokens).unwrap_or(0),
+            accounting_tokens: media_tokens
+                .saturating_add(if strict {
+                    input_bytes as u64
+                } else {
+                    estimate_tokens(input_bytes)
+                })
+                .saturating_add((role_tokens * (1 + 2 * pairs)) as u64),
+            summary_pairs: 0,
             input_tokens_estimate: estimate_tokens(input_bytes),
-            limit_tokens: limits.and_then(|l| l.context),
+            limit_tokens: limits.and_then(|l| l.context.or(l.input)),
             output_reserved: limits.map(Limits::output_reserve).unwrap_or(0),
             history_bytes: used,
             history_pairs: pairs,
@@ -344,4 +457,22 @@ mod tests {
         assert!(!unknown.permits_image());
         assert!(unknown.context.is_none());
     }
+}
+
+#[test]
+fn native_window_includes_separate_input_ceiling_margin_roles_and_media() {
+    let limits = Limits::parse(r#"{"context":1000,"input":500,"output":300,"margin":10,"image":true,"audio_output":false,"streaming":true}"#).unwrap();
+    assert_eq!(Limits::parse(&limits.to_json()).unwrap(), limits);
+    assert_eq!(limits.input_byte_limit(), Some(450));
+    assert!(Limits::parse(r#"{"margin":26}"#).is_err());
+    let (_, plan) = plan_with_media(&[], 218, 20, 200, Some(&limits)).unwrap();
+    assert_eq!(plan.accounting_tokens, 450);
+    assert_eq!(plan.safety_tokens, 50);
+    assert!(plan_with_media(&[], 219, 20, 200, Some(&limits)).is_err());
+    assert!(plan_with_media(&[], 1, 0, u64::MAX, Some(&limits)).is_err());
+    let history = vec![("a".into(), "b".into())];
+    let (selected, plan) = plan_with_media(&history, 213, 0, 200, Some(&limits)).unwrap();
+    assert!(selected.is_empty());
+    assert_eq!(plan.dropped_pairs, 1);
+    assert_eq!(history[0].0, "a");
 }

@@ -23,6 +23,7 @@ pub fn mime_from_code(code: u8) -> Option<&'static str> {
         1 => Some("image/jpeg"),
         2 => Some("image/webp"),
         3 => Some("image/gif"),
+        4 => Some("application/pdf"),
         _ => None,
     }
 }
@@ -33,13 +34,20 @@ pub fn code_from_mime(mime: &str) -> Option<u8> {
         "image/jpeg" => Some(1),
         "image/webp" => Some(2),
         "image/gif" => Some(3),
+        "application/pdf" => Some(4),
         _ => None,
     }
 }
 
 /// Identify a supported image by its leading bytes.
 pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    if bytes.starts_with(b"%PDF-")
+        && bytes[bytes.len().saturating_sub(1024)..]
+            .windows(5)
+            .any(|w| w == b"%%EOF")
+    {
+        Some("application/pdf")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         Some("image/jpeg")
@@ -215,6 +223,8 @@ mod tests {
         assert_eq!(sniff(b"RIFF1234WEBPxxxx"), Some("image/webp"));
         assert_eq!(sniff(b"GIF89a...."), Some("image/gif"));
         assert_eq!(sniff(b"not an image"), None);
+        assert_eq!(sniff(b"%PDF-1.7\n%%EOF"), Some("application/pdf"));
+        assert_eq!(sniff(b"%PDF-1.7"), None);
         for (mime, code) in [
             ("image/png", 0),
             ("image/jpeg", 1),

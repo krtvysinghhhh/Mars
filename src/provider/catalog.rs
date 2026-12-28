@@ -462,6 +462,41 @@ fn records(format: Format, body: &Value) -> Result<BTreeMap<String, Value>, Erro
                     metadata.insert(key.into(), Value::from(n));
                 }
             }
+            if format == Format::Claude {
+                for (field, key) in [("max_input_tokens", "input"), ("max_tokens", "output")] {
+                    if let Some(n) = row[field]
+                        .as_u64()
+                        .filter(|n| (1..=1_000_000_000).contains(n))
+                    {
+                        metadata.insert(key.into(), n.into());
+                    }
+                }
+                for (field, key) in [
+                    ("image_input", "image"),
+                    ("pdf_input", "pdf"),
+                    ("structured_outputs", "structured"),
+                    ("thinking", "reasoning"),
+                ] {
+                    if let Some(supported) = row["capabilities"][field]["supported"].as_bool() {
+                        metadata.insert(key.into(), supported.into());
+                    }
+                }
+            }
+            if let Some(value) = row["capabilities"]["streaming"].as_bool() {
+                metadata.insert("streaming".into(), value.into());
+            }
+            for (field, key) in [
+                ("input_modalities", "input"),
+                ("output_modalities", "output"),
+            ] {
+                if let Some(values) = row["architecture"][field].as_array() {
+                    for modality in ["text", "audio"] {
+                        if values.iter().any(|v| v == modality) {
+                            metadata.insert(format!("{modality}_{key}"), true.into());
+                        }
+                    }
+                }
+            }
             if let Some(fields) = row["supported_parameters"].as_array() {
                 for (field, key) in [
                     ("tools", "tools"),
@@ -571,4 +606,17 @@ fn only_list_explicit_known_efforts() {
     let rows = parse(Format::Chat, input).unwrap();
     assert_eq!(rows["a"]["efforts"], serde_json::json!(["high"]));
     assert!(rows["b"].get("efforts").is_none());
+}
+
+#[test]
+fn claude_capabilities_are_explicit_and_protocol_scoped() {
+    let data=br#"{"data":[{"id":"one","max_input_tokens":50000,"max_tokens":4096,"capabilities":{"image_input":{"supported":false},"pdf_input":{"supported":true},"server_tools":{"supported":true}}}]}"#;
+    assert_eq!(
+        parse(Format::Claude, data).unwrap()["one"],
+        serde_json::json!({"input":50000,"output":4096,"image":false,"pdf":true})
+    );
+    assert_eq!(
+        parse(Format::Chat, data).unwrap()["one"],
+        serde_json::json!({})
+    );
 }
