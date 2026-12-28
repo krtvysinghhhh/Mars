@@ -586,6 +586,35 @@ private struct AgentSettingsView: View {
     @ViewState private var action = "write"
     @ViewState private var denied = ""
     @ViewState private var confirmServer = false
+    @ViewState private var promptArguments = "{}"
+
+    @ViewBuilder private var mcpBrowser: some View {
+        if let catalog = runner.mcpCatalog {
+            Divider()
+            Text("\(catalog.source) · \(catalog.kind)").font(.headline)
+            Text("Preview only. The selected server receives the item and arguments. No model request.").font(.caption)
+            if catalog.kind == "prompts" {
+                TextField("Prompt arguments as JSON", text: $promptArguments)
+                Text("Use string values. Leave credentials and private content out.").font(.caption)
+            }
+            ForEach(catalog.items, id: \.self) { item in
+                HStack {
+                    Text(verbatim: item).textSelection(.enabled).font(DesignTokens.mono)
+                    Spacer()
+                    Button("Preview once") {
+                        runner.run(database + ["mcp-preview", catalog.id, catalog.kind, catalog.pin, item],
+                                   input: catalog.kind == "prompts" ? promptArguments : "{}")
+                    }
+                }
+            }
+            if let preview = runner.mcpPreview {
+                Text("Untrusted server content · \(preview.source)").font(.headline)
+                Text(verbatim: preview.key).font(.caption)
+                Text(verbatim: preview.text).font(DesignTokens.mono).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
 
     private func refresh() { runner.run(database + ["agent-settings"]) }
 
@@ -594,6 +623,7 @@ private struct AgentSettingsView: View {
             HStack {
                 Text("MCP & permissions").font(.headline)
                 Spacer()
+                if runner.active { Button("Stop") { runner.stop() } }
                 Button("Refresh", action: refresh).disabled(runner.active)
                 Button("Done") { dismiss() }
             }
@@ -609,8 +639,12 @@ private struct AgentSettingsView: View {
                                     Text(server.target).textSelection(.enabled).font(DesignTokens.mono)
                                 }
                                 Spacer()
-                                if server.enabled && server.transport == "http" {
-                                    Button("Check tools") { runner.run(database + ["mcp-check", server.id]) }
+                                if server.enabled {
+                                    Menu("Browse") {
+                                        Button("Check tools") { runner.run(database + ["mcp-check", server.id]) }
+                                        Button("Resources") { promptArguments = "{}"; runner.run(database + ["mcp-browse", server.id, "resources"]) }
+                                        Button("Prompts") { promptArguments = "{}"; runner.run(database + ["mcp-browse", server.id, "prompts"]) }
+                                    }.fixedSize()
                                 }
                                 Button(server.enabled ? "Disable" : "Enable") {
                                     runner.run(database + ["mcp-set", server.id, String(!server.enabled)])
@@ -621,6 +655,7 @@ private struct AgentSettingsView: View {
                             }
                         }
                     }
+                    mcpBrowser
                     Picker("Transport", selection: $transport) {
                         Text("HTTP").tag("http")
                         Text("Sandboxed stdio").tag("stdio")
@@ -687,7 +722,7 @@ final class Runner: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.resolvesAliases = false
-        panel.message = "Scan four levels for GGUF, MLX and llama-cli candidates. No downloads or execution."
+        panel.message = "Scan four levels for GGUF, MLX and llama.cpp candidates. No downloads or execution."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         scanFolder(url)
     }
@@ -774,6 +809,8 @@ final class Runner: ObservableObject {
         errorText = ""
         agent = nil
         agentSettings = nil
+        mcpCatalog = nil
+        mcpPreview = nil
         agentStatus = ""
         resetDraft()
         clearAttachment()
@@ -830,6 +867,10 @@ final class Runner: ObservableObject {
             let basis: String?
             let input_bytes, input_tokens, limit_tokens, output_reserved, history_bytes, history_pairs, dropped_pairs: Int?
         }
+        struct Budget: Decodable {
+            let media_reserve, accounted, margin, excerpts: Int
+        }
+        let budget: Budget?
         let estimate: Estimate?
         var usageLabel: String {
             var parts = [String]()
@@ -844,6 +885,12 @@ final class Runner: ObservableObject {
             guard let estimate, let tokens = estimate.input_tokens else { return "" }
             var text = "Local estimate (not provider usage) · ~\(tokens) input tokens"
             if let limit = estimate.limit_tokens { text += " of \(limit)" }
+            if let budget {
+                text += " · budgeted \(budget.accounted) + \(budget.margin) safety"
+                if budget.media_reserve > 0 { text += " · includes \(budget.media_reserve) for media" }
+                if budget.excerpts > 0 { text += " · \(budget.excerpts) earlier excerpt" }
+            }
+            if let reserved = estimate.output_reserved { text += " · \(reserved) output reserved" }
             if let pairs = estimate.history_pairs {
                 text += " · \(pairs) history pair" + (pairs == 1 ? "" : "s")
             }
@@ -857,6 +904,7 @@ final class Runner: ObservableObject {
         let context, input, output: Int?
         let tools, structured, reasoning, image, file: Bool?
         let efforts: [String]?
+        var pdf, audio_input, audio_output, text_input, text_output, streaming: Bool?
         var description: String {
             var labels = [String]()
             if let context { labels.append("Context \(context)") }
@@ -867,14 +915,32 @@ final class Runner: ObservableObject {
             if structured == true { labels.append("Structured output") }
             if image == true { labels.append("Image") }
             if file == true { labels.append("File") }
+            if pdf == true { labels.append("PDF") }
+            if streaming == false { labels.append("No streaming") }
+            if audio_input == true || audio_output == true { labels.append("Audio advertised") }
             return labels.isEmpty ? "Capabilities unknown" : labels.joined(separator: " · ")
         }
         /// Compact limits object for the backend's `--limits=` option. Absent
         /// fields stay unknown; no capability is inferred from a name.
         var limitsJSON: String? {
             var object = [String: Any]()
-            if let window = context ?? input { object["context"] = window }
-            if let maximum = output { object["output"] = maximum }
+            if let context { object["context"] = context }
+            if let input { object["input"] = input }
+            if context != nil || input != nil {
+                let margin = UserDefaults.standard.object(forKey: "mars.context.margin") as? Int ?? 5
+                object["margin"] = min(max(margin, 0), 25)
+                object["summarize"] = UserDefaults.standard.bool(forKey: "mars.context.excerpts")
+            }
+            if let maxOutput = output ?? context.map({ max(1,$0 / 2) }) {
+                let target = UserDefaults.standard.object(forKey: "mars.context.output") as? Int ?? 2048
+                object["output"] = min(maxOutput, max(1, (context ?? Int.max) / 2), max(64, min(8192,target)))
+            }
+            if let pdf { object["pdf"] = pdf }
+            if let audio_input { object["audio_input"] = audio_input }
+            if let audio_output { object["audio_output"] = audio_output }
+            if let text_input { object["text_input"] = text_input }
+            if let text_output { object["text_output"] = text_output }
+            if let streaming { object["streaming"] = streaming }
             if let value = image { object["image"] = value }
             if let value = file { object["file"] = value }
             if let value = tools { object["tools"] = value }
@@ -925,6 +991,7 @@ final class Runner: ObservableObject {
     @Published var catalogStatus = ""
     @Published var reasoningEffort = ""
     @Published var catalogAccount: ProviderAccount?
+    var catalogBinding: Data?
     @Published private var lastStream: String?
     func verifiedSelection(_ route: String, _ id: String) -> Bool {
         !id.isEmpty && lastStream == ModelRoute.entry(route, id, slot)
@@ -934,6 +1001,7 @@ final class Runner: ObservableObject {
         clearCatalog()
         guard let account = ProviderAccount(provider, slot: slot), let snapshot = Snapshot.read(account) else { return }
         catalogAccount = account
+        catalogBinding = snapshot.binding
         modelInfo = snapshot.records
         models = modelInfo.keys.sorted()
         catalogStatus = "Cached " + snapshot.fetched.formatted(date: .abbreviated, time: .shortened) + " · Refresh to check access."
@@ -961,6 +1029,8 @@ final class Runner: ObservableObject {
     }
     struct AgentReport: Decodable {
         let activity: [Activity]
+        let stepLimit: Int?
+        let reviewReads, readOnly: Bool?
         let estimated, compacted: Int
         let instructions, workspace, provider, model: String
         let run: String
@@ -979,6 +1049,13 @@ final class Runner: ObservableObject {
         let servers: [Server]
         let rules: [[String]]
     }
+    struct MCPCollection: Decodable {
+        let source, id, kind, pin: String
+        let items: [String]
+    }
+    struct MCPPreview: Decodable { let source, key, text: String }
+    @Published private(set) var mcpCatalog: MCPCollection?
+    @Published private(set) var mcpPreview: MCPPreview?
     @Published private(set) var agentSettings: AgentSettings?
     @Published private(set) var agentStatus = ""
     func clearAgent() { agent = nil }
@@ -1011,6 +1088,7 @@ final class Runner: ObservableObject {
                 return
             }
             catalogAccount = account
+            catalogBinding = binding
             let persisted = Snapshot.save(filtered, for: account, token: token)
             catalogStatus = (candidate == nil ? "" : "Key saved. ") +
                 (account.provider == "openrouter" ? "Key checked. " : "Catalog received. ") +
@@ -1027,6 +1105,7 @@ final class Runner: ObservableObject {
         catalogStatus = ""
         reasoningEffort = ""
         catalogAccount = nil
+        catalogBinding = nil
         models = []
         modelInfo = [:]
     }
@@ -1055,7 +1134,7 @@ final class Runner: ObservableObject {
         let base64: String
     }
     @Published private(set) var stagedImages: [StagedImage] = []
-    static let imageMimes = ["image/png": UInt8(0), "image/jpeg": 1, "image/webp": 2, "image/gif": 3]
+    static let imageMimes = ["image/png": UInt8(0), "image/jpeg": 1, "image/webp": 2, "image/gif": 3, "application/pdf": 4]
     static func imageCode(_ mime: String) -> UInt8? { imageMimes[mime] }
 
     func clearAttachment() {
@@ -1098,7 +1177,7 @@ final class Runner: ObservableObject {
         run(["attachments"] + paths)
     }
 
-    func stageImage(_ url: URL) {
+    func stageImage(_ url: URL, document: Bool = false) {
         guard !active else { errorText = "Wait for the current operation to finish."; return }
         guard url.isFileURL, stagedImages.count < 4 else {
             errorText = "Choose one image at a time. Up to four images per message."
@@ -1113,7 +1192,7 @@ final class Runner: ObservableObject {
             errorText = "Invalid image selection."
             return
         }
-        run(["image", target.deletingLastPathComponent().path, target.lastPathComponent])
+        run([document ? "document" : "image", target.deletingLastPathComponent().path, target.lastPathComponent])
     }
 
     func sendChat(_ args: [String], prompt: String, cloud: String? = nil, approved: String?, consent: CloudConsent? = nil, images: [StagedImage] = []) {
@@ -1136,6 +1215,14 @@ final class Runner: ObservableObject {
                 agentSettings = try decoder.decode(AgentSettings.self, from: data)
                 agentStatus = ""
                 return "Agent settings loaded."
+            case "mcp-browse":
+                let collection = try decoder.decode(MCPCollection.self, from: data)
+                mcpCatalog = collection
+                agentStatus = "\(collection.items.count) \(collection.kind) from \(collection.source)."
+                return agentStatus
+            case "mcp-preview":
+                mcpPreview = try decoder.decode(MCPPreview.self, from: data)
+                return "MCP preview loaded."
             case "mcp-check":
                 let names = try decoder.decode([String].self, from: data)
                 agentStatus = "Connected · \(names.count) tools: " + names.joined(separator: ", ")
@@ -1161,7 +1248,7 @@ final class Runner: ObservableObject {
                 return "Task #\(id) queued for review. Nothing was executed."
             case "finish":
                 tasks = []
-                return try decoder.decode(Bool.self, from: data) ? "Task cancelled." : "No pending task changed."
+                return try decoder.decode(Bool.self, from: data) ? "Task updated." : "No pending task changed."
             case "events":
                 let states = try decoder.decode([String].self, from: data)
                 return states.isEmpty ? "No events." : states.joined(separator: " → ")
@@ -1220,7 +1307,13 @@ final class Runner: ObservableObject {
         let modelIndex = (args.first == "chat" || args.first == "agent") ? 5 : 2
         let selectedModel = args.indices.contains(modelIndex) ? args[modelIndex] : ""
         let advertised = protocolV2 ? modelInfo[selectedModel] : nil
-        if !images.isEmpty, advertised?.image != true {
+        if images.contains(where: { $0.mime == "application/pdf" }),
+           (advertised?.pdf != true || cloud != "anthropic" || (advertised?.input ?? advertised?.context) == nil) {
+            errorText = "Native PDF unavailable. Remove it and use Attach to review extracted text."
+            output = errorText
+            return
+        }
+        if images.contains(where: { $0.mime != "application/pdf" }), advertised?.image != true {
             errorText = "This model does not advertise image input. Choose a vision model or remove the images."
             output = errorText
             return
@@ -1235,7 +1328,12 @@ final class Runner: ObservableObject {
         process.executableURL = executable
         process.environment = [:]
         let op = args.first ?? ""
-        if op == "db", args.dropFirst(3).first == "mcp-check" { agentStatus = "" }
+        if op == "db", let operation = args.dropFirst(3).first,
+           operation.hasPrefix("mcp-") || operation == "agent-settings" || operation.hasPrefix("policy-") {
+            agentStatus = ""
+            mcpPreview = nil
+            if operation != "mcp-preview" { mcpCatalog = nil }
+        }
         let streamText = ["chat", "ask", "gguf-stdin", "mlx-stdin"].contains(op)
         showResult = streamText || op == "attachments" || op == "attachment" || (op == "db" && args.dropFirst(3).first == "export")
         let localWorker = op == "gguf-stdin" || op == "mlx-stdin"
@@ -1316,6 +1414,12 @@ final class Runner: ObservableObject {
                 clearCatalog()
                 return
             }
+            if !discovering, advertised?.limitsJSON != nil,
+               (catalogAccount != account || catalogBinding != Snapshot.digest(token)) {
+                clearCatalog()
+                errorText = "Refresh this account’s model capabilities before sending."
+                return
+            }
             if discovering { binding = Snapshot.digest(token) }
             flags.append("--token")
             var length = UInt16(token.utf8.count).bigEndian
@@ -1335,7 +1439,8 @@ final class Runner: ObservableObject {
             if let limits = advertised?.limitsJSON { envelope.append("--limits=" + limits) }
             if !images.isEmpty { envelope.append("--images=" + String(images.count)) }
         }
-        guard let header = try? JSONEncoder().encode(envelope + flags + args), header.count <= 65536 else {
+        let accountSlot = op == "agent" && account != nil ? ["--slot=" + slot.rawValue] : []
+        guard let header = try? JSONEncoder().encode(envelope + flags + args + accountSlot), header.count <= 65536 else {
             output = "Request metadata too large."
             return
         }
@@ -1365,7 +1470,7 @@ final class Runner: ObservableObject {
         if localWorker {
             // One-shot local workers consume a raw pipe and take over the helper PID.
             packet = Data(input.utf8)
-            process.arguments = args
+            process.arguments = op == "gguf-stdin" ? args + [String(packet.count)] : args
         } else {
             process.arguments = ["--native"]
         }
@@ -1425,7 +1530,7 @@ final class Runner: ObservableObject {
                 var last = Date.distantPast
                 // Read chunks off the UI thread. Await each refresh to bound queued work.
                 let limit = args.first == "db" ? 6 * 1048576 + 1024 :
-                    (args.first == "image" ? 12 * 1048576 + 4096 :
+                    (["image","document"].contains(args.first ?? "") ? 12 * 1048576 + 4096 :
                     (args.first == "agent" ? 8 * 1048576 + 4096 : 1048576 + 1))
                 while true {
                     let chunk = reader.availableData
@@ -1474,7 +1579,7 @@ final class Runner: ObservableObject {
                 lastStream = process.terminationStatus == 0 && !data.isEmpty
                     ? ModelRoute.entry(route, selectedModel, slot) : nil
             }
-            let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || op == "image" || op == "agent"
+            let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || (op == "image" || op == "document") || op == "agent"
                 || (op == "db" && args.dropFirst(3).first == "find")
             output = structured ? "" : String(decoding: data, as: UTF8.self)
             if selecting && process.terminationStatus != 0 {
@@ -1498,7 +1603,7 @@ final class Runner: ObservableObject {
                     errorText = "Could not update this draft. It may have changed in another window. Review it again."
                     resetDraft()
                     chatRevision += 1
-                } else if op == "chat" || op == "ask" || op == "agent" || discovering || op == "attachments" || op == "attachment" || op == "image" || op == "db" {
+                } else if op == "chat" || op == "ask" || op == "agent" || discovering || op == "attachments" || op == "attachment" || (op == "image" || op == "document") || op == "db" {
                     errorText = detail.isEmpty ? "The request did not complete." : detail
                     if op == "chat" { chatRevision += 1 }
                 }
@@ -1526,7 +1631,7 @@ final class Runner: ObservableObject {
                     copies = [copy]
                     output = copy
                 } else { errorText = "Unable to read this attachment." }
-            } else if op == "image" {
+            } else if (op == "image" || op == "document") {
                 guard let result = try? JSONDecoder().decode(StagedImageResult.self, from: data),
                       let raw = Data(base64Encoded: result.base64),
                       !raw.isEmpty, raw.count == result.bytes, raw.count <= 8 * 1024 * 1024,
@@ -1539,13 +1644,24 @@ final class Runner: ObservableObject {
                     output = errorText
                     return
                 }
+                guard (op == "document") == (result.mime == "application/pdf") else {
+                    errorText = "This file type differs from the selected input mode."
+                    return
+                }
+                if op == "document" {
+                    guard let source = CGDataProvider(data: raw as CFData),
+                          let pdf = CGPDFDocument(source), !pdf.isEncrypted, (1...8).contains(pdf.numberOfPages) else {
+                        errorText = "Use an unencrypted PDF with up to eight pages, or extract text locally."
+                        return
+                    }
+                }
                 stagedImages.append(StagedImage(name: result.name, mime: result.mime, data: raw))
                 output = ""
             } else if op == "local-catalog" {
                 catalog = try? JSONDecoder().decode(LocalCatalog.self, from: data)
                 if let catalog {
                     output = "Candidates: \(catalog.models.count) GGUF, \(catalog.mlx.count) MLX, " +
-                        "\(catalog.tools.count) llama-cli."
+                        "\(catalog.tools.count) executables."
                     if catalog.partial { output += " Partial scan. Choose a smaller folder to inspect more files." }
                 } else { output = "Cannot read the folder results." }
             } else if planning || selecting {
@@ -2195,14 +2311,235 @@ struct ProviderEditor: View {
     }
 }
 
+private struct ScheduleBoard: Decodable {
+    struct Schedule: Decodable, Identifiable {
+        let id, name, kind, zone, missed: String
+        let interval, due, retries: Int
+        let enabled: Bool
+        var next: String {
+            guard enabled else { return "Inactive" }
+            if kind == "wake" { return "On wake after the start time" }
+            let formatter = DateFormatter()
+            formatter.timeZone = TimeZone(identifier: zone) ?? TimeZone(secondsFromGMT: 0)
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .short
+            return formatter.string(from: Date(timeIntervalSince1970: Double(due))) + " " + zone
+        }
+    }
+    struct Run: Decodable, Identifiable {
+        let id, due, at, attempt: Int
+        let name, state: String
+        let task: Int?
+        let retry: Bool
+    }
+    let schedules: [Schedule]
+    let runs: [Run]
+}
+
+// Periodic work has its own helper. It can enqueue review items only.
+// Multiple windows can wake together. SQLite serializes the due check.
+private struct ScheduleClock: View {
+    let database: [String]
+    let enabled: Bool
+    @StateObject private var worker = Runner()
+    @ViewState private var pendingWake = false
+    func tick(_ wake: Bool) {
+        guard enabled else { return }
+        guard !worker.active else { pendingWake = pendingWake || wake; return }
+        worker.run(database + [wake ? "automation-wake" : "automation-tick"])
+    }
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0)
+            .task(id: enabled) {
+                guard enabled else { return }
+                while !Task.isCancelled {
+                    tick(false)
+                    do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+                }
+            }
+            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in tick(true) }
+            .onChange(of: worker.runSerial) { _ in
+                if pendingWake { pendingWake = false; tick(true) }
+            }
+    }
+}
+
+private struct ScheduleManager: View {
+    let database: [String]
+    @Binding var composer: String
+    @Binding var enabled: Bool
+    @StateObject private var worker = Runner()
+    @ViewState private var board: ScheduleBoard?
+    @ViewState private var editing: ScheduleBoard.Schedule?
+    @ViewState private var removal: ScheduleBoard.Schedule?
+    @ViewState private var name = ""
+    @ViewState private var prompt = ""
+    @ViewState private var kind = "once"
+    @ViewState private var due = Date()
+    @ViewState private var minutes = 60
+    @ViewState private var retries = 0
+    @ViewState private var missed = "coalesce"
+    @ViewState private var active = true
+    @ViewState private var operation = ""
+    @ViewState private var review: String?
+    @ViewState private var message = ""
+
+    private func perform(_ args: [String], text: String = "") {
+        guard !worker.active else { return }
+        operation = args[0]
+        worker.run(database + args, input: text)
+    }
+    private func refresh() { perform(["automation-dashboard"]) }
+    private func reset() {
+        editing = nil; prompt = ""; name = ""; due = Date()
+        active = true; minutes = 60; kind = "once"; retries = 0; missed = "coalesce"
+    }
+    private func result() {
+        guard worker.errorText.isEmpty else { message = worker.errorText; return }
+        let data = Data(worker.output.utf8)
+        let decoder = JSONDecoder()
+        do {
+            switch operation {
+            case "automation-dashboard": board = try decoder.decode(ScheduleBoard.self, from: data)
+            case "automation-prompt": prompt = try decoder.decode(String.self, from: data)
+            case "automation-review":
+                review = try decoder.decode(String.self, from: data)
+                refresh()
+            default:
+                if worker.output.trimmingCharacters(in: .whitespacesAndNewlines) == "false" {
+                    message = "The task or schedule changed. Check the latest state."
+                } else {
+                    if operation == "automation-create" || operation == "automation-edit" { reset() }
+                    message = "Updated locally."
+                }
+                refresh()
+            }
+        } catch { message = "Unable to read the schedule result. Refresh before retrying." }
+    }
+    private var editor: some View {
+        VStack(alignment: .leading) {
+            Text(editing == nil ? "New schedule" : "Edit schedule").font(.headline)
+            TextField("Name", text: $name)
+            TextEditor(text: $prompt).frame(minHeight: 68)
+            Button("Use composer text") { prompt = composer }.disabled(composer.isEmpty)
+            Picker("Trigger", selection: $kind) {
+                Text("Once").tag("once"); Text("Interval").tag("interval"); Text("Wake").tag("wake")
+            }
+            DatePicker("Starts", selection: $due)
+            Text(TimeZone.current.identifier).font(.caption)
+            if kind == "interval" { Stepper("Every \(minutes) min", value: $minutes, in: 1...525600) }
+            if kind != "wake" {
+                Picker("Missed runs", selection: $missed) {
+                    Text("Queue the latest").tag("coalesce")
+                    Text("Skip if a minute late").tag("skip")
+                }
+            }
+            Stepper("Manual retries · \(retries)", value: $retries, in: 0...3)
+            Toggle("Enabled", isOn: $active)
+            HStack {
+                Button(editing == nil ? "Create" : "Save") {
+                    let args = [editing == nil ? "automation-create" : "automation-edit",
+                                editing?.id ?? UUID().uuidString, name, kind, String(minutes * 60),
+                                String(Int(due.timeIntervalSince1970)), TimeZone.current.identifier,
+                                missed, String(retries), String(active)]
+                    perform(args, text: prompt)
+                }.disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                    name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                    name.utf8.count > 128 || prompt.utf8.count > 262144)
+                if editing != nil { Button("Cancel edit") { reset() } }
+            }
+        }
+    }
+    private func row(_ item: ScheduleBoard.Schedule) -> some View {
+        VStack(alignment: .leading) {
+            Text(verbatim: item.name).bold()
+            Text(item.next).font(.caption)
+            HStack {
+                Button("Edit") {
+                    editing = item; name = item.name; prompt = ""; kind = item.kind
+                    minutes = max(1, item.interval / 60); active = item.enabled
+                    due = Date(timeIntervalSince1970: Double(item.due))
+                    missed = item.missed; retries = item.retries
+                    perform(["automation-prompt", item.id])
+                }
+                Button(item.enabled ? "Pause" : "Enable") {
+                    perform(["automation-set", item.id, String(!item.enabled), "-"])
+                }
+                Button("Delete", role: .destructive) { removal = item }
+            }
+        }
+    }
+    private func history(_ item: ScheduleBoard.Run) -> some View {
+        VStack(alignment: .leading) {
+            Text(verbatim: "\(item.name) · \(item.state) · attempt \(item.attempt + 1)")
+            Text(Date(timeIntervalSince1970: Double(item.at)).formatted()).font(.caption)
+            if let id = item.task {
+                HStack {
+                    if item.state == "waiting" {
+                        Button("Review") { perform(["automation-review", String(id)]) }
+                    }
+                    if item.state == "running" {
+                        Button("Reviewed") { perform(["finish", String(id), "done"], text: "Review complete") }
+                        Button("Failed") { perform(["finish", String(id), "failed"], text: "Review failed") }
+                    }
+                    if item.state == "running" || item.state == "waiting" {
+                        Button("Cancel") { perform(["finish", String(id), "cancelled"], text: "Cancelled by user") }
+                    }
+                    if item.retry { Button("Queue retry") { perform(["automation-retry", String(id)]) } }
+                }
+            }
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Queue due reviews while Mars is open", isOn: $enabled)
+            Text("Requires an unlocked vault. No model calls or tools run automatically. Review expires after five minutes.").font(.caption)
+            HStack {
+                Button("Check now") { perform(["automation-tick"]) }
+                Button("Refresh") { refresh() }
+            }
+            if !worker.errorText.isEmpty { Text(worker.errorText).foregroundColor(.orange) }
+            else if !message.isEmpty { Text(message).font(.caption) }
+            editor
+            Text("Schedules").font(.headline)
+            ForEach(board?.schedules ?? []) { row($0) }
+            if let review {
+                Text("Review only · nothing sent").font(.headline)
+                Text(verbatim: review).textSelection(.enabled)
+                Button("Copy to empty composer") { composer = review; self.review = nil }.disabled(!composer.isEmpty)
+                Button("Dismiss review") { self.review = nil }
+            }
+            Text("Recent reviews").font(.headline)
+            ForEach(board?.runs ?? []) { history($0) }
+        }
+        .disabled(worker.active)
+        .onAppear { refresh() }
+        .onChange(of: worker.runSerial) { _ in result() }
+        .confirmationDialog("Delete schedule? Existing reviews and history are kept.", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } })) {
+            Button("Delete schedule", role: .destructive) {
+                if let removal { perform(["automation-remove", removal.id]) }
+                reset()
+            }
+        }
+    }
+}
+
 struct GeneralPreferences: View {
     @AppStorage("mars.follow") var follow = true
+    @AppStorage("mars.context.margin") var margin = 5
+    @AppStorage("mars.context.output") var output = 2048
+    @AppStorage("mars.context.excerpts") var excerpts = false
     @AppStorage("mars.rememberModels") var rememberModels = true
     @AppStorage("recentModels") var recents = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle("Follow new messages when opening a chat", isOn: $follow)
             Toggle("Keep a recent model list", isOn: $rememberModels)
+            Stepper("Context safety margin · \(margin)%", value: $margin, in: 0...25)
+            Stepper("Output budget · \(output) tokens", value: $output, in: 64...8192, step: 64)
+            Toggle("Include a short relevant excerpt if shared history is shortened", isOn: $excerpts)
+            Text("Applies to models with advertised limits. Original messages stay in the vault.").font(.caption)
             Button("Clear recent models") { recents = "" }.disabled(recents.isEmpty)
         }
     }
@@ -2217,6 +2554,7 @@ struct SettingsView: View {
     @ViewState private var showPermissions = false
     @AppStorage("activeVault") private var vaultName = "history.mars"
     @AppStorage("agentWorkspace") private var agentFolder = ""
+    @AppStorage("mars.agent.localReadGrant") private var savedReadGrant = ""
     @AppStorage("mars.favoriteModels") private var favorites = ""
     @ObservedObject private var theme = MarsTheme.shared
     private let pages = ["General", "Appearance", "Providers & Accounts", "Models", "Local Inference",
@@ -2273,7 +2611,8 @@ struct SettingsView: View {
             }
         case "Agent & Tools":
             Text(agentFolder.isEmpty ? "No workspace authorized" : agentFolder).textSelection(.enabled)
-            Button("Clear workspace access") { agentFolder = "" }.disabled(agentFolder.isEmpty)
+            Button("Clear workspace access") { agentFolder = ""; savedReadGrant = "" }.disabled(agentFolder.isEmpty && savedReadGrant.isEmpty)
+            Text("Clearing access blocks future approvals. Stop active work in its window.")
         case "Memory", "MCP":
             TextField("Project", text: $project)
                 .disabled(runner.active).onChange(of: project) { _ in runner.preferences = []; runner.output = "" }
@@ -2991,9 +3330,7 @@ struct Workspace: View {
     @AppStorage("marsian.model.coding") private var marsianCoding = ""
     @AppStorage("marsian.model.vision") private var marsianVision = ""
     @AppStorage("marsian.model.background") private var marsianBackground = ""
-    @AppStorage("marsian.backgroundOptIn") private var marsianBackgroundOptIn = false
-    @ViewState private var marsianAutomationName = ""
-    @ViewState private var marsianAutomationMinutes = 60
+    @AppStorage("marsian.queueOptIn.v1") private var marsianBackgroundOptIn = false
     @ViewState private var pluginPrompt = ""
     @ViewState private var pluginStage = ""
     @ViewState private var pluginReport = ""
@@ -3052,8 +3389,13 @@ struct Workspace: View {
     @ViewState private var agentMode = false
     @ViewState private var showAgentSettings = false
     @ViewState private var useInstructions = false
+    @ViewState private var readOnlyAgent = true
+    @ViewState private var agentSteps = 6
+    @ViewState private var agentCalls = 12
+    @ViewState private var sessionReadGrant = ""
     @ViewState private var restoring: Runner.Activity?
     @AppStorage("agentWorkspace") private var agentFolder = ""
+    @AppStorage("mars.agent.localReadGrant") private var savedReadGrant = ""
     @ViewState private var confirmAttachment = false
     @ViewState private var confirmRemoval = false
     @ViewState private var projectEntry = ""
@@ -3161,6 +3503,7 @@ struct Workspace: View {
                     discovery.models = runner.models
                     discovery.modelInfo = runner.modelInfo
                     discovery.catalogAccount = runner.catalogAccount
+                    discovery.catalogBinding = runner.catalogBinding
                 } else if remote.contains(provider) { discovery.restoreModels(provider) }
             }
             if !open && section == "Chat" && !showPalette {
@@ -3232,12 +3575,16 @@ struct Workspace: View {
             consent = nil
         }
         .onChange(of: input) { _ in consent = nil }
+        .onChange(of: runner.stagedImages) { _ in consent = nil }
+        .onChange(of: runner.copies) { _ in consent = nil }
         .onChange(of: mode) { _ in
             if !runner.active { runner.clearAttachment() }
             consent = nil
             if !runner.active { runner.output = ""; runner.showResult = false }
         }
         .onChange(of: session) { _ in
+            runner.clearAgent()
+            sessionReadGrant = ""
             followLatest = followDefault
             runner.resetDraft()
             runner.errorText = ""
@@ -3279,6 +3626,7 @@ struct Workspace: View {
         .onReceive(NotificationCenter.default.publisher(for: .marsSessionRemoved)) { notice in
             sessionRemoved(notice)
         }
+        .background(ScheduleClock(database: marsianDB, enabled: marsianBackgroundOptIn && vaultExists).id(vault))
         .onReceive(NotificationCenter.default.publisher(for: .marsVaultReady)) { _ in
             if section == "Chat" && !runner.active { loadConversation() }
         }
@@ -3772,6 +4120,7 @@ struct Workspace: View {
         runner.models = discovery.models
         runner.modelInfo = discovery.modelInfo
         runner.catalogAccount = discovery.catalogAccount
+        runner.catalogBinding = discovery.catalogBinding
         ModelRoute.remember(destination, id, slot: discovery.slot)
     }
     private var savedDestination: Bool {
@@ -4152,7 +4501,7 @@ struct Workspace: View {
             if runner.attachment != nil {
                 HStack {
                     Image(systemName: "doc.text").foregroundColor(DesignTokens.secondaryText)
-                    Text("\(runner.copies.count) attached · review before sending").font(.system(size: 12))
+                    Text("\(runner.copies.count) text copies · review before sending").font(.system(size: 12))
                     Spacer()
                     Button("Review") { reviewFiles = true }
                     Button("Remove") { runner.clearAttachment(); consent = nil }
@@ -4163,7 +4512,7 @@ struct Workspace: View {
             if !runner.stagedImages.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "photo").foregroundColor(DesignTokens.secondaryText)
-                    Text("\(runner.stagedImages.count) image\(runner.stagedImages.count == 1 ? "" : "s") for direct model input")
+                    Text("\(runner.stagedImages.count) original files for native input")
                         .font(.system(size: 12))
                     if let first = runner.stagedImages.first {
                         Text(first.name + (runner.stagedImages.count > 1 ? " +\(runner.stagedImages.count - 1)" : ""))
@@ -4171,7 +4520,7 @@ struct Workspace: View {
                             .lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
-                    Button("Clear images") { runner.clearImages(); consent = nil }
+                    Button("Clear originals") { runner.clearImages(); consent = nil }
                         .font(.system(size: 12))
                 }
                 .frame(maxWidth: DesignTokens.composerWidth)
@@ -4290,12 +4639,54 @@ struct Workspace: View {
             && (runner.agent?.pending.isEmpty ?? true)
             && (!remote.contains(provider) || consent != nil)
     }
+    // A remembered local read grant is scoped to one selected folder identity,
+    // project, route and model. Never derive a grant from a server response.
+    private var localReadScope: String {
+        guard local.contains(provider), !agentFolder.isEmpty,
+              let info = try? FileManager.default.attributesOfItem(atPath: agentFolder),
+              let device = info[.systemNumber] as? NSNumber,
+              let inode = info[.systemFileNumber] as? NSNumber,
+              let encoded = try? JSONEncoder().encode([project, provider, model, agentFolder,
+                                                       device.stringValue, inode.stringValue]) else { return "" }
+        return encoded.base64EncodedString()
+    }
+    private var approvedLocalReads: Bool {
+        let scope = localReadScope
+        return !scope.isEmpty && (savedReadGrant == scope || sessionReadGrant == scope)
+    }
+    private func agentLimits(marsian: Bool = false) -> String {
+        let review = marsian || !approvedLocalReads
+        return #"{"steps":\#(agentSteps),"calls":\#(agentCalls),"readOnly":\#(readOnlyAgent),"reviewReads":\#(review)}"#
+    }
+    private var agentSafety: some View {
+        HStack {
+            Toggle("Read only", isOn: $readOnlyAgent).onChange(of: readOnlyAgent) { _ in consent = nil }
+            Menu("Run limits · \(agentSteps) steps · \(agentCalls) calls") {
+                Stepper("Model steps · \(agentSteps)", value: $agentSteps, in: 1...12)
+                Stepper("Tool calls · \(agentCalls)", value: $agentCalls, in: 1...32)
+            }.fixedSize()
+                .onChange(of: agentSteps) { _ in consent = nil }
+                .onChange(of: agentCalls) { _ in consent = nil }
+            if local.contains(provider) {
+                Menu(approvedLocalReads ? "Local reads allowed" : "Review each read") {
+                    Text("Applies to this project, folder and local model. Allows read-only research children.")
+                    Button("Allow for this session") { savedReadGrant = ""; sessionReadGrant = localReadScope }
+                    Button("Remember for this folder") { sessionReadGrant = ""; savedReadGrant = localReadScope }
+                    Button("Revoke local reads") { sessionReadGrant = ""; savedReadGrant = "" }
+                }.fixedSize().disabled(agentFolder.isEmpty)
+            } else {
+                Text("Each read requires approval. Model steps can incur charges.").foregroundColor(.secondary)
+            }
+        }.disabled(runner.active).font(.system(size: 12)).frame(maxWidth: DesignTokens.composerWidth)
+    }
+
     @ViewBuilder var agentPanel: some View {
+        agentSafety
         HStack {
             Toggle("Include root AGENTS.md", isOn: $useInstructions)
                 .disabled(agentFolder.isEmpty)
                 .onChange(of: useInstructions) { _ in consent = nil }
-                .onChange(of: agentFolder) { _ in useInstructions = false }
+                .onChange(of: agentFolder) { _ in useInstructions = false; sessionReadGrant = ""; consent = nil }
             Spacer()
             Button("MCP & permissions…") { showAgentSettings = true }
                 .disabled(runner.active || !vaultExists)
@@ -4305,7 +4696,7 @@ struct Workspace: View {
             }.disabled(runner.active || !vaultExists)
         }.font(.system(size: 12)).frame(maxWidth: DesignTokens.composerWidth)
         if let report = runner.agent {
-            let summary = "\(report.state.capitalized) · step \(report.step)/12 · \(report.activity.count) tools"
+            let summary = "\(report.state.capitalized) · step \(report.step)/\(report.stepLimit ?? 12) · \(report.activity.count) tools"
             DisclosureGroup("\(summary) · ~\(report.estimated) input tokens") {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
@@ -4359,7 +4750,7 @@ struct Workspace: View {
             }
             Button("Choose folder") { chooseAgentFolder() }.font(.system(size: 12))
             if !agentFolder.isEmpty {
-                Button("Clear") { agentFolder = ""; consent = nil }.font(.system(size: 12))
+                Button("Clear") { agentFolder = ""; savedReadGrant = ""; sessionReadGrant = ""; consent = nil }.font(.system(size: 12))
             }
             Button("Off") { agentMode = false; consent = nil }.font(.system(size: 12))
         }
@@ -4368,6 +4759,8 @@ struct Workspace: View {
     func approvalPanel(_ report: Runner.AgentReport) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Approval needed · \(report.workspace) · step \(report.step)")
+                .font(.system(size: 12, weight: .semibold)).textSelection(.enabled)
+            Text("One call only. Tool results and decisions continue to \(report.provider) / \(report.model).")
                 .font(.system(size: 12, weight: .semibold))
             ScrollView {
             ForEach(report.pending) { pending in
@@ -4403,6 +4796,12 @@ struct Workspace: View {
         consent = nil
     }
     func agentConsent() -> Bool {
+        guard let report = runner.agent, report.workspace == agentFolder,
+              report.provider == provider, report.model == model,
+              report.reviewReads != false || approvedLocalReads else {
+            runner.errorText = "Select the original workspace, model and read permissions or cancel this run."
+            return false
+        }
         guard remote.contains(provider) else { return true }
         guard let account = ProviderAccount(provider, slot: runner.slot),
               let approval = Runner.CloudConsent(account) else {
@@ -4481,11 +4880,13 @@ struct Workspace: View {
         let panel = NSOpenPanel()
         panel.resolvesAliases = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.png, .jpeg, .webP, .gif]
-        panel.message = ""
+        let pdfAllowed = provider == "anthropic" && runner.modelInfo[model]?.pdf == true
+        panel.allowedContentTypes = pdfAllowed ? [.png, .jpeg, .webP, .gif, .pdf] : [.png, .jpeg, .webP, .gif]
+        panel.message = pdfAllowed ? "Send the original image or PDF. Use Attach for local OCR or text extraction." :
+            "Send the original image. Use Attach for local OCR or PDF text extraction."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         consent = nil
-        runner.stageImage(url)
+        runner.stageImage(url, document: pdfAllowed && url.pathExtension.lowercased() == "pdf")
     }
     private func chooseAttachments() -> Bool {
         guard !runner.active else { return false }
@@ -4604,7 +5005,7 @@ struct Workspace: View {
                 Text(runner.contextEstimate).font(.caption).foregroundColor(.secondary)
             }
             Text(runner.stagedImages.isEmpty ? "No images for model input." :
-                 "\(runner.stagedImages.count) image\(runner.stagedImages.count == 1 ? "" : "s") staged for direct model input.")
+                 "\(runner.stagedImages.count) originals staged for native input.")
                 .font(.caption).foregroundColor(.secondary)
             Text(runner.attachment == nil ? "No attachment staged." : "Attachment staged — review before sending.")
                 .font(.caption).foregroundColor(.secondary)
@@ -4824,7 +5225,7 @@ struct Workspace: View {
         if !model.contains(",") { entries.insert(entry, at: 0) }
 
         let args = agentMode ? ["agent", db[1], project, session, provider, model,
-                                useInstructions ? "start-guided" : "start", agentFolder] :
+                                useInstructions ? "start-guided" : "start", agentFolder, agentLimits()] :
             (mode == .temporary ? ["ask", provider, model] :
             ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : []))
         runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent, images: agentMode ? [] : runner.stagedImages)
@@ -4886,14 +5287,14 @@ struct Workspace: View {
     func chooseLocal(engine: Bool) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = !engine
-        panel.message = engine ? "Choose a trusted llama-cli executable" :
+        panel.message = engine ? "Choose a trusted llama-cli or llama-completion executable" :
             "Choose one GGUF or 2–8 quantizations of the same trusted model. Mars prioritizes context, then precision."
         panel.directoryURL = engine ? nil : home
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let path = url.resolvingSymlinksInPath()
         if engine {
-            guard path.lastPathComponent == "llama-cli", FileManager.default.isExecutableFile(atPath: path.path) else {
-                runner.output = "Choose an executable named llama-cli."
+            guard ["llama-cli", "llama-completion"].contains(path.lastPathComponent), FileManager.default.isExecutableFile(atPath: path.path) else {
+                runner.output = "Choose an executable named llama-cli or llama-completion."
                 return
             }
             localExecutable = path.path
@@ -4913,7 +5314,8 @@ struct Workspace: View {
     }
     @ViewBuilder var localControls: some View {
         let memory = String(ProcessInfo.processInfo.physicalMemory)
-        Text("Temporary text completion. Only run a trusted llama-cli. It runs with your account permissions. No history or cloud fallback.")
+        Text("Bonsai PTQ1_0 requires a compatible llama-completion build, CPU mode and a prompt of at most 432 UTF-8 bytes.").font(.caption)
+        Text("Temporary text completion. Only run a trusted llama-cli or llama-completion. It runs with your account permissions. No history or cloud fallback.")
             .font(.callout)
         catalogControls
         #if arch(arm64)
@@ -4936,7 +5338,7 @@ struct Workspace: View {
         }
         #endif
         HStack {
-            Button("Choose llama-cli…") { chooseLocal(engine: true) }
+            Button("Choose llama.cpp executable…") { chooseLocal(engine: true) }
             Text(localExecutable).lineLimit(1).truncationMode(.middle)
         }
         HStack {
@@ -5077,12 +5479,12 @@ struct Workspace: View {
         case "Images":
             HStack {
                 Button("Add image…") { chooseImage() }.disabled(runner.active && section != "Images")
-                Button("Clear images") { runner.clearImages() }.disabled(runner.stagedImages.isEmpty)
+                Button("Clear originals") { runner.clearImages() }.disabled(runner.stagedImages.isEmpty)
             }
             ForEach(runner.stagedImages, id: \.name) { image in
                 Text(image.name).lineLimit(1)
             }
-            if runner.stagedImages.isEmpty { Text("No images staged. Images are sent only with a message to a vision-capable model.").font(.caption).foregroundColor(.secondary) }
+            if runner.stagedImages.isEmpty { Text("No originals staged. Use Attach for local OCR or PDF text extraction.").font(.caption).foregroundColor(.secondary) }
         case "Downloads":
             Text("Paste a direct HTTPS GGUF link above. Redirects are refused. The file is verified before use.")
             TextField("Expected SHA-256", text: $digest)
@@ -5127,9 +5529,12 @@ struct Workspace: View {
             }
             consent = approval
         }
+        assistant.slot = slot
         marsianReload = true
         if agentMode {
-            guard Runner.supportsAgent(runner.modelInfo[mid]) else {
+            if remote.contains(route) { assistant.restoreModels(route) }
+            else if route == provider { assistant.modelInfo = runner.modelInfo }
+            guard Runner.supportsAgent(assistant.modelInfo[mid]) else {
                 marsianReload = false
                 assistant.errorText = "This model does not advertise agent tools. Turn off Agent mode in Marsian controls."
                 return
@@ -5140,7 +5545,7 @@ struct Workspace: View {
                 return
             }
             assistant.sendChat(["agent", vault, "marsian", "marsian-main", route, mid,
-                                useInstructions ? "start-guided" : "start", agentFolder],
+                                useInstructions ? "start-guided" : "start", agentFolder, agentLimits(marsian: true)],
                                prompt: marsianInput, cloud: remote.contains(route) ? route : nil,
                                approved: nil, consent: consent, images: [])
         } else {
@@ -5153,6 +5558,48 @@ struct Workspace: View {
         if assistant.active { marsianInput = "" }
     }
 
+    private func marsianDecision(_ operation: String, call: String? = nil) {
+        guard let report = assistant.agent, !assistant.active else { return }
+        let request = ["agent", vault, "marsian", "marsian-main", report.provider, report.model,
+                       operation, report.run] + (call.map { [$0] } ?? [])
+        if operation == "cancel" { assistant.run(request); return }
+        let route = marsianRoute()
+        guard report.workspace == agentFolder, report.provider == route.route,
+              report.model == route.model, report.reviewReads == true else {
+            assistant.errorText = "Choose the original model and workspace or cancel the run."
+            return
+        }
+        assistant.slot = route.slot
+        let cloud = remote.contains(route.route) ? route.route : nil
+        let approval = cloud.flatMap { ProviderAccount($0, slot: route.slot) }.flatMap { Runner.CloudConsent($0) }
+        guard cloud == nil || approval != nil else {
+            assistant.errorText = "Authorize the original provider account to continue."
+            return
+        }
+        marsianReload = true
+        assistant.run(request, cloud: cloud, consent: approval)
+    }
+    @ViewBuilder private var marsianApprovals: some View {
+        if let report = assistant.agent, ["running", "awaiting_approval"].contains(report.state) {
+            VStack(alignment: .leading) {
+                Text("\(report.workspace) · Results continue to \(report.provider) / \(report.model)").font(.caption)
+                ScrollView {
+                    ForEach(report.pending) { pending in
+                        Text(pending.name).bold()
+                        Text(verbatim: pending.diff).font(DesignTokens.mono).textSelection(.enabled)
+                        HStack {
+                            Button("Approve once") { marsianDecision("approve", call: pending.call_id) }
+                            Button("Deny") { marsianDecision("deny", call: pending.call_id) }
+                        }
+                    }
+                }.frame(maxHeight: report.pending.isEmpty ? 0 : 180)
+                HStack {
+                    if report.pending.isEmpty { Button("Resume") { marsianDecision("resume") } }
+                    Button("Cancel run") { marsianDecision("cancel") }
+                }
+            }.padding(8).disabled(assistant.active)
+        }
+    }
     var marsianComposer: some View {
         HStack(alignment: .bottom, spacing: 10) {
             TextEditor(text: $marsianInput)
@@ -5189,6 +5636,10 @@ struct Workspace: View {
                 Menu {
                     Button("Controls, memory and tasks…") { showMarsianControls = true }
                     Button("Permissions…") { showMarsianPermissions = true }
+                    Button("Load latest agent run") {
+                        let current = marsianRoute()
+                        assistant.run(["agent", vault, "marsian", "marsian-main", current.route, current.model, "latest"])
+                    }.disabled(assistant.active)
                     Toggle("Agent mode", isOn: $agentMode)
                 } label: { Image(systemName: "slider.horizontal.3") }
                 .menuStyle(.borderlessButton).help("Marsian controls").accessibilityLabel("Marsian controls")
@@ -5199,6 +5650,7 @@ struct Workspace: View {
                 Button { toggleInspector() } label: { Image(systemName: "sidebar.right") }
                     .buttonStyle(.plain).help("Inspector").accessibilityLabel("Toggle inspector")
             }
+            marsianApprovals
             if assistant.timeline.isEmpty && !assistant.active && assistant.output.isEmpty {
                 VStack(spacing: 12) {
                     Spacer(minLength: 8)
@@ -5300,7 +5752,7 @@ struct Workspace: View {
                 DisclosureGroup("Tasks and schedules", isExpanded: $marsianTasksOpen) {
                     HStack {
                         Button("Refresh tasks") { assistant.run(marsianDB + ["tasks"]) }
-                        Button("Run due task") { assistant.run(marsianDB + ["claim"]) }
+                        Button("Claim for review") { assistant.run(marsianDB + ["claim"]) }
                     }.disabled(assistant.active)
                     ForEach(assistant.tasks) { task in
                         HStack {
@@ -5315,19 +5767,8 @@ struct Workspace: View {
                         }
                     }
                     Divider()
-                    Text("Scheduled prompt").font(.headline)
-                    TextField("Name", text: $marsianAutomationName)
-                    Stepper("Every \(marsianAutomationMinutes) minutes", value: $marsianAutomationMinutes, in: 15...1440, step: 15)
-                    Button("Add schedule from composer text") {
-                        guard !marsianAutomationName.isEmpty, !marsianInput.isEmpty else { return }
-                        assistant.run(marsianDB + ["automation-add", marsianAutomationName,
-                                                   String(marsianAutomationMinutes * 60),
-                                                   String(Int64(Date().timeIntervalSince1970)),
-                                                   "true"], input: marsianInput)
-                    }.disabled(assistant.active || marsianAutomationName.isEmpty || marsianInput.isEmpty)
-                    Button("List schedules") { assistant.run(marsianDB + ["automation-list"]) }
-                    Toggle("Allow background execution while Mars is open", isOn: $marsianBackgroundOptIn)
-                    Text("Mars does not run while the Mac is off. No always-on service is installed.").font(.caption).foregroundColor(.secondary)
+                    ScheduleManager(database: marsianDB, composer: $marsianInput, enabled: $marsianBackgroundOptIn)
+                        .id(vault)
                     if !assistant.output.isEmpty {
                         Text(verbatim: assistant.output).font(.caption).textSelection(.enabled)
                     }

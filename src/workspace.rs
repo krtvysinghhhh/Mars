@@ -27,7 +27,7 @@ fn invalid() -> io::Error {
 /// Resolve and pin the explicitly chosen workspace directory.
 pub fn canonical_root(input: &str) -> io::Result<PathBuf> {
     let path = Path::new(input);
-    if !path.is_absolute() || input.len() > 4096 || input.contains('\0') {
+    if !path.is_absolute() || input.len() > 4096 || input.chars().any(unsafe_display) {
         return Err(deny());
     }
     let meta = std::fs::symlink_metadata(path)?;
@@ -41,10 +41,29 @@ pub fn canonical_root(input: &str) -> io::Result<PathBuf> {
     Ok(canonical)
 }
 
+pub(crate) fn unsafe_display(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn private_key(text: &str) -> bool {
+    text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----")
+}
+
 fn sensitive(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.starts_with('.')
-        || ["id_rsa", "id_ed25519", "credentials", "credentials.json"].contains(&lower.as_str())
+    name.chars().any(unsafe_display)
+        || lower.starts_with('.')
+        || [
+            "id_rsa",
+            "id_dsa",
+            "id_ed25519",
+            "id_ecdsa",
+            "credentials",
+            "credentials.json",
+            "auth.json",
+        ]
+        .contains(&lower.as_str())
         || [".pem", ".p12", ".key", ".pfx"]
             .iter()
             .any(|ext| lower.ends_with(ext))
@@ -87,14 +106,26 @@ fn cstring(name: &str) -> io::Result<std::ffi::CString> {
 #[cfg(unix)]
 fn open_root_path(root: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let meta = std::fs::symlink_metadata(root)?;
-    if !meta.is_dir() || meta.file_type().is_symlink() {
+    if !root.is_absolute() || root == Path::new("/") {
         return Err(deny());
     }
-    std::fs::OpenOptions::new()
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let mut dir = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(root)
+        .custom_flags(flags)
+        .open("/")?;
+    for component in root.components().skip(1) {
+        let std::path::Component::Normal(name) = component else {
+            return Err(deny());
+        };
+        dir = open_child(
+            &dir,
+            name.to_str().ok_or_else(deny)?,
+            libc::O_RDONLY | flags,
+            0,
+        )?;
+    }
+    Ok(dir)
 }
 
 #[cfg(unix)]
@@ -182,7 +213,11 @@ pub fn read_file(root: &Path, relative: &str) -> Result<String, String> {
     if bytes.contains(&0) {
         return Err("Binary files are not returned as text.".into());
     }
-    String::from_utf8(bytes).map_err(|_| "File is not valid UTF-8 text.".into())
+    let text = String::from_utf8(bytes).map_err(|_| "File is not valid UTF-8 text.")?;
+    if private_key(&text) {
+        return Err("Private key material is excluded.".into());
+    }
+    Ok(text)
 }
 
 /// Inspect only a local repository's HEAD. Never run Git, follow gitdir
@@ -228,12 +263,21 @@ fn dir_entries(dir: &File) -> io::Result<Vec<(String, bool, bool)>> {
         unsafe { libc::close(dup) };
         return Err(io::Error::last_os_error());
     }
+    struct Entries(*mut libc::DIR);
+    impl Drop for Entries {
+        fn drop(&mut self) {
+            // SAFETY: exact owner of the stream returned by fdopendir.
+            unsafe { libc::closedir(self.0) };
+        }
+    }
+    let _owner = Entries(stream);
     let mut out = Vec::new();
-    loop {
+    // Bound even directories containing only hidden/non-UTF8 names.
+    for _ in 0..=4096 {
         // SAFETY: stream is a valid DIR* until closedir.
         let entry = unsafe { libc::readdir(stream) };
         if entry.is_null() {
-            break;
+            return Ok(out);
         }
         // SAFETY: d_name is NUL terminated within the dirent.
         let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
@@ -268,9 +312,7 @@ fn dir_entries(dir: &File) -> io::Result<Vec<(String, bool, bool)>> {
         };
         out.push((name.to_owned(), is_dir, is_file));
     }
-    // SAFETY: stream is valid and closed exactly once here.
-    unsafe { libc::closedir(stream) };
-    Ok(out)
+    Err(invalid())
 }
 
 /// List non-hidden, non-sensitive entries in a workspace directory.
@@ -281,7 +323,7 @@ pub fn list_dir(root: &Path, relative: &str) -> Result<Vec<String>, String> {
         let mut entries: Vec<String> = dir_entries(&dir)
             .map_err(|_| "Directory is not readable.".to_string())?
             .into_iter()
-            .filter(|(name, _, _)| !sensitive(name))
+            .filter(|(name, dir, file)| (*dir || *file) && !sensitive(name))
             .map(|(name, is_dir, _)| if is_dir { format!("{name}/") } else { name })
             .collect();
         entries.sort();
@@ -359,6 +401,7 @@ fn walk_search(
             format!("{prefix}/{name}")
         };
         if is_dir {
+            *files += 1;
             if let Ok(child) = open_child(
                 dir,
                 &name,
@@ -384,6 +427,9 @@ fn walk_search(
                 let Ok(text) = std::str::from_utf8(&bytes) else {
                     continue;
                 };
+                if private_key(text) {
+                    continue;
+                }
                 for (number, line) in text.lines().enumerate() {
                     if line.contains(query) {
                         let hit = format!(
@@ -447,6 +493,16 @@ pub fn preview_write(root: &Path, relative: &str, content: &str) -> Result<Write
         }
         None => "",
     };
+    if [old, content].iter().any(|text| {
+        private_key(text)
+            || text
+                .chars()
+                .any(|c| unsafe_display(c) && !matches!(c, '\n' | '\t' | '\r'))
+    }) {
+        return Err(
+            "Private key material and ambiguous display characters cannot be reviewed.".into(),
+        );
+    }
     let diff = line_diff(relative, old, content)?;
     if diff.len() > MAX_DIFF_BYTES {
         return Err("Diff exceeds the review limit.".into());
@@ -660,6 +716,21 @@ mod tests {
         symlink(outside.join("secret.txt"), dir.join("link.txt")).unwrap();
         symlink(&outside, dir.join("escape")).unwrap();
         assert!(read_file(&root, "link.txt").is_err());
+        assert!(read_file(&root.join("escape"), "secret.txt").is_err());
+        assert!(read_file(&root.join("escape/subdir"), "secret.txt").is_err());
+        std::fs::write(
+            dir.join("notes.txt"),
+            "-----BEGIN PRIVATE KEY-----\nsynthetic",
+        )
+        .unwrap();
+        assert!(read_file(&root, "notes.txt").is_err());
+        assert!(search_text(&root, "", "synthetic", 1).unwrap().is_empty());
+        assert!(preview_write(&root, "notes.txt", "replace").is_err());
+        assert!(preview_write(&root, "safe.txt", "bad\u{2066}text").is_err());
+        assert!(!list_dir(&root, "")
+            .unwrap()
+            .iter()
+            .any(|entry| entry == "link.txt"));
         assert!(read_file(&root, "escape/secret.txt").is_err());
         assert!(list_dir(&root, "escape").is_err());
         std::fs::write(dir.join(".env"), "secret").unwrap();

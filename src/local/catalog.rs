@@ -116,7 +116,9 @@ impl Catalog {
                         self.partial = true;
                         continue;
                     }
-                    if name == "llama-cli" && info.st_mode & 0o111 != 0 {
+                    if (name == "llama-cli" || name == "llama-completion")
+                        && info.st_mode & 0o111 != 0
+                    {
                         self.tools.push(full.to_owned());
                     } else if name.to_ascii_lowercase().ends_with(".gguf")
                         && !name.to_ascii_lowercase().starts_with("ggml-vocab-")

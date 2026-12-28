@@ -52,6 +52,70 @@ class Vault(unittest.TestCase):
                 conn.execute("INSERT INTO draft(session_id,body) VALUES('s',?)", (MARK,))
         conn.close()
 
+    def schedule_review(self, name="first", kind="once", policy="coalesce", due=0, retries=1):
+        return self.db("automation-create", name, name, kind, "300", str(due),
+                       "Asia/Kolkata", policy, str(retries), "true", data=MARK)
+
+    def test_schedule_review_is_durable_scoped_and_retried_only_once(self):
+        self.invoke("init", self.path)
+        self.assertTrue(self.schedule_review())
+        self.assertEqual(self.db("automation-tick")["queued"], 1)
+        self.assertEqual(self.db("automation-tick")["queued"], 0)
+        board = self.db("automation-dashboard")
+        self.assertNotIn(MARK, str(board))
+        self.assertFalse(board["schedules"][0]["enabled"])
+        self.assertEqual(board["schedules"][0]["zone"], "Asia/Kolkata")
+        task = str(board["runs"][0]["task"])
+        for operation, identifier in [("automation-review", task), ("automation-prompt", "first")]:
+            self.invoke("db", self.path, "other", operation, identifier, fail=True)
+        self.assertEqual(self.db("automation-review", task), MARK)
+        self.db("automation-review", task, fail=True)
+        self.assertTrue(self.db("finish", task, "failed", data="review failed"))
+        self.assertTrue(self.db("automation-dashboard")["runs"][0]["retry"])
+        self.db("automation-edit", "first", "changed", "once", "300", "0", "UTC",
+                "coalesce", "1", "false", data="changed")
+        retry = str(self.db("automation-retry", task))
+        self.db("automation-retry", task, fail=True)
+        self.assertEqual(self.db("automation-review", retry), MARK)
+        self.db("finish", retry, "failed", data="review failed")
+        self.db("automation-retry", retry, fail=True)
+        backup = self.folder / "snapshot.mars"
+        self.invoke("backup", self.path, backup)
+        self.invoke("verify", backup)
+        self.assertEqual(self.invoke("db", backup, "p", "automation-dashboard"), self.db("automation-dashboard"))
+        self.assertTrue(self.db("automation-remove", "first"))
+        self.assertEqual(len(self.db("automation-dashboard")["runs"]), 2)
+        self.assertEqual(self.db("automation-dashboard")["schedules"], [])
+        self.assertNotIn(MARK.encode(), self.path.read_bytes())
+
+    def test_schedule_pause_wake_skip_and_competing_workers(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.invoke("init", self.path)
+        self.schedule_review("once")
+        self.schedule_review("late", policy="skip")
+        self.schedule_review("wake", "wake")
+        self.schedule_review("repeat", "interval")
+        self.db("automation-set", "repeat", "false", "-")
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            ticks = list(executor.map(lambda _: self.db("automation-tick"), range(4)))
+        self.assertEqual(sum(r["queued"] for r in ticks), 1)
+        self.assertEqual(sum(r["skipped"] for r in ticks), 1)
+        self.assertEqual(self.db("automation-wake")["queued"], 1)
+        self.assertEqual(self.db("automation-wake")["queued"], 0)
+        self.db("automation-set", "repeat", "true", "-")
+        self.assertEqual(self.db("automation-tick")["queued"], 1)
+        board = self.db("automation-dashboard")
+        repeat = next(r for r in board["schedules"] if r["id"] == "repeat")
+        self.assertGreater(repeat["due"], time.time() - 1)
+        self.assertEqual(repeat["due"] % 300, 0)
+        self.db("automation-set", "repeat", "-", "0")
+        self.assertEqual(self.db("automation-tick")["queued"], 0)
+        task = str(next(r for r in board["runs"] if r["name"] == "repeat")["task"])
+        self.assertTrue(self.db("finish", task, "cancelled", data="cancelled"))
+        self.assertEqual(self.db("automation-tick")["queued"], 0)
+        self.db("automation-create", "bad", "bad", "shell", "300", "0", "UTC",
+                "coalesce", "1", "true", data=MARK, fail=True)
+
     def test_duplicate_and_move_are_scoped(self):
         self.invoke("init", self.path)
         self.db("create", "initial")

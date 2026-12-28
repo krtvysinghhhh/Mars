@@ -83,10 +83,10 @@ case "$*" in *--no-display-prompt*"-c 2048"*"-ngl 0"*) cat ;; *) exit 2 ;; esac
     let content = metadata(512);
     let model = dir.join(format!("{:x}.gguf", Sha256::digest(&content)));
     fs::write(&model, &content).unwrap();
-    let invoke = || {
+    let invoke = |worker: &std::path::Path| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_mars-core"))
             .arg("gguf-stdin")
-            .arg(&worker)
+            .arg(worker)
             .arg(&model)
             .args(["8589934592", "cpu"])
             .env("MARS_SECRET", "sentinel")
@@ -103,13 +103,40 @@ case "$*" in *--no-display-prompt*"-c 2048"*"-ngl 0"*) cat ;; *) exit 2 ;; esac
             .unwrap();
         child.wait_with_output().unwrap()
     };
-    let response = invoke();
+    let oversized = Command::new(env!("CARGO_BIN_EXE_mars-core"))
+        .arg("gguf-stdin")
+        .arg(&worker)
+        .arg(&model)
+        .args(["8589934592", "cpu", "1777"])
+        .output()
+        .unwrap();
+    assert!(!oversized.status.success());
+    assert!(oversized.stdout.is_empty());
+    let response = invoke(&worker);
     assert!(response.status.success());
     assert_eq!(response.stdout, b"private text");
+    let completion = dir.join("llama-completion");
+    fs::write(
+        &completion,
+        br#"#!/bin/sh
+test -z "$MARS_SECRET" && test "$1" = -m && test "$3" = -f && test "$4" = /dev/stdin || exit 1
+case "$*" in *--offline*"--device none --no-kv-offload --no-op-offload"*) cat ;; *) exit 2 ;; esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&completion, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = invoke(&completion);
+    assert!(result.status.success());
+    assert_eq!(result.stdout, b"private text");
+    let alias = dir.join("unapproved");
+    std::os::unix::fs::symlink(&completion, &alias).unwrap();
+    assert!(!invoke(&alias).status.success());
+    fs::remove_file(alias).unwrap();
+    fs::remove_file(completion).unwrap();
     let mut altered = content;
     *altered.last_mut().unwrap() = 1;
     fs::write(&model, altered).unwrap();
-    let failed = invoke();
+    let failed = invoke(&worker);
     assert!(!failed.status.success());
     assert!(failed.stdout.is_empty());
     assert!(!String::from_utf8_lossy(&failed.stderr).contains("private text"));
@@ -167,4 +194,47 @@ fn variant_selection_obeys_capacity_shape_and_format() {
         fs::remove_file(name).unwrap();
     }
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn hybrid_requires_the_supported_state_layout_and_memory_budget() {
+    fn append(buf: &mut Vec<u8>, s: &str) {
+        buf.extend((s.len() as u64).to_le_bytes());
+        buf.extend(s.as_bytes());
+    }
+    let mut data = b"GGUF".to_vec();
+    data.extend(3u32.to_le_bytes());
+    data.extend(1u64.to_le_bytes());
+    data.extend(15u64.to_le_bytes());
+    append(&mut data, "general.architecture");
+    data.extend(8u32.to_le_bytes());
+    append(&mut data, "qwen35");
+    for (key, n) in [
+        ("general.file_type", 143u32),
+        ("qwen35.context_length", 262144),
+        ("qwen35.block_count", 32),
+        ("qwen35.embedding_length", 4096),
+        ("qwen35.attention.head_count", 16),
+        ("qwen35.attention.head_count_kv", 4),
+        ("qwen35.attention.key_length", 256),
+        ("qwen35.attention.value_length", 256),
+        ("qwen35.ssm.conv_kernel", 4),
+        ("qwen35.ssm.state_size", 128),
+        ("qwen35.ssm.group_count", 16),
+        ("qwen35.ssm.time_step_rank", 32),
+        ("qwen35.ssm.inner_size", 4096),
+        ("qwen35.full_attention_interval", 4),
+    ] {
+        append(&mut data, key);
+        data.extend(4u32.to_le_bytes());
+        data.extend(n.to_le_bytes());
+    }
+    let p = plan(&data[..], 2 << 30, 8 << 30).unwrap();
+    assert_eq!(p.context, 512);
+    assert_eq!(p.estimate, (3 << 30) + (64 << 20));
+    assert!(plan(&data[..], 2 << 30, 4 << 30).is_err());
+    assert!(plan(&data[..], u64::MAX, 8 << 30).is_err());
+    let n = data.len();
+    data[n - 4] = 8;
+    assert!(plan(&data[..], 2 << 30, 8 << 30).is_err());
 }

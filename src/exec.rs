@@ -49,9 +49,9 @@ pub fn prepare(
         return Err(invalid("Program must be an absolute path."));
     }
     if args.len() > MAX_ARGS
-        || args
-            .iter()
-            .any(|arg| arg.len() > MAX_ARG_BYTES || arg.contains('\0'))
+        || args.iter().any(|arg| {
+            arg.len() > MAX_ARG_BYTES || arg.chars().any(crate::workspace::unsafe_display)
+        })
         || args.iter().map(|arg| arg.len() + 1).sum::<usize>() > MAX_COMMAND_BYTES
     {
         return Err(invalid("Command arguments exceed the limit."));
@@ -168,6 +168,45 @@ fn read_bounded(
     })
 }
 
+/// Apply per-child hard limits before running the sandbox launcher. Only
+/// tighten inherited limits. Never run the target when setup fails.
+pub(crate) fn restrict_child(command: &mut Command, seconds: u64) -> Result<(), String> {
+    let mut limits = Vec::new();
+    for (kind, cap) in [
+        (libc::RLIMIT_CPU, seconds),
+        (libc::RLIMIT_CORE, 0),
+        (libc::RLIMIT_NOFILE, 128),
+    ] {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: writable rlimit for a known resource, in the parent.
+        if unsafe { libc::getrlimit(kind, &mut limit) } != 0 {
+            return Err("Could not inspect sandbox limits.".into());
+        }
+        limit.rlim_cur = limit.rlim_cur.min(cap);
+        limit.rlim_max = limit.rlim_cur;
+        limits.push((kind, limit));
+    }
+    // SAFETY: process group and limits use only fixed parent-owned data and
+    // system calls in the child. No allocator, logging, environment or locks.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            for (kind, limit) in &limits {
+                if libc::setrlimit(*kind, limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
 // The literal "/" is required by dyld; it is NOT a recursive grant.
 pub(crate) const PROFILE: &str = r#"(version 1)
 (deny default)
@@ -256,16 +295,7 @@ pub fn run(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // SAFETY: setpgid is async-signal-safe in the child before exec.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setpgid(0, 0) == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
-        });
-    }
+    restrict_child(&mut command, timeout_seconds)?;
     let started = Instant::now();
     let mut child = command
         .spawn()
@@ -344,6 +374,8 @@ mod tests {
     #[test]
     fn no_unrestricted_fallback() {
         assert!(prepare("/bin/sh", &[], None).is_err());
+        assert!(prepare("/bin/echo", &["bad\u{202e}text".into()], None).is_err());
+        assert!(prepare("/bin/echo", &["line\nchange".into()], None).is_err());
         assert!(prepare("/usr/bin/env", &[], None).is_err());
         if !cfg!(target_os = "macos") {
             assert!(prepare("/bin/echo", &[], None).is_err());
@@ -363,6 +395,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         // /bin may itself be a symlink (Linux); prepare requires the real file.
+        let dir = dir.canonicalize().unwrap();
         let echo = std::fs::canonicalize("/bin/echo").unwrap();
         let (program, args, timeout) =
             prepare(echo.to_str().unwrap(), &["hello".into()], Some(2)).unwrap();

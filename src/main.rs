@@ -109,7 +109,7 @@ fn usage_report(usage: mars_core::provider::Usage, plan: Option<&Plan>) {
             report.insert("cache_write".into(), json!(usage.cache_write));
         }
         if let Some(plan) = plan {
-            // Local text-only estimate. Never merged into reported provider usage.
+            // Preserve the v2 text-only estimate, reporting additional costs separately.
             report.insert(
                 "estimate".into(),
                 json!({
@@ -123,6 +123,10 @@ fn usage_report(usage: mars_core::provider::Usage, plan: Option<&Plan>) {
                     "dropped_pairs": plan.dropped_pairs
                 }),
             );
+            if plan.media_tokens > 0 || plan.safety_tokens > 0 || plan.summary_pairs > 0 {
+                report.insert("budget".into(),json!({"media_reserve":plan.media_tokens,
+                    "accounted":plan.accounting_tokens,"margin":plan.safety_tokens,"excerpts":plan.summary_pairs}));
+            }
         }
         eprintln!("{}", serde_json::Value::Object(report));
     }
@@ -298,9 +302,10 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             ) if private => {}
             Some(
                 "models" | "ask" | "download" | "preview" | "attachments" | "attachment" | "image"
-                | "gguf-select" | "local-catalog" | "gguf-plan" | "providers" | "hub-search"
-                | "hub-model" | "hub-compat" | "plugin-validate" | "plugin-test" | "plugin-install"
-                | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove" | "plugin-rollback",
+                | "document" | "gguf-select" | "local-catalog" | "gguf-plan" | "providers"
+                | "hub-search" | "hub-model" | "hub-compat" | "plugin-validate" | "plugin-test"
+                | "plugin-install" | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove"
+                | "plugin-rollback",
             ) if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
@@ -320,7 +325,9 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 Error::Interrupted | Error::Cancelled => "interrupted",
                 Error::Oversize => "size",
                 Error::Empty => "empty",
-                Error::UnsupportedImage => "unsupported",
+                Error::UnsupportedImage
+                | Error::UnsupportedDocument
+                | Error::UnsupportedModality => "unsupported",
                 Error::ContextOverflow => "context",
                 _ => "provider",
             };
@@ -405,13 +412,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             } else {
                 (input()?, Vec::new())
             };
-            if !images.is_empty() && !endpoint.supports_images() {
-                return Err(failure(
-                    mars_core::provider::Error::UnsupportedImage,
-                    "chat",
-                    false,
-                ));
-            }
+            endpoint.preflight(&request,&images).map_err(|e|failure(e,"chat",false))?;
             let mut db = storage(path, private)?;
             let (turn, history) = db
                 .start_chat(p, s, &request, args.len() == 7)
@@ -492,8 +493,8 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 .map_err(|_| "Choose a local MLX model folder and trusted Python environment on Apple Silicon.")?;
         }
         #[cfg(unix)]
-        ["gguf-stdin",binary,model,memory,backend @ ("cpu"|"metal")]=>{
-            mars_core::local::run_stdin(binary.as_ref(),model.as_ref(),memory.parse().map_err(|_|"Invalid memory")?,*backend=="metal")
+        ["gguf-stdin",binary,model,memory,backend @ ("cpu"|"metal"),size @ ..] if size.len()<=1 =>{
+            mars_core::local::run_stdin(binary.as_ref(),model.as_ref(),memory.parse().map_err(|_|"Invalid memory")?,*backend=="metal",size.first().map(|n|n.parse()).transpose().map_err(|_|"Invalid prompt size")?)
               .map_err(|e|format!("Local inference unavailable: {:?}",e.kind()))?;
         }
         ["gguf", binary, model, prompt] => {
@@ -607,13 +608,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             } else {
                 (input()?, Vec::new())
             };
-            if !images.is_empty() && !endpoint.supports_images() {
-                return Err(failure(
-                    mars_core::provider::Error::UnsupportedImage,
-                    "ask",
-                    false,
-                ));
-            }
+            endpoint.preflight(&request,&images).map_err(|e|failure(e,"ask",false))?;
             let cancel = AtomicBool::new(false);
             let mut out = io::stdout().lock();
             let (usage, plan) = endpoint
@@ -640,6 +635,10 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             }
         }
         ["agent", path, p, s, provider, model, sub, rest @ ..] => {
+            let (slot,rest) = match rest.split_last() {
+                Some((slot,rest)) if slot.starts_with("--slot=") => (&slot[7..], rest),
+                _ => ("Primary", rest),
+            };
             let build = || -> Result<Endpoint, String> {
                 Endpoint::named(provider, model)
                     .and_then(|ep| ep.with_effort(effort.as_deref()))
@@ -669,7 +668,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                     }
                 }
                 let outcome: Result<mars_core::agent::Report, String> = match (*sub, rest) {
-                    ("start" | "start-guided", [workspace]) => build().and_then(|endpoint| {
+                    ("start" | "start-guided", [workspace, options @ ..]) if options.len() <= 1 => build().and_then(|endpoint| {
                         let key = credential(provider, &endpoint, piped)?;
                         let prompt = if framed {
                             framed_prompt(0)?.0
@@ -681,6 +680,8 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                             &mut db,
                             &mars_core::agent::Start {
                                 guided: *sub == "start-guided",
+                                slot,
+                                options: options.first().copied(),
                                 p,
                                 s,
                                 workspace,
@@ -697,7 +698,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                     ("resume", [run]) => build().and_then(|endpoint| {
                         let key = credential(provider, &endpoint, piped)?;
                         let mut db = storage(path, private)?;
-                        mars_core::agent::advance(&mut db, p, s, run, &endpoint, &key, agent_cancel_flag(native)?)
+                        mars_core::agent::advance(&mut db, p, s, run, &endpoint, (slot, &key), agent_cancel_flag(native)?)
                     }),
                     ("approve", [run, call_id]) | ("deny", [run, call_id]) => {
                         let allow = *sub == "approve";
@@ -706,10 +707,10 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                             let mut db = storage(path, private)?;
                             let cancel = agent_cancel_flag(native)?;
                             mars_core::agent::approve(
-                                &mut db, p, s, run, call_id, allow, cancel,
+                                &mut db, p, s, run, call_id, (allow, slot, &key), cancel,
                             )?;
                             mars_core::agent::advance(
-                                &mut db, p, s, run, &endpoint, &key, cancel,
+                                &mut db, p, s, run, &endpoint, (slot, &key), cancel,
                             )
                         })
                     }
@@ -738,10 +739,11 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 println!("{}", report.to_json());
             }
         }
-        ["image", root, file] => {
+        [kind @ ("image" | "document"), root, file] => {
             let (bytes, mime) = image::read(std::path::Path::new(root), file).map_err(|_| {
-                "Image refused. Choose a PNG, JPEG, WebP or GIF up to 8 MiB.".to_string()
+                "File refused. Choose a supported local image or PDF up to 8 MiB.".to_string()
             })?;
+            if (*kind == "document") != (mime=="application/pdf") {return Err("Use the matching image or PDF picker.".into());}
             println!(
                 "{}",
                 json!({"name":file,"mime":mime,"bytes":bytes.len(),"base64":image::encode(&bytes)})
@@ -869,6 +871,19 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                     }
                     db.policy_remove(p, action, target).map(|x| json!(x))
                 }
+                ("automation-dashboard", []) => db.automation_dashboard(p),
+                ("automation-tick" | "automation-wake", []) => db.automation_tick(p, now()?, *op == "automation-wake"),
+                ("automation-retry", [task]) => db.automation_retry(p, number(task)?, now()?).map(|id| json!(id)),
+                ("automation-review", [task]) => db.automation_review(p, number(task)?, now()?).map(|text| json!(text)),
+                ("automation-prompt", [id]) => db.automation_prompt(p, id).map(|text| json!(text)),
+                ("automation-create" | "automation-edit", [id, name, kind, interval, due, zone, missed, retries, enabled]) => {
+                    let schedule = mars_core::store::agent::AutomationInput {
+                        p, id, name, prompt: &input()?, interval: number(interval)?, next_due: number(due)?,
+                        enabled: enabled.parse().map_err(|_| "Expected boolean")?,
+                    };
+                    let rule = mars_core::store::automation::Rule { kind, zone, missed, retries: number(retries)? };
+                    db.automation_save(&schedule, &rule, *op == "automation-edit").map(|_| json!(true))
+                }
                 ("automation-list", []) => db.automation_list(p).map(|x| json!(x)),
                 ("automation-add", [id, name, interval, due, enabled]) => {
                     let interval = number(interval)?;
@@ -908,7 +923,9 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                         })).collect::<Vec<_>>();
                     db.policy_list(p).map(|rows|json!({"servers":servers,"rules":rows}))
                 }
-                ("mcp-check", [id]) => Ok(json!(mars_core::mcp::check_http(&db,p,id)?)),
+                ("mcp-browse",[id,kind])=>Ok(mars_core::mcp::browse(&db,p,id,kind,None,agent_cancel_flag(native)?)?),
+                ("mcp-preview",[id,kind,pin,key])=>Ok(mars_core::mcp::browse(&db,p,id,kind,Some((pin,key,&input()?)),agent_cancel_flag(native)?)?),
+                ("mcp-check", [id]) => Ok(json!(mars_core::mcp::check_tools(&db,p,id,agent_cancel_flag(native)?)?)),
                 ("mcp-add", [id, name, transport, target, args]) => {
                     let args = mars_core::mcp::validate_config(name, transport, target, args)
                         .map_err(|_| "Invalid MCP configuration".to_string())?;

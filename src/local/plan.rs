@@ -91,6 +91,48 @@ pub fn plan(reader: impl Read, weights: u64, hardware: u64) -> io::Result<Plan> 
             _ => skip_values(&mut input, kind, 1)?,
         }
     }
+    // The locally verified PTQ1_0 hybrid has recurrent state in addition
+    // to attention. Do not apply the standard-attention formula to arbitrary
+    // hybrids or decide from the filename. Reserve a further 512 MiB for
+    // recurrent state and scratch, and bound this profile to one 512 window.
+    if architecture == "qwen35" {
+        let expected = [
+            ("embedding_length", 4096),
+            ("block_count", 32),
+            ("attention.head_count", 16),
+            ("attention.head_count_kv", 4),
+            ("attention.key_length", 256),
+            ("attention.value_length", 256),
+            ("ssm.conv_kernel", 4),
+            ("ssm.state_size", 128),
+            ("ssm.group_count", 16),
+            ("ssm.time_step_rank", 32),
+            ("ssm.inner_size", 4096),
+            ("full_attention_interval", 4),
+        ];
+        if dims.get("general.file_type") != Some(&143)
+            || dims.get("qwen35.context_length").copied().unwrap_or(0) < 512
+            || expected
+                .iter()
+                .any(|(key, n)| dims.get(&format!("qwen35.{key}")) != Some(n))
+        {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        // Charge all layers as attention for the KV upper estimate.
+        let kv_bytes = 32 * 4 * (256 + 256) * 2 * 512;
+        let estimate = weights.checked_add(kv_bytes + (1 << 30)).ok_or(BAD)?;
+        if estimate > hardware / 2 {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        return Ok(Plan {
+            architecture,
+            context: 512,
+            kv_bytes,
+            estimate,
+            shape: [4096, 32, 16, 4, 256, 256],
+            file_type: Some(143),
+        });
+    }
     if !matches!(
         architecture.as_str(),
         "llama" | "qwen2" | "qwen3" | "mistral" | "gemma" | "gemma2"

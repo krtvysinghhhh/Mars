@@ -89,23 +89,44 @@ pub fn configuration(model: &Path, memory: u64) -> io::Result<Plan> {
 }
 
 /// Replace the helper so cancellation addresses the actual worker, without a shell.
-/// The user picks a trusted local llama-cli for each workspace.
+/// Only launch the exact trusted executable selected in this workspace.
+/// Some llama-cli builds start a local server, while llama-completion is
+/// a separate, in-process interface. Never probe or switch between them.
 #[cfg(unix)]
-pub fn run_stdin(binary: &Path, model: &Path, memory: u64, metal: bool) -> io::Result<()> {
+pub fn run_stdin(
+    binary: &Path,
+    model: &Path,
+    memory: u64,
+    metal: bool,
+    prompt_bytes: Option<u64>,
+) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
-    if !binary.is_absolute()
-        || binary
-            .canonicalize()
-            .ok()
-            .and_then(|p| p.file_name().map(|n| n.to_owned()))
-            != Some("llama-cli".into())
-        || !binary.canonicalize()?.is_file()
-        || metal && !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+    if !binary.is_absolute() || (metal && !cfg!(all(target_os = "macos", target_arch = "aarch64")))
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    let resolved = binary.canonicalize()?;
+    let completion = match resolved.file_name().and_then(|value| value.to_str()) {
+        Some("llama-completion") => true,
+        Some("llama-cli") => false,
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    if !resolved.is_file() || resolved.file_name() != binary.file_name() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let settings = configuration(model, memory)?;
-    let error = Command::new(binary)
+    let hybrid = settings.architecture == "qwen35";
+    if hybrid && (!completion || metal) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let output = if hybrid { 64 } else { 256 };
+    // Byte fallback and space for BOS/framing. Legacy raw CLI clients
+    // may omit the byte count. The native runner always supplies it.
+    if prompt_bytes.is_some_and(|n| n == 0 || n.saturating_add(output + 16) > settings.context) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut worker = Command::new(resolved);
+    worker
         .env_clear()
         .arg("-m")
         .arg(model.canonicalize()?)
@@ -121,16 +142,26 @@ pub fn run_stdin(binary: &Path, model: &Path, memory: u64, metal: bool) -> io::R
         .arg(settings.context.to_string())
         .args([
             "-n",
-            "256",
+            if hybrid { "64" } else { "256" },
             "-ngl",
             if metal { "999" } else { "0" },
             "-ctk",
             "f16",
             "-ctv",
             "f16",
-        ])
-        .exec();
-    Err(error)
+        ]);
+    if hybrid {
+        worker.args(["-t", "3"]);
+    }
+    if completion {
+        worker.args(["--offline", "--simple-io", "--no-warmup", "--fit", "off"]);
+        if !metal {
+            // Zero GPU layers alone still permits offloading the KV cache
+            // and host operations, including on Macs without a Metal queue.
+            worker.args(["--device", "none", "--no-kv-offload", "--no-op-offload"]);
+        }
+    }
+    Err(worker.exec())
 }
 
 /// Compare user-selected quantizations of the same model. Numeric codes match

@@ -6,6 +6,10 @@ use crate::tools::{self, ToolDefinition};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
+mod protocol;
+#[cfg(test)]
+use protocol::negotiate;
+use protocol::Connection;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -64,13 +68,19 @@ struct StdioClient<'a> {
     child: Child,
     to_child: Option<SyncSender<Vec<u8>>>,
     from_child: Receiver<Result<Vec<u8>, String>>,
-    next_id: u64,
+
     exchange: Exchange<'a>,
 }
 
 impl Drop for StdioClient<'_> {
     fn drop(&mut self) {
         self.to_child.take();
+        for _ in 0..5 {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let pid = self.child.id() as i32;
         // SAFETY: the child was started in its own process group.
         unsafe {
@@ -82,12 +92,7 @@ impl Drop for StdioClient<'_> {
 }
 
 impl<'a> StdioClient<'a> {
-    fn spawn(
-        root: &Path,
-        program: &str,
-        args: &[String],
-        exchange: Exchange<'a>,
-    ) -> Result<Self, String> {
+    fn spawn(program: &str, args: &[String], exchange: Exchange<'a>) -> Result<Self, String> {
         exchange.remaining()?;
         if !Path::new(program).is_absolute() {
             return Err(invalid("MCP program must be an absolute path."));
@@ -128,7 +133,7 @@ impl<'a> StdioClient<'a> {
         ]);
         command
             .args(args)
-            .current_dir(root)
+            .current_dir("/")
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("LANG", "C.UTF-8")
@@ -136,20 +141,7 @@ impl<'a> StdioClient<'a> {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            // SAFETY: setpgid is async-signal-safe before exec.
-            unsafe {
-                command.pre_exec(|| {
-                    if libc::setpgid(0, 0) == 0 {
-                        Ok(())
-                    } else {
-                        Err(std::io::Error::last_os_error())
-                    }
-                });
-            }
-        }
+        crate::exec::restrict_child(&mut command, REQUEST_TIMEOUT.as_secs())?;
         let mut child = command
             .spawn()
             .map_err(|error| format!("Could not start MCP server: {}", error.kind()))?;
@@ -202,7 +194,7 @@ impl<'a> StdioClient<'a> {
             child,
             to_child: Some(to_write),
             from_child: line_rx,
-            next_id: 0,
+
             exchange,
         })
     }
@@ -221,107 +213,79 @@ impl<'a> StdioClient<'a> {
             .map_err(|_| invalid("MCP connection closed."))
     }
 
-    fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        self.next_id += 1;
-        let id = self.next_id;
-        self.send(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+    fn exchange(
+        &mut self,
+        message: &Value,
+        id: u64,
+        modern: bool,
+    ) -> Result<Option<Value>, String> {
+        self.send(message)?;
+        if id == 0 {
+            return Ok(Some(Value::Null));
+        }
+        let probing = message["method"] == "server/discover";
+        let started = Instant::now();
+        let mut budget = MAX_RESPONSE_BYTES;
         loop {
-            let remaining = self.exchange.remaining()?;
+            let remaining = match self.exchange.remaining() {
+                Ok(remaining) => remaining,
+                Err(error) => {
+                    if let Some(sender) = &self.to_child {
+                        let data=json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}}).to_string()+"\n";
+                        let _ = sender.try_send(data.into_bytes());
+                    }
+                    return Err(error);
+                }
+            };
+            if probing && started.elapsed() >= Duration::from_secs(2) {
+                return Ok(None);
+            }
             let line = match self
                 .from_child
                 .recv_timeout(remaining.min(Duration::from_millis(20)))
             {
                 Ok(Ok(line)) => line,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                _ => return Err(invalid("MCP server closed the connection.")),
+                _ => return Err("MCP server closed the connection.".into()),
             };
-            let text = std::str::from_utf8(&line)
-                .map_err(|_| invalid("MCP response is not UTF-8."))?
-                .trim();
-            if text.is_empty() {
-                continue;
+            budget = budget
+                .checked_sub(line.len())
+                .ok_or("MCP response too large.")?;
+            if !line.ends_with(b"\n") {
+                return Err("Incomplete MCP frame.".into());
             }
             let value: Value =
-                serde_json::from_str(text).map_err(|_| invalid("Malformed MCP response."))?;
+                serde_json::from_slice(&line).map_err(|_| "Malformed MCP response.")?;
             if value["jsonrpc"] != "2.0" {
-                return Err(invalid("Invalid MCP protocol."));
+                return Err("Invalid MCP protocol.".into());
             }
             if value["method"].is_null() && value["id"].as_u64() == Some(id) {
-                if !value["error"].is_null() {
+                if value.get("error").is_some() {
+                    if probing && !protocol::modern_error(&value) {
+                        return Ok(None);
+                    }
                     return Err("MCP server reported an error.".into());
                 }
-                return Ok(value["result"].clone());
+                return Ok(Some(value["result"].clone()));
             }
-            // Respond to server-initiated requests with method-not-found so
-            // a server never blocks waiting for an unsupported capability.
-            if value["method"].is_string() {
-                let server_id = value["id"].clone();
-                if !server_id.is_null() {
-                    let _ = self.send(&json!({
-                        "jsonrpc":"2.0","id":server_id,
-                        "error":{"code":-32601,"message":"Method not found"}
-                    }));
+            if value["method"].is_string() && !value["id"].is_null() {
+                if modern {
+                    return Err("Unexpected server request.".into());
                 }
+                self.send(&json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32601,"message":"Method not found"}}))?;
             }
         }
-    }
-
-    fn notify(&mut self, method: &str) -> Result<(), String> {
-        self.send(&json!({"jsonrpc":"2.0","method":method}))
-    }
-
-    fn initialize(&mut self) -> Result<(), String> {
-        let result = self.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "mars", "version": "0.1.0"}
-            }),
-        )?;
-        negotiate(&result)?;
-        self.notify("notifications/initialized")?;
-        Ok(())
-    }
-
-    fn list_tools(&mut self) -> Result<Vec<Value>, String> {
-        let mut tools = Vec::new();
-        let mut cursor: Option<String> = None;
-        for _ in 0..4 {
-            let params = match &cursor {
-                Some(cursor) => json!({"cursor": cursor}),
-                None => json!({}),
-            };
-            let result = self.request("tools/list", params)?;
-            let page = result["tools"]
-                .as_array()
-                .ok_or_else(|| invalid("Malformed MCP tool list."))?;
-            for tool in page {
-                if tools.len() >= MAX_TOOLS_PER_SERVER {
-                    return Ok(tools);
-                }
-                if tool["name"].as_str().is_some() {
-                    tools.push(tool.clone());
-                }
-            }
-            cursor = result["nextCursor"].as_str().map(str::to_owned);
-            if cursor.is_none() {
-                break;
-            }
-        }
-        Ok(tools)
-    }
-
-    fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
-        self.request("tools/call", json!({"name": name, "arguments": arguments}))
     }
 }
 
 fn http_target(target: &str) -> Result<String, String> {
-    let url = target
+    let mut url = target
         .parse::<reqwest::Url>()
         .map_err(|_| invalid("Invalid MCP endpoint."))?;
-    if url.username() != ""
+    if !url.username().is_empty()
+        || target.chars().any(crate::workspace::unsafe_display)
+        || target.contains('\\')
+        || url.port() == Some(0)
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
@@ -335,11 +299,15 @@ fn http_target(target: &str) -> Result<String, String> {
         .ok_or_else(|| invalid("Invalid MCP endpoint."))?;
     let allowed = match url.scheme() {
         "https" => crate::routing::public_url(&url),
-        "http" => host == "127.0.0.1" || host == "::1" || host == "localhost",
+        "http" => host == "127.0.0.1" || host == "[::1]" || host == "localhost",
         _ => false,
     };
     if !allowed {
         return Err(invalid("MCP endpoint is not permitted."));
+    }
+    if host == "localhost" {
+        url.set_host(Some("127.0.0.1"))
+            .map_err(|_| "Invalid loopback address.")?;
     }
     Ok(url.to_string())
 }
@@ -395,7 +363,9 @@ fn http_post(
     payload: &Value,
     expected_id: u64,
     exchange: Exchange<'_>,
-) -> Result<Value, String> {
+    version: &str,
+    headers: reqwest::header::HeaderMap,
+) -> Result<Option<Value>, String> {
     let client = crate::provider::client().map_err(|_| invalid("MCP client unavailable."))?;
     let runtime =
         crate::provider::Endpoint::runtime().map_err(|_| invalid("MCP runtime unavailable."))?;
@@ -408,6 +378,7 @@ fn http_post(
         let send = async {
             let mut request = client
                 .post(target)
+                .headers(protocol::headers(payload, version, headers)?)
                 .header("content-type", "application/json")
                 .header("accept", "application/json, text/event-stream");
             if let Some(id) = session.as_ref() {
@@ -418,10 +389,36 @@ fn http_post(
                 .send()
                 .await
                 .map_err(|_| invalid("MCP server is unreachable."))?;
+            if matches!(res.status().as_u16(), 401 | 403) {
+                return Err(invalid(
+                    "MCP authorization required. No provider credential was sent.",
+                ));
+            }
+            if payload["method"] == "server/discover"
+                && matches!(res.status().as_u16(), 400 | 404 | 405)
+            {
+                let mut bytes = Vec::new();
+                while let Some(chunk) = res
+                    .chunk()
+                    .await
+                    .map_err(|_| invalid("MCP discovery failed."))?
+                {
+                    if bytes.len() + chunk.len() > 65536 {
+                        return Err(invalid("MCP error response too large."));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                if serde_json::from_slice::<Value>(&bytes)
+                    .is_ok_and(|body| protocol::modern_error(&body))
+                {
+                    return Err(invalid("MCP version or request metadata was rejected."));
+                }
+                return Ok(None);
+            }
             if !res.status().is_success() {
                 return Err(invalid("MCP server rejected the request."));
             }
-            if expected_id == 1 {
+            if payload["method"] == "initialize" {
                 if let Some(value) = res.headers().get("mcp-session-id") {
                     if value.is_empty()
                         || value.len() > 512
@@ -435,13 +432,22 @@ fn http_post(
                 }
             }
             if expected_id == 0 {
-                return Ok(Value::Null);
+                if res.status().as_u16() != 202 {
+                    return Err(invalid("MCP initialization notification rejected."));
+                }
+                return Ok(Some(Value::Null));
             }
-            let sse = res
+            let content = res
                 .headers()
                 .get("content-type")
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.contains("text/event-stream"));
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.split(';').next())
+                .unwrap_or("")
+                .trim();
+            let sse = content.eq_ignore_ascii_case("text/event-stream");
+            if !sse && !content.eq_ignore_ascii_case("application/json") {
+                return Err(invalid("Invalid MCP media type."));
+            }
             let mut bytes = Vec::new();
             let mut events = Events::default();
             let mut remaining = MAX_RESPONSE_BYTES;
@@ -455,7 +461,7 @@ fn http_post(
                     .ok_or("MCP response is too large.")?;
                 if sse {
                     if let Some(result) = events.push(&chunk, expected_id)? {
-                        return Ok(result);
+                        return Ok(Some(result));
                     }
                 } else {
                     bytes.extend_from_slice(&chunk);
@@ -475,7 +481,7 @@ fn http_post(
                 {
                     return Err(invalid("MCP response ID mismatch."));
                 }
-                Ok(value["result"].clone())
+                Ok(Some(value["result"].clone()))
             }
         };
         tokio::select! {
@@ -488,105 +494,77 @@ fn http_post(
     })
 }
 
-fn negotiate(result: &Value) -> Result<(), String> {
-    if !matches!(
-        result["protocolVersion"].as_str(),
-        Some("2024-11-05" | "2025-03-26")
-    ) || !result["capabilities"]["tools"].is_object()
-    {
-        return Err(invalid(
-            "MCP server did not negotiate the supported tools protocol.",
-        ));
-    }
-    Ok(())
-}
-
-fn http_initialize(
-    target: &str,
-    exchange: Exchange<'_>,
-) -> Result<Option<reqwest::header::HeaderValue>, String> {
-    let mut session = None;
-    let result = http_post(
-        target,
-        &mut session,
-        &json!({
-            "jsonrpc":"2.0","id":1,"method":"initialize",
-            "params": {
-                "protocolVersion":"2025-03-26","capabilities":{},
-                "clientInfo":{"name":"mars","version":"0.1.0"}
-            }
-        }),
-        1,
-        exchange,
-    )?;
-    negotiate(&result)?;
-    http_post(
-        target,
-        &mut session,
-        &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        0,
-        exchange,
-    )?;
-    Ok(session)
-}
-
-fn http_request(
-    target: &str,
-    session: &mut Option<reqwest::header::HeaderValue>,
-    id: u64,
-    method: &str,
-    params: Value,
-    exchange: Exchange<'_>,
-) -> Result<Value, String> {
-    http_post(
-        target,
-        session,
-        &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
-        id,
-        exchange,
-    )
-}
-
-fn http_tools(target: &str, exchange: Exchange<'_>) -> Result<Vec<Value>, String> {
-    let target = http_target(target)?;
-    let mut session = http_initialize(&target, exchange)?;
-    let mut params = json!({});
-    let mut tools = Vec::new();
-    for id in 3..7 {
-        let page = http_request(&target, &mut session, id, "tools/list", params, exchange)?;
-        let list = page["tools"].as_array().ok_or("Malformed MCP tool list.")?;
-        tools.extend(
-            list.iter()
-                .take(MAX_TOOLS_PER_SERVER - tools.len())
-                .cloned(),
-        );
-        if tools.len() == MAX_TOOLS_PER_SERVER || page["nextCursor"].is_null() {
-            return Ok(tools);
-        }
-        let cursor = page["nextCursor"]
-            .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 2048)
-            .ok_or("Invalid MCP cursor.")?;
-        params = json!({"cursor":cursor});
-    }
-    Err(invalid("MCP tool page limit reached."))
-}
-
-pub fn check_http(store: &Store, project: &str, id: &str) -> Result<Vec<String>, String> {
-    let (_, name, _, target, _) = store
+fn selected(
+    store: &Store,
+    project: &str,
+    id: &str,
+) -> Result<crate::store::agent::McpConfigRow, String> {
+    store
         .mcp_enabled(project)
         .map_err(|_| "MCP configuration unavailable.")?
         .into_iter()
-        .find(|row| row.0 == id && row.2 == "http")
-        .ok_or("Enable this HTTP server before checking it.")?;
+        .find(|row| row.0 == id)
+        .ok_or_else(|| invalid("Enable the selected server for this project first."))
+}
+
+pub fn check_tools(
+    store: &Store,
+    project: &str,
+    id: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<String>, String> {
+    let (_, name, transport, target, args) = selected(store, project, id)?;
     let exchange = Exchange {
         deadline: Instant::now() + REQUEST_TIMEOUT,
-        cancel: &AtomicBool::new(false),
+        cancel,
     };
-    Ok(http_tools(&target, exchange)?
+    Ok(Connection::open(&transport, &target, &args, exchange)?
+        .list("tools")?
         .iter()
         .filter_map(|tool| definition(&name, tool).map(|item| item.name))
         .collect())
+}
+
+/// List or explicitly preview one advertised item. No tool access, model
+/// round trip, local path dereference, follow-up requests or automatic sends.
+pub fn browse(
+    store: &Store,
+    project: &str,
+    id: &str,
+    kind: &str,
+    selection: Option<(&str, &str, &str)>,
+    cancel: &AtomicBool,
+) -> Result<Value, String> {
+    if !matches!(kind, "resources" | "prompts") {
+        return Err("Unknown MCP collection.".into());
+    }
+    let config = selected(store, project, id)?;
+    let digest = crate::agent::server_digest(&config);
+    if selection.is_some_and(|(pin, _, _)| pin != digest) {
+        return Err("MCP configuration changed. Refresh first.".into());
+    }
+    let (_, name, transport, target, args) = config;
+    let exchange = Exchange {
+        deadline: Instant::now() + REQUEST_TIMEOUT,
+        cancel,
+    };
+    let mut connection = Connection::open(&transport, &target, &args, exchange)?;
+    if let Some((_, key, arguments)) = selection {
+        if arguments.len() > 8192 {
+            return Err("Prompt arguments exceed 8 KiB.".into());
+        }
+        let values: Value =
+            serde_json::from_str(arguments).map_err(|_| "Expected JSON prompt arguments.")?;
+        let preview = connection.preview(kind, key, &values)?;
+        return Ok(json!({"source":name,"key":key,"text":preview}));
+    }
+    let field = if kind == "resources" { "uri" } else { "name" };
+    let items = connection
+        .list(kind)?
+        .into_iter()
+        .map(|item| item[field].clone())
+        .collect::<Vec<_>>();
+    Ok(json!({"source":name,"id":id,"kind":kind,"pin":digest,"items":items}))
 }
 
 struct ServerConfig {
@@ -632,10 +610,12 @@ fn definition(server: &str, tool: &Value) -> Option<ToolDefinition> {
         .chars()
         .take(1024)
         .collect::<String>();
-    let parameters = tool["inputSchema"]
-        .as_object()
-        .map(|_| tool["inputSchema"].clone())
-        .unwrap_or_else(|| json!({"type":"object","properties":{}}));
+    let parameters = tool.get("inputSchema")?.clone();
+    if parameters["type"] != "object" || protocol::parameters(&parameters, &Value::Null).is_err() {
+        return None;
+    }
+    let mut description = format!("Untrusted description from {server}: {description}");
+    tools::truncate_utf8(&mut description, 1024);
     let definition = ToolDefinition {
         name,
         description,
@@ -650,7 +630,7 @@ fn definition(server: &str, tool: &Value) -> Option<ToolDefinition> {
 pub fn definitions(
     store: &Store,
     project: &str,
-    root: &Path,
+    _root: &Path,
     cancel: &AtomicBool,
 ) -> Vec<ToolDefinition> {
     let mut out = Vec::new();
@@ -664,34 +644,15 @@ pub fn definitions(
         if now >= overall || out.len() >= limit || cancel.load(Ordering::Acquire) {
             break;
         }
-        let mut found = Vec::new();
         let exchange = Exchange {
             deadline: (now + REQUEST_TIMEOUT).min(overall),
             cancel,
         };
-        match server.transport.as_str() {
-            "stdio" => {
-                let Ok(args) = parse_args(&server.args) else {
-                    continue;
-                };
-                let Ok(mut client) = StdioClient::spawn(root, &server.target, &args, exchange)
-                else {
-                    continue;
-                };
-                if client.initialize().is_err() {
-                    continue;
-                }
-                if let Ok(tools) = client.list_tools() {
-                    found = tools;
-                }
-            }
-            "http" => {
-                if let Ok(tools) = http_tools(&server.target, exchange) {
-                    found = tools;
-                }
-            }
-            _ => continue,
-        }
+        let Ok(found) = Connection::open(&server.transport, &server.target, &server.args, exchange)
+            .and_then(|mut c| c.list("tools"))
+        else {
+            continue;
+        };
         for tool in found {
             if out.len() >= limit {
                 break;
@@ -729,6 +690,9 @@ pub fn owner(
 }
 
 fn format_result(result: &Value) -> Result<String, String> {
+    if !result["content"].is_array() || result.get("isError").is_some_and(|e| !e.is_boolean()) {
+        return Err("Malformed MCP tool result.".into());
+    }
     let mut parts = Vec::new();
     if let Some(items) = result["content"].as_array() {
         for item in items {
@@ -748,10 +712,12 @@ fn format_result(result: &Value) -> Result<String, String> {
         }
     }
     if parts.is_empty() {
-        if result.is_null() {
+        if let Some(structured) = result["structuredContent"].as_object() {
+            parts.push(json!(structured).to_string());
+        } else if result["content"] == json!([]) {
             parts.push("MCP tool returned no content.".into());
         } else {
-            parts.push("MCP tool returned non-text content.".into());
+            return Err("Unsupported MCP tool content.".into());
         }
     }
     let mut text = parts.join("\n");
@@ -771,7 +737,7 @@ fn format_result(result: &Value) -> Result<String, String> {
 /// Invoke one enabled MCP tool with validated JSON arguments.
 pub fn call_tool(
     server: crate::store::agent::McpConfigRow,
-    root: &Path,
+    _root: &Path,
     tool: &str,
     arguments: &Value,
     cancel: &AtomicBool,
@@ -787,27 +753,8 @@ pub fn call_tool(
         deadline: Instant::now() + REQUEST_TIMEOUT,
         cancel,
     };
-    let result = match transport.as_str() {
-        "stdio" => {
-            let args = parse_args(&args)?;
-            let mut client = StdioClient::spawn(root, &target, &args, exchange)?;
-            client.initialize()?;
-            client.call_tool(raw_tool, arguments.clone())?
-        }
-        "http" => {
-            let target = http_target(&target)?;
-            let mut session = http_initialize(&target, exchange)?;
-            http_request(
-                &target,
-                &mut session,
-                3,
-                "tools/call",
-                json!({"name": raw_tool, "arguments": arguments}),
-                exchange,
-            )?
-        }
-        _ => return Err("Unsupported MCP transport.".into()),
-    };
+    let mut connection = Connection::open(&transport, &target, &args, exchange)?;
+    let result = connection.call(&name, raw_tool, arguments)?;
     format_result(&result)
 }
 
@@ -821,7 +768,10 @@ pub fn validate_config(
     if !tools::valid_name(name) || name.len() > 32 || name.contains("__") || name.ends_with('_') {
         return Err("Invalid MCP server name.".into());
     }
-    if target.is_empty() || target.len() > 4096 || target.contains('\0') {
+    if target.is_empty()
+        || target.len() > 4096
+        || target.chars().any(crate::workspace::unsafe_display)
+    {
         return Err("Invalid MCP target.".into());
     }
     match transport {
