@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -562,8 +562,7 @@ fn line_diff(path: &str, old: &str, new: &str) -> Result<String, String> {
 }
 
 /// Apply a previously reviewed write only when the file still matches the
-/// approved precondition. Existing files are updated through one pinned
-/// descriptor; new files use exclusive creation.
+/// approved precondition. Stage within the pinned parent, then publish atomically.
 pub fn execute_write(
     root: &Path,
     relative: &str,
@@ -579,76 +578,90 @@ pub fn execute_write(
         }
         let (parent, leaf) =
             pin_parent(root, relative).map_err(|_| "Path is not permitted.".to_string())?;
-        let open_existing = open_child(
+        use std::os::unix::{fs::PermissionsExt, io::AsRawFd};
+        let fd = parent.as_raw_fd();
+        let name = cstring(&leaf).map_err(|_| "Invalid path.")?;
+        let mut nonce = [0; 16];
+        File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut nonce))
+            .map_err(|_| "No secure temporary filename.")?;
+        let temp = format!(".mars-{}", crate::policy::hex(&nonce));
+        let tmp = cstring(&temp).map_err(|_| "Invalid temporary filename.")?;
+        let flags = libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+        let mut staged = open_child(
             &parent,
-            &leaf,
-            libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-            0,
-        );
-        match open_existing {
-            Ok(mut file) => {
-                let meta = file
-                    .metadata()
-                    .map_err(|_| "File is not writable.".to_string())?;
-                if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_WRITE_BYTES as u64 {
-                    return Err("File is not a writable regular file.".into());
-                }
-                let mut old = Vec::with_capacity(meta.len() as usize);
-                Read::by_ref(&mut file)
-                    .take(MAX_WRITE_BYTES as u64 + 1)
-                    .read_to_end(&mut old)
-                    .map_err(|_| "File is not readable.".to_string())?;
-                if old.len() > MAX_WRITE_BYTES {
-                    return Err("File is larger than the edit limit.".into());
-                }
-                if precondition(Some(&old)) != expected {
-                    return Err(
-                        "The file changed after the diff was prepared. Review the new diff.".into(),
-                    );
-                }
-                file.seek(SeekFrom::Start(0))
-                    .map_err(|_| "File is not writable.".to_string())?;
-                file.set_len(0)
-                    .map_err(|_| "File is not writable.".to_string())?;
-                if file.write_all(bytes).is_err() || file.sync_all().is_err() {
-                    let _ = file
-                        .rewind()
-                        .and_then(|_| file.write_all(&old))
-                        .and_then(|_| file.set_len(old.len() as u64))
-                        .and_then(|_| file.sync_all());
-                    return Err("Could not write the file completely.".into());
-                }
-                Ok(format!("Updated {relative} ({} bytes).", bytes.len()))
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if expected != "absent" {
-                    return Err(
-                        "The file changed after the diff was prepared. Review the new diff.".into(),
-                    );
-                }
-                let mut file = open_child(
-                    &parent,
-                    &leaf,
-                    libc::O_WRONLY
-                        | libc::O_CREAT
-                        | libc::O_EXCL
-                        | libc::O_NOFOLLOW
-                        | libc::O_CLOEXEC,
-                    0o600,
-                )
-                .map_err(|_| "Could not create the file. It may already exist.".to_string())?;
-                if file.write_all(bytes).is_err() || file.sync_all().is_err() {
-                    use std::os::unix::io::AsRawFd;
-                    if let Ok(name) = cstring(&leaf) {
-                        // SAFETY: parent and name live through unlinkat; only the new leaf is removed.
-                        unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) };
+            &temp,
+            flags | libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY,
+            0o600,
+        )
+        .map_err(|_| "Cannot stage the edit.")?;
+        let result = (|| -> Result<String, String> {
+            staged
+                .write_all(bytes)
+                .map_err(|_| "Cannot write temporary file.")?;
+            let stale = "The file changed after the diff was prepared. Review the new diff.";
+            let existing = match open_child(&parent, &leaf, flags | libc::O_RDWR, 0) {
+                Ok(file) => {
+                    let meta = file.metadata().map_err(|_| stale)?;
+                    let own = staged.metadata().map_err(|_| stale)?;
+                    if !meta.is_file()
+                        || meta.nlink() != 1
+                        || meta.uid() != own.uid()
+                        || meta.gid() != own.gid()
+                        || meta.mode() & 0o7000 != 0
+                    {
+                        return Err("Cannot safely preserve file ownership or permissions.".into());
                     }
-                    return Err("Could not write the new file completely.".into());
+                    staged
+                        .set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o777))
+                        .map_err(|_| "Cannot preserve permissions.")?;
+                    Some((file, meta))
                 }
-                Ok(format!("Created {relative} ({} bytes).", bytes.len()))
+                Err(e) if e.kind() == io::ErrorKind::NotFound && expected == "absent" => None,
+                Err(_) => return Err(stale.into()),
+            };
+            staged
+                .sync_all()
+                .map_err(|_| "Cannot sync temporary file.")?;
+            let staged_meta = staged.metadata().map_err(|_| stale)?;
+            let check = open_child(&parent, &temp, flags | libc::O_WRONLY, 0)
+                .and_then(|f| f.metadata())
+                .map_err(|_| stale)?;
+            if check.ino() != staged_meta.ino() || check.nlink() != 1 {
+                return Err(stale.into());
             }
-            Err(_) => Err("Path is not writable.".into()),
+            let action = if let Some((file, meta)) = existing {
+                let old = read_open(file, MAX_WRITE_BYTES).map_err(|_| stale)?;
+                let current = open_child(&parent, &leaf, flags | libc::O_RDWR, 0)
+                    .and_then(|f| f.metadata())
+                    .map_err(|_| stale)?;
+                if current.ino() != meta.ino()
+                    || current.nlink() != 1
+                    || current.mode() != meta.mode()
+                    || precondition(Some(&old)) != expected
+                {
+                    return Err(stale.into());
+                }
+                // SAFETY: both names are single components relative to the pinned directory.
+                if unsafe { libc::renameat(fd, tmp.as_ptr(), fd, name.as_ptr()) } != 0 {
+                    return Err("Atomic replacement failed.".into());
+                }
+                "Updated"
+            } else {
+                // linkat publishes a complete inode without overwriting a racing creator.
+                // SAFETY: both names and the parent descriptor are live.
+                if unsafe { libc::linkat(fd, tmp.as_ptr(), fd, name.as_ptr(), 0) } != 0 {
+                    return Err(stale.into());
+                }
+                "Created"
+            };
+            Ok(format!("{action} {relative} ({} bytes).", bytes.len()))
+        })();
+        if result.is_err() || expected == "absent" {
+            // SAFETY: only remove our exclusive temporary entry, never the destination.
+            unsafe { libc::unlinkat(fd, tmp.as_ptr(), 0) };
         }
+        result
     }
     #[cfg(not(unix))]
     {
@@ -667,6 +680,28 @@ mod tests {
         let root = canonical_root(dir.to_str().unwrap()).unwrap();
         std::fs::write(dir.join("large"), "x".repeat(MAX_WRITE_BYTES + 1)).unwrap();
         assert!(preview_write(&root, "large", "small").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_atomic() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = temp();
+        let root = canonical_root(dir.to_str().unwrap()).unwrap();
+        let path = dir.join("edit");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let before = File::open(&path).unwrap();
+        let pin = preview_write(&root, "edit", "new").unwrap().precondition;
+        execute_write(&root, "edit", "new", &pin).unwrap();
+        assert_ne!(
+            before.metadata().unwrap().ino(),
+            path.metadata().unwrap().ino()
+        );
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o750);
+        assert!(execute_write(&root, "edit", "other", &pin).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
