@@ -12,7 +12,11 @@ EOF
 test "$width" -eq "$height"
 test "$width" -ge 1024
 cargo build --release --locked
-app=target/Mars.app
+# Build in a fresh directory so stale resources and Finder metadata on a
+# previous bundle never enter the next signature.
+stage=$(mktemp -d target/native.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+app="$stage/Mars.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O macos/Extract.swift -o target/release/mars-extract
 cp target/release/mars-core target/release/mars-extract "$app/Contents/MacOS/"
@@ -21,9 +25,7 @@ cp "$logo" "$app/Contents/Resources/BrandMark.png"
 target/release/mars-core providers > target/release/Providers.json
 cp target/release/Providers.json "$app/Contents/Resources/"
 # Always generate a clean iconset. @2x filenames encode points, not pixels.
-icons=$(mktemp -d target/icons.XXXXXX)
-trap 'rm -rf "$icons"' EXIT
-iconset="$icons/AppIcon.iconset"
+iconset="$stage/AppIcon.iconset"
 mkdir "$iconset"
 for size in 16 32 128 256 512; do
   double=$((size * 2))
@@ -52,6 +54,17 @@ codesign --force --sign "$identity" "$app/Contents/MacOS/mars-core"
 codesign --force --sign "$identity" "$app/Contents/MacOS/mars-extract"
 codesign --force --sign "$identity" "$app"
 codesign --verify --strict --deep "$app"
+if [ -e target/Mars.app ] || [ -L target/Mars.app ]; then
+    mv target/Mars.app "$stage/previous.app"
+fi
+if ! mv "$app" target/Mars.app; then
+    if [ -e "$stage/previous.app" ]; then
+        trap - EXIT
+        mv "$stage/previous.app" target/Mars.app
+    fi
+    exit 1
+fi
+codesign --verify --strict --deep target/Mars.app
 
 # Keep the test entry point out of the app bundle.
 cp "$logo" target/release/BrandMark.png
