@@ -1026,12 +1026,13 @@ struct Workspace: View {
                     let match = matches.indices.contains(modelIndex) ? matches[modelIndex] : matches.first
                     if let match { pickModel(match) }
                 }
+            if matches.isEmpty { Text("No matching models. Try another search.").font(.callout) }
             modelResults(matches)
             if destination == provider && !model.isEmpty { Text(verbatim: model).lineLimit(1).font(.caption) }
             HStack {
                 favoriteControls
                 Spacer()
-                Button { connect(nil) } label: { Image(systemName: "arrow.clockwise") }.help("Refresh models")
+                Button { connect(nil) } label: { Image(systemName: "arrow.clockwise") }.help("Refresh models").accessibilityLabel("Refresh models")
             }
             let recents = (rememberModels ? recentModels : "").split(separator: ",").map(String.init)
             if !recents.isEmpty {
@@ -2094,8 +2095,9 @@ struct Workspace: View {
         }
     }
     @ViewBuilder var controls: some View {
-        if section != "Code" {
-            TextEditor(text: $input).accessibilityLabel(section + " input").font(DesignTokens.prose)
+        if let hint = ["Local":"Prompt for local inference", "Tasks":"Task description", "Memory":"Preference value", "Research":"Document text to store", "Downloads":"Direct HTTPS link to a GGUF file"][section] {
+            Text(hint).font(.headline)
+            TextEditor(text: $input).accessibilityLabel(hint).font(DesignTokens.prose)
                 .scrollContentBackground(.hidden).frame(height: 100).padding(8).obsidianPanel(DesignTokens.well)
         }
         switch section {
@@ -2185,7 +2187,7 @@ struct Workspace: View {
                     runner.output = ""
                 }
             }
-            Text(folder)
+            Text(folder.isEmpty ? "Select a directory to enable file review." : folder).textSelection(.enabled)
             TextField("Relative file path", text: $field).onChange(of: field) { _ in if !runner.active { runner.codePreview = nil } }
             HStack {
                 Button("Choose file…") {
