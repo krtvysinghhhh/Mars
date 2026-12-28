@@ -1,0 +1,2230 @@
+import AppKit
+import Darwin
+import Foundation
+import SwiftUI
+import Security
+import LocalAuthentication
+import Network
+import CryptoKit
+import UniformTypeIdentifiers
+
+struct Workspace: View {
+    @StateObject var runner = Runner()
+    let home: URL
+    @SceneStorage("mars.provider") var provider = UserDefaults.standard.string(forKey: "lastProvider") ?? "local"
+    @ViewState var model = UserDefaults.standard.string(forKey: "lastModel").flatMap {
+        ModelRoute.validModel($0) ? $0 : nil
+    } ?? ""
+    @ObservedObject var theme = MarsTheme.shared
+    @AppStorage("mars.follow") var followDefault = true
+    @AppStorage("mars.rememberModels") var rememberModels = true
+    @AppStorage("mars.favoriteModels") var favorites = ""
+    @SceneStorage("mars.section") var section = "Chat"
+    @SceneStorage("mars.project") var project = "personal"
+    @SceneStorage("mars.session") var session = "first"
+    @SceneStorage("mars.collapsed") var collapsed = false
+    @SceneStorage("mars.width") var windowWidth = 0.0
+    @ViewState var dragStart: CGFloat?
+    @ViewState var liveWidth: CGFloat?
+    @ViewState var moveTarget: String?
+    @ViewState var moveProject = ""
+    @ViewState var reviewFiles = false
+    @ViewState var onboarding = false
+    @AppStorage("sidebarWidth") var storedSidebarWidth = 230.0
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @SceneStorage("mars.inspectorWidth") var inspectorWidth = 420.0
+    @ViewState var inspectorStart: CGFloat?
+    @ViewState var compactSplit = false
+    @ViewState var showInspector = false
+    @ViewState var paletteIndex = 0
+    @ViewState var onboardingProvider = false
+    @ViewState var showPalette = false
+    @ViewState var commandSearch = ""
+    @FocusState var commandFocused: Bool
+    @ViewState var searchTerm = ""
+    @FocusState var searchFocused: Bool
+    @FocusState var composerFocused: Bool
+    @ViewState var followLatest = true
+    @ViewState var showArchived = false
+    @ViewState var showModelPopover = false
+    @StateObject var discovery = Runner()
+    @StateObject var authorization = RouterAuthorization()
+    @StateObject var assistant = Runner()
+    @StateObject var pluginRunner = Runner()
+    @StateObject var generator = Runner()
+    @StateObject var hubRunner = Runner()
+    @StateObject var downloadRunner = Runner()
+    @ViewState var marsianInput = ""
+    @ViewState var marsianInstructions = ""
+    @ViewState var showMarsianControls = false
+    @ViewState var showMarsianPermissions = false
+    @AppStorage("marsian.model.everyday") var marsianEveryday = ""
+    @AppStorage("marsian.model.reasoning") var marsianReasoning = ""
+    @AppStorage("marsian.model.coding") var marsianCoding = ""
+    @AppStorage("marsian.model.vision") var marsianVision = ""
+    @AppStorage("marsian.model.background") var marsianBackground = ""
+    @AppStorage("marsian.queueOptIn.v1") var marsianBackgroundOptIn = false
+    @ViewState var pluginPrompt = ""
+    @ViewState var pluginStage = ""
+    @ViewState var pluginReport = ""
+    @ViewState var pendingPluginManifest = ""
+    @ViewState var pendingPluginJSON = ""
+    @ViewState var installedPlugins: [PluginSummary] = []
+    @ViewState var pluginDetailID = ""
+    @ViewState var pluginRunText = ""
+    @ViewState var pluginRunResult = ""
+    @ViewState var pluginUpdatePrompt = ""
+    @ViewState var hubQuery = ""
+    @ViewState var hubResults: [HubSummary] = []
+    @ViewState var hubDetail: HubDetail?
+    @ViewState var hubCompatText = ""
+    @ViewState var hubPending = ""
+    @ViewState var modelTab = "Discover"
+    @ViewState var downloadProgress: [String: Double] = [:]
+    @ViewState var modelsRevision = 0
+    @ViewState var marsianReload = false
+    @ViewState var marsianMemoriesPending = false
+    @ViewState var marsianPrefsOpen = false
+    @ViewState var marsianMemoryOpen = true
+    @ViewState var marsianTasksOpen = true
+    @ViewState var confirmPluginInstall = false
+    @ViewState var confirmPluginRemove = false
+    @ViewState var pendingModelRemoval = ""
+    @ViewState var pendingPartialRemoval = ""
+    @ViewState var providerFilter = ""
+    @ViewState var connectionKey = ""
+    @ViewState var destination = ""
+    @ViewState var savedAddresses = Set<String>()
+    @ViewState var switching = false
+    @ViewState var replaceKey = false
+    @ViewState var manageConnection = false
+    @ViewState var pendingAccountModel: String?
+    @ViewState var modelIndex = 0
+    @ViewState var modelFilter = ""
+    @FocusState var modelFilterFocused: Bool
+    @AppStorage("recentModels") var recentModels = ""
+    struct SectionItem { let name: String; let symbol: String }
+    let sections = [
+        SectionItem(name: "Marsian", symbol: "sparkles"),
+        SectionItem(name: "Memory", symbol: "brain"),
+        SectionItem(name: "Images", symbol: "photo.on.rectangle"),
+        SectionItem(name: "New Projects", symbol: "folder.badge.plus"),
+        SectionItem(name: "Plugins", symbol: "puzzlepiece.extension"),
+        SectionItem(name: "Models", symbol: "cpu"),
+    ]
+    let legacySections = ["Local", "Research", "Tasks", "Code", "Downloads", "Settings"]
+    @ViewState var input = ""
+    @ViewState var field = ""
+    @ViewState var digest = ""
+    @ViewState var bytes = ""
+    enum ChatMode: Hashable { case prompt, history, temporary }
+    @ViewState var mode: ChatMode = .prompt
+    @ViewState var agentMode = false
+    @ViewState var showAgentSettings = false
+    @ViewState var useInstructions = false
+    @ViewState var readOnlyAgent = true
+    @ViewState var agentSteps = 6
+    @ViewState var agentCalls = 12
+    @ViewState var sessionReadGrant = ""
+    @ViewState var restoring: Runner.Activity?
+    @AppStorage("agentWorkspace") var agentFolder = ""
+    @AppStorage("mars.agent.localReadGrant") var savedReadGrant = ""
+    @ViewState var confirmAttachment = false
+    @ViewState var confirmRemoval = false
+    @ViewState var projectEntry = ""
+    @ViewState var cancelTask: Int64?
+    @ViewState var taskScheduled = false
+    @ViewState var taskDate = Date()
+    @ViewState var taskPriority = 0
+    @ViewState var confirmForget = false
+    @ViewState var consent: Runner.CloudConsent?
+    @ViewState var folder = ""
+    @ViewState var localExecutable = ""
+    @ViewState var mlxPython = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".local/share/uv/tools/mlx-lm/bin/python").path
+    @ViewState var mlxFolder = ""
+    @ViewState var confirmMLX = false
+    @ViewState var requestMetal = false
+    @ViewState var confirmLocal = false
+    @ViewState var serverPort = ""
+    var local: [String] {
+        ["local", "ollama", "lmstudio"] + (provider.hasPrefix("local:") ? [provider] : [])
+    }
+    func selectProvider(_ name: String, modelID: String = "") {
+        guard !runner.active else { return }
+        consent = nil
+        modelFilter = ""
+        runner.clearCatalog()
+        runner.errorText = ""
+        provider = name
+        model = modelID
+        runner.clearAgent()
+        runner.restoreModels(name)
+    }
+    var providerSelection: Binding<String> {
+        Binding(get: { provider }, set: { selectProvider($0) })
+    }
+    @AppStorage("mars.gatewayBases") var savedBases = ""
+    var remote: [String] { ModelRoute.routes(provider, saved: savedBases) }
+    @AppStorage("activeVault") var activeVault = "history.mars"
+    var legacy: String { home.appendingPathComponent("history.sqlite").path }
+    var vault: String {
+        #if MARS_RUNNER_TEST
+        if let testVault { return testVault }
+        #endif
+        return home.appendingPathComponent(Self.validVault(activeVault) ? activeVault : "history.mars").path
+    }
+    #if MARS_RUNNER_TEST
+    @ViewState var testVault: String?
+    /// Deterministic composer-submission probe input, consumed in onAppear
+    /// where @State/@SceneStorage setters are effective.
+    static var composerProbe: (text: String, provider: String, model: String, vault: String, project: String, session: String)?
+    static var composerProbeFired = false
+    static var composerProbeConsumed = false
+    static var composerProbeRunner: Runner?
+    static var composerProbeInputAfterSend: String?
+    static var composerProbeRoute = ""
+    var testRunner: Runner { runner }
+    var testComposerText: String { input }
+    #endif
+    var vaultExists: Bool { FileManager.default.fileExists(atPath: vault) }
+    var db: [String] { ["db", vault, project] }
+    static func validVault(_ name: String) -> Bool {
+        if name == "history.mars" { return true }
+        guard name.hasPrefix("restored-"), name.hasSuffix(".mars") else { return false }
+        return UUID(uuidString: String(name.dropFirst(9).dropLast(5))) != nil
+    }
+    var body: some View {
+        workspaceSplit
+        .frame(minWidth: 920, minHeight: 620)
+        .modifier(HiddenWindowTitle())
+        .foregroundColor(theme.text)
+        .tint(theme.accent)
+        .preferredColorScheme(theme.scheme)
+        .confirmationDialog("Remove \(pendingRemovalSession) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
+            Button("Save a copy and remove…", role: .destructive) { exportSession(pendingRemovalSession, removing: true) }
+        } message: {
+            Text("Resolve any draft first. The recovery copy requires this Mac’s Keychain entry. Memories and other copies will remain.")
+        }
+        .sheet(isPresented: $showPalette) { palette }
+        .onChange(of: showPalette) { open in
+            // Sheet dismissal does not restore @FocusState; return keyboard
+            // focus to the composer so typing goes where the user expects.
+            if !open && section == "Chat" && !showModelPopover {
+                DispatchQueue.main.async { composerFocused = true }
+            }
+        }
+        .onChange(of: runner.slot) { _ in
+            consent = nil
+            modelFilter = ""
+            if remote.contains(provider) { model = pendingAccountModel ?? "" }
+            pendingAccountModel = nil
+            mode = mode == .history ? .prompt : mode
+        }
+        .onChange(of: showModelPopover) { open in
+            if !open { connectionKey = ""; providerFilter = "" }
+            if open { savedAddresses = Set(Credentials.accountNames() ?? []) }
+            if open && !discovery.active && !authorization.active {
+                if !destination.isEmpty && !discovery.models.isEmpty && destination != provider { return }
+                switching = model.isEmpty && local.contains(provider) && runner.models.isEmpty
+                destination = provider
+                discovery.slot = runner.slot
+                discovery.clearCatalog()
+                discovery.errorText = ""
+                if !runner.models.isEmpty && (local.contains(provider) ||
+                    runner.catalogAccount == ProviderAccount(provider, slot: runner.slot)) {
+                    discovery.models = runner.models
+                    discovery.modelInfo = runner.modelInfo
+                    discovery.catalogAccount = runner.catalogAccount
+                    discovery.catalogBinding = runner.catalogBinding
+                } else if remote.contains(provider) { discovery.restoreModels(provider) }
+            }
+            if !open && section == "Chat" && !showPalette {
+                DispatchQueue.main.async { composerFocused = true }
+            }
+        }
+        .sheet(isPresented: $reviewFiles) { fileReview }
+        .sheet(isPresented: $manageConnection) {
+            VStack(alignment: .leading) {
+                HStack {
+                    Text("Providers & Accounts").font(DesignTokens.heading)
+                    Spacer()
+                    Button("Done") { manageConnection = false }.disabled(discovery.active)
+                }
+                ScrollView {
+                    ProviderEditor(runner: discovery, provider: $destination, useModel: { id in
+                        pickModel(id)
+                        manageConnection = false
+                    })
+                    if destination == "openrouter" {
+                        Link("Manage or revoke keys on OpenRouter",
+                             destination: URL(string: "https://openrouter.ai/settings/keys")!)
+                    }
+                }
+            }.padding(22).frame(width: 580, height: 460)
+                .interactiveDismissDisabled(discovery.active)
+        }
+        .sheet(isPresented: $onboarding) { onboardingView }
+        .alert("Move to an existing project", isPresented: Binding(
+            get: { moveTarget != nil }, set: { if !$0 { moveTarget = nil } })) {
+            TextField("Destination project", text: $moveProject)
+            Button("Cancel", role: .cancel) { moveTarget = nil }
+            Button("Move") {
+                if let target = moveTarget { runner.run(db + ["move", target, moveProject]) }
+                moveTarget = nil
+            }.disabled(moveProject.isEmpty || moveProject == project)
+        } message: { Text("All saved messages move together. Project preferences stay behind.") }
+        .alert("Rename conversation", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } }
+        )) {
+            TextField("Title", text: $renameText)
+            Button("Cancel", role: .cancel) { renameTarget = nil }
+            Button("Rename") {
+                let title = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let target = renameTarget, !title.isEmpty {
+                    runner.run(db + ["rename", target, title])
+                }
+                renameTarget = nil
+            }
+        }
+        .onChange(of: section) { _ in
+            input = ""; field = ""; consent = nil
+            runner.catalog = nil
+            runner.preferences = []
+            runner.codePreview = nil
+            runner.tasks = []
+            runner.projectIDs = []
+            projectEntry = ""
+            runner.output = ""; runner.timeline = []; runner.resetDraft()
+            if section == "Chat" && !runner.active { loadConversation() }
+            if section == "Marsian" && !assistant.active { loadMarsian() }
+        }
+        .onChange(of: [provider, model, project, session, section]) { _ in
+            runner.reasoningEffort = ""
+            runner.clearAttachment()
+            runner.usage = ""
+            if mode == .history { mode = .prompt }
+            consent = nil
+        }
+        .onChange(of: input) { _ in consent = nil }
+        .onChange(of: runner.stagedImages) { _ in consent = nil }
+        .onChange(of: runner.copies) { _ in consent = nil }
+        .onChange(of: mode) { _ in
+            if !runner.active { runner.clearAttachment() }
+            consent = nil
+            if !runner.active { runner.output = ""; runner.showResult = false }
+        }
+        .onChange(of: session) { _ in
+            runner.clearAgent()
+            sessionReadGrant = ""
+            followLatest = followDefault
+            runner.resetDraft()
+            runner.errorText = ""
+            if section == "Chat" { loadConversation() }
+        }
+        .onChange(of: project) { _ in
+            runner.resetScope()
+            queuedPrompt = nil
+            reloadScope = runner.active
+            input = ""
+            searchTerm = ""
+            field = ""
+            cancelTask = nil
+            taskScheduled = false
+            taskPriority = 0
+            didAutoSelect = false
+            session = "chat-" + UUID().uuidString
+        }
+        .onChange(of: activeVault) { _ in
+            didAutoSelect = false
+            searchTerm = ""
+            field = ""
+            cancelTask = nil
+            projectEntry = ""
+            confirmForget = false
+            runner.resetScope()
+            queuedPrompt = nil
+            reloadScope = runner.active
+            mode = .prompt
+            consent = nil
+            input = ""
+            loadConversation()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .marsListChanged)) { notice in
+            guard let scope = notice.object as? [String], scope == [vault,project] else { return }
+            runner.matches = nil
+            if runner.active { pendingSessions = true } else { loadSessions() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .marsSessionRemoved)) { notice in
+            sessionRemoved(notice)
+        }
+        .background(ScheduleClock(database: marsianDB, enabled: marsianBackgroundOptIn && vaultExists).id(vault))
+        .onReceive(NotificationCenter.default.publisher(for: .marsVaultReady)) { _ in
+            if section == "Chat" && !runner.active { loadConversation() }
+        }
+        .onChange(of: runner.chatRevision) { _ in
+            if section == "Chat" { loadConversation() }
+        }
+        .onChange(of: runner.runSerial) { _ in
+            guard !runner.active else { return }
+            if reloadScope {
+                reloadScope = false
+                loadConversation()
+                return
+            }
+            if let selected = runner.openedProject {
+                runner.openedProject = nil
+                project = selected
+                projectEntry = ""
+                return
+            }
+            if let fork = runner.openedBranch {
+                runner.openedBranch = nil
+                didAutoSelect = true
+                mode = .prompt
+                consent = nil
+                runner.clearAttachment()
+                runner.timeline = []
+                session = fork
+                input = queuedPrompt ?? ""
+                queuedPrompt = nil
+                composerFocused = true
+                return
+            }
+            queuedPrompt = nil
+            // Resume the most recent non-empty conversation once per window
+            // when the restored session is unknown. Never interrupt a chat in
+            // progress or an unsent draft. The timeline is started directly
+            // because a session change alone could be dropped while a helper
+            // is active; the remaining loads drain on later completions.
+            if !didAutoSelect, pendingDraft, !runner.active, input.isEmpty,
+               !runner.sessions.contains(where: { $0.id == session }),
+               let latest = runner.sessions.first(where: { !$0.archived && $0.messages > 0 }) {
+                didAutoSelect = true
+                pendingSessions = false
+                pendingDraft = false
+                session = latest.id
+                loadTimeline()
+                pendingSessions = true
+                return
+            }
+            if pendingTimeline {
+                pendingTimeline = false
+                loadConversation()
+                return
+            }
+            if pendingSessions {
+                pendingSessions = false
+                pendingDraft = true
+                loadSessions()
+            } else if pendingDraft {
+                pendingDraft = false
+                checkDraft()
+            }
+        }
+
+        .onAppear {
+            #if MARS_RUNNER_TEST
+            if CommandLine.arguments.contains("--footprint") {
+                RunnerCheck.mountedRunner = runner
+                return
+            }
+            if CommandLine.arguments.contains("--snapshots") {
+                RunnerCheck.populate(runner)
+                return
+            }
+            if let probe = Self.composerProbe, !Self.composerProbeConsumed {
+                Self.composerProbeConsumed = true
+                Self.composerProbeFired = true
+                testVault = probe.vault
+                // Scope-change handlers clear the composer, and loads started
+                // above keep the runner busy briefly; submit once idle. All
+                // routing state is set synchronously at dispatch time because
+                // scene restoration can overwrite earlier assignments.
+                Task { @MainActor in
+                    for _ in 0..<50 {
+                        if !runner.active {
+                            project = probe.project
+                            session = probe.session
+                            provider = probe.provider
+                            model = probe.model
+                            testVault = probe.vault
+                            input = probe.text
+                            sendFromComposer()
+                            Self.composerProbeRunner = runner
+                            Self.composerProbeInputAfterSend = input
+                            Self.composerProbeRoute = "vault=\(vault) project=\(project) session=\(session) provider=\(provider) model=\(model) mode=\(mode)"
+                            break
+                        }
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                    }
+                }
+            }
+            #endif
+            // Ephemeral intent never survives a launch: temporary mode bypasses
+            // local storage, so it must always be an explicit per-request choice.
+            mode = vaultExists ? .prompt : .temporary
+            followLatest = followDefault
+            onboarding = !vaultExists
+            consent = nil
+            loadConversation()
+            DispatchQueue.main.async { composerFocused = true }
+        }
+        .onDisappear { runner.stop(); discovery.stop(); authorization.cancel() }
+    }
+    static let greeting = "Welcome"
+
+    var onboardingView: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 16) {
+                BrandMark(width: 48)
+                Text(Self.greeting).font(.system(size: 28, weight: .medium, design: .default)).tracking(-0.4)
+                Spacer()
+                SidebarRow(title: "Private storage", symbol: "lock.shield", selected: !onboardingProvider) { onboardingProvider = false }
+                SidebarRow(title: "Provider setup", symbol: "key", selected: onboardingProvider) { onboardingProvider = true }
+            }.padding(20).frame(width: 240).background(DesignTokens.sidebar)
+            Divider()
+            VStack(alignment: .leading, spacing: 16) {
+                ScrollView {
+                    if onboardingProvider {
+                        ProviderEditor(runner: runner, provider: providerSelection, useModel: { id in model = id; showModelPopover = false })
+                    } else { VaultControlsView(runner: runner, home: home) }
+                }
+                Divider()
+                HStack {
+                    Spacer()
+                    Button(vaultExists ? "Continue" : "Use temporary chat") {
+                        mode = vaultExists ? .prompt : .temporary
+                        onboarding = false
+                    }.disabled(runner.active).buttonStyle(.borderedProminent).tint(DesignTokens.ink)
+                }
+            }.padding(24)
+        }.frame(width: 820, height: 510).background(DesignTokens.workspace).interactiveDismissDisabled()
+    }
+    func sidebar(width: CGFloat) -> some View {
+        let compact = width < 120
+        return VStack(alignment: .leading, spacing: 6 * theme.spacing) {
+            if compact {
+                BrandMark(width: 24).frame(maxWidth: .infinity).padding(.bottom, 4)
+            } else {
+                HStack(spacing: 8) {
+                    BrandMark(width: 24)
+                    Text("Mars").font(.system(size: 15, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
+                    Spacer()
+                }
+                .padding(.bottom, 4)
+            }
+            SidebarRow(title: "New Chat", symbol: "square.and.pencil", compact: compact) { newSession() }
+            ForEach(sections, id: \.name) { item in
+                SidebarRow(title: item.name, symbol: item.symbol, selected: section == item.name, compact: compact) {
+                    section = item.name
+                }
+            }
+            if compact {
+                Button { commitWidth(230) } label: {
+                    Image(systemName: "magnifyingglass").font(.system(size: 15)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
+                }
+                .buttonStyle(.plain).help("Search conversations").accessibilityLabel("Search conversations")
+            } else {
+                TextField("Search conversations", text: $searchTerm)
+                    .font(.system(size: 13))
+                    .focused($searchFocused)
+                    .accessibilityLabel("Search conversations in the current project")
+                    .onSubmit { runSearch() }
+                HStack(spacing: 6) {
+                    Text(project).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    Spacer()
+                    Menu("Switch") {
+                        Section("Projects") {
+                            ForEach(runner.projectIDs, id: \.self) { name in
+                                Button(name) { project = name }
+                            }
+                        }
+                        Button("List projects") { runner.run(db + ["projects"]) }
+                        Button("New project…") { section = "New Projects" }
+                    }.menuStyle(.borderlessButton).controlSize(.small)
+                }
+            }
+            if let matches = runner.matches {
+                if !compact {
+                    HStack {
+                        Text("\(matches.count) matches").font(.caption)
+                        Spacer()
+                        Button("Clear") { runner.matches = nil; searchTerm = "" }
+                    }
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(matches) { hit in
+                            Button {
+                                runner.matches = nil
+                                searchTerm = ""
+                                selectSession(hit.label)
+                            } label: {
+                                if compact {
+                                    Image(systemName: "doc.text.magnifyingglass")
+                                } else {
+                                    Text(hit.excerpt).lineLimit(3).multilineTextAlignment(.leading)
+                                }
+                            }.buttonStyle(.plain).help(hit.excerpt)
+                        }
+                    }
+                }
+            } else if vaultExists || !runner.sessions.isEmpty {
+                conversationList(compact: compact)
+            }
+            Spacer()
+            settingsAccess(compact: compact).padding(compact ? 2 : 6)
+        }
+        .padding(compact ? 4 : 8)
+        .background(theme.sidebar.ignoresSafeArea())
+    }
+    static func width(_ requested: CGFloat, available: CGFloat) -> CGFloat {
+        let preferred: CGFloat = requested == 0 ? 230 : min(max(requested, 60), 420)
+        return min(max(preferred, 60), max(60, min(420, available - 360)))
+    }
+    func commitWidth(_ value: CGFloat) {
+        windowWidth = Double(value)
+        storedSidebarWidth = Double(value)
+        liveWidth = nil
+        dragStart = nil
+    }
+    var workspaceSplit: some View {
+        GeometryReader { geometry in
+            let saved = CGFloat(windowWidth > 0 ? windowWidth : storedSidebarWidth)
+            let width = Self.width(liveWidth ?? saved, available: geometry.size.width)
+            HStack(spacing: 0) {
+                if !collapsed {
+                    sidebar(width: width).frame(width: width).disabled(runner.active)
+                    Rectangle().fill(theme.sidebar)
+                    .frame(width: 6).contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
+                    }
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { drag in
+                            if dragStart == nil { dragStart = width }
+                            liveWidth = Self.width((dragStart ?? width) + drag.translation.width, available: geometry.size.width)
+                        }
+                        .onEnded { _ in commitWidth(liveWidth ?? width) })
+                    .onTapGesture(count: 2) { commitWidth(230) }
+                    .accessibilityElement().accessibilityLabel("Sidebar width")
+                    .accessibilityValue("\(Int(width)) points")
+                    .accessibilityAdjustableAction { direction in
+                        commitWidth(Self.width(width + (direction == .increment ? 16 : -16), available: geometry.size.width))
+                    }
+                }
+                let room = geometry.size.width - (collapsed ? 0 : width + 6)
+                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if showInspector {
+                    inspectorPanel(room: room)
+                }
+            }
+            .onAppear {
+                if windowWidth == 0 { collapsed = false }
+                compactSplit = geometry.size.width < width + 812
+            }
+            .onChange(of: geometry.size.width < width + 812) { compact in
+                compactSplit = compact
+                if compact && showInspector { collapsed = true }
+            }
+        }
+    }
+    @ViewBuilder func settingsAccess(compact: Bool) -> some View {
+        if compact {
+            Button { section = "Settings" } label: {
+                Image(systemName: "gearshape").font(.system(size: 16)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
+            }
+            .buttonStyle(.plain).help("Settings").accessibilityLabel("Settings")
+        } else if #available(macOS 14.0, *) {
+            SettingsLink { Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading) }
+                .buttonStyle(.plain)
+        } else {
+            Button { section = "Settings" } label: {
+                Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+    func conversationList(compact: Bool = false) -> some View {
+        let pinned = runner.sessions.filter { $0.pinned && !$0.archived }
+        let active = runner.sessions.filter { !$0.pinned && !$0.archived }
+        let archived = runner.sessions.filter { $0.archived }
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 3) {
+                if !pinned.isEmpty {
+                    if !compact { Text("Pinned").font(.caption.weight(.semibold)).foregroundColor(.secondary) }
+                    ForEach(pinned) { item in sessionRow(item, compact: compact) }
+                }
+                if !active.isEmpty {
+                    if !compact { Text("Conversations").font(.caption.weight(.semibold)).foregroundColor(.secondary) }
+                    ForEach(active) { item in sessionRow(item, compact: compact) }
+                }
+                if !compact && !archived.isEmpty {
+                    DisclosureGroup("Archived", isExpanded: $showArchived) {
+                        ForEach(archived) { item in sessionRow(item) }
+                    }
+                }
+            }
+        }
+    }
+    func sessionRow(_ item: Runner.SessionItem, compact: Bool = false) -> some View {
+        ConversationRow(item: item, selected: session == item.id,
+                        running: item.id == session && runner.active, compact: compact,
+                        onSelect: { selectSession(item.id) }) {
+            Button(item.pinned ? "Unpin" : "Pin") {
+                runner.run(db + ["flags", item.id, item.pinned ? "false" : "true", item.archived ? "true" : "false"])
+            }
+            Button(item.archived ? "Unarchive" : "Archive") {
+                runner.run(db + ["flags", item.id, item.pinned ? "true" : "false", item.archived ? "false" : "true"])
+            }
+            Button("Rename…") {
+                renameTarget = item.id
+                renameText = item.title
+            }
+            Divider()
+            Button("Duplicate") {
+                runner.run(db + ["duplicate", item.id, "chat-" + UUID().uuidString.lowercased()])
+            }.disabled(!input.isEmpty || runner.attachment != nil)
+            Button("Move to project…") { moveProject = ""; moveTarget = item.id }
+            Button("Copy conversation ID") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(item.id, forType: .string)
+            }
+            Button("Export…") { exportSession(item.id, removing: false) }
+            Button("Delete with recovery copy…", role: .destructive) {
+                confirmRemoval = true
+                pendingRemovalSession = item.id
+            }
+        }
+    }
+    @ViewState var pendingRemovalSession = ""
+    @ViewState var renameTarget: String?
+    @ViewState var renameText = ""
+    static func inspectorSize(_ preferred: CGFloat, room: CGFloat) -> CGFloat {
+        min(max(preferred, 320), max(320, min(560, room - 486)))
+    }
+    func inspectorPanel(room: CGFloat) -> some View {
+        let width = Self.inspectorSize(CGFloat(inspectorWidth), room: room)
+        return HStack(spacing: 0) {
+            DesignTokens.border.frame(width: 1).frame(width: 6).contentShape(Rectangle())
+                .onHover { if $0 { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() } }
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { event in
+                        if inspectorStart == nil { inspectorStart = width }
+                        inspectorWidth = Double(Self.inspectorSize((inspectorStart ?? width) - event.translation.width, room: room))
+                    }.onEnded { _ in inspectorStart = nil })
+                .onTapGesture(count: 2) { inspectorWidth = 420 }
+                .accessibilityElement().accessibilityLabel("Inspector width")
+                .accessibilityValue("\(Int(width)) points")
+                .accessibilityAdjustableAction { direction in
+                    inspectorWidth = Double(Self.inspectorSize(width + (direction == .increment ? 16 : -16), room: room))
+                }
+            ScrollView { inspector }.frame(width: width)
+        }.background(DesignTokens.sidebar)
+    }
+    var detail: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                shortcutButtons.disabled(runner.active)
+                if runner.active {
+                    Button("Abort") { runner.stop() }.keyboardShortcut(".", modifiers: .command)
+                        .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+                }
+                if section != "Chat" {
+                    HStack {
+                        Button { toggleSidebar() } label: { Image(systemName: "sidebar.left") }.accessibilityLabel("Toggle sidebar")
+                        Button { section = "Chat" } label: { Label("Chat", systemImage: "chevron.left") }.disabled(runner.active)
+                        Spacer()
+                        Button { toggleInspector() } label: { Image(systemName: "sidebar.right") }.accessibilityLabel("Toggle inspector")
+                    }.buttonStyle(.plain).padding(.horizontal, 16).frame(height: 44)
+                    Divider()
+                }
+                if section == "Chat" {
+                    conversationToolbar
+                    if runner.timeline.isEmpty && !runner.active && runner.output.isEmpty && !runner.draftAvailable {
+                        EmptyConversationView { composerBlock }
+                    } else {
+                        if runner.draftAvailable {
+                            draftBanner.disabled(runner.active)
+                        }
+                        conversationScroll
+                        composerBlock
+                            .padding(.bottom, 14)
+                    }
+                } else if section == "Marsian" {
+                    marsianPage
+                } else if section == "Plugins" {
+                    pluginsPage
+                } else if section == "Models" {
+                    modelHubPage
+                } else if section == "Settings" {
+                    settingsPage
+                } else {
+                    workspacePage
+                }
+            }
+
+        }
+        .background(theme.background(welcome: (section == "Chat" && runner.timeline.isEmpty && !runner.active) || (section == "Marsian" && assistant.timeline.isEmpty)))
+    }
+    var conversationToolbar: some View {
+        WorkspaceToolbar {
+            Button { toggleSidebar() } label: { Image(systemName: "sidebar.left") }
+                .buttonStyle(.plain).accessibilityLabel("Toggle sidebar")
+            Text(project).foregroundColor(DesignTokens.secondaryText).lineLimit(1)
+            Text("/").foregroundColor(DesignTokens.secondaryText)
+            Text(runner.sessions.first(where: { $0.id == session })?.title ?? "New conversation")
+                .font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+        } trailing: {
+            if !runner.usage.isEmpty {
+                Text(runner.usage).font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
+            }
+            Button { toggleInspector() } label: {
+                Image(systemName: "sidebar.right")
+            }
+            .buttonStyle(.plain)
+            .help("Inspector")
+            .accessibilityLabel("Toggle inspector")
+        }
+
+    }
+    var favoriteList: [String] { favorites.split(separator: ",").map(String.init) }
+    var favoriteID: String { ModelRoute.entry(provider, model, runner.slot) }
+    func chooseAccount(_ route: String, _ slot: ProviderAccount.Slot, modelID: String = "") {
+        guard !runner.active else { return }
+        if runner.slot != slot {
+            pendingAccountModel = modelID
+            runner.slot = slot
+        }
+        selectProvider(route, modelID: modelID)
+        if !modelID.isEmpty { showModelPopover = false }
+    }
+    var favoriteControls: some View {
+        HStack {
+            Menu("Favorites") {
+                ForEach(favoriteList, id: \.self) { item in
+                    if let choice = ModelRoute.selection(item) {
+                        Button(choice.model + " · " + choice.route + " · " + choice.slot.rawValue) {
+                            chooseAccount(choice.route, choice.slot, modelID: choice.model)
+                        }
+                    }
+                }
+            }.disabled(favoriteList.isEmpty)
+            Button(favoriteList.contains(favoriteID) ? "Unstar" : "Star current") {
+                var list = favoriteList
+                if list.contains(favoriteID) { list.removeAll { $0 == favoriteID } }
+                else { list.append(favoriteID) }
+                favorites = list.joined(separator: ",")
+            }.disabled(!ModelRoute.validModel(model))
+        }
+    }
+    func modelResults(_ matches: [String]) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if matches.isEmpty { Text("No matching models").font(.callout) }
+                    ForEach(matches.indices, id: \.self) { i in
+                        let id = matches[i]
+                        Button { pickModel(id) } label: {
+                            HStack {
+                                Text(verbatim: id).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                if id == model && destination == provider && discovery.slot == runner.slot {
+                                    Image(systemName: "checkmark")
+                                }
+                            }.padding(.horizontal, 8).frame(minHeight: 36).contentShape(Rectangle())
+                                .background(i == modelIndex ? DesignTokens.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                        }.buttonStyle(.plain).help(discovery.modelInfo[id]?.description ?? id).id(i)
+                    }
+                }
+            }.onChange(of: modelIndex) { proxy.scrollTo($0) }
+        }.frame(height: 170)
+    }
+    func pickModel(_ id: String) {
+        guard !runner.active, !discovery.active, discovery.models.contains(id),
+              ModelRoute.validModel(id), local.contains(destination) || destination == "opencode" ||
+              (discovery.catalogAccount != nil &&
+               discovery.catalogAccount == ProviderAccount(destination, slot: discovery.slot))
+        else { return }
+        chooseAccount(destination, discovery.slot, modelID: id)
+        runner.models = discovery.models
+        runner.modelInfo = discovery.modelInfo
+        runner.catalogAccount = discovery.catalogAccount
+        runner.catalogBinding = discovery.catalogBinding
+        ModelRoute.remember(destination, id, slot: discovery.slot)
+    }
+    var savedDestination: Bool {
+        guard let identity = ProviderAccount(destination, slot: discovery.slot) else { return false }
+        return savedAddresses.contains(identity.address)
+    }
+    func targetProvider(_ name: String) {
+        guard !discovery.active && !authorization.active else { return }
+        if !connectionKey.isEmpty && !CredentialKind.classify(connectionKey).permits(name) { connectionKey = "" }
+        destination = name
+        providerFilter = ""
+        modelFilter = ""
+        switching = false
+        discovery.errorText = ""
+        discovery.clearCatalog()
+        let slots = ProviderAccount.savedSlots(name, in: savedAddresses)
+        discovery.slot = name == provider ? runner.slot : slots.first ?? .primary
+        if savedDestination && connectionKey.isEmpty { discovery.restoreModels(name) }
+    }
+    func connect(_ key: String?) {
+        guard !discovery.active, !runner.active else { return }
+        let route = destination
+        guard local.contains(route) || remote.contains(route) else { return }
+        if route == "opencode" {
+            if let key {
+                guard CredentialKind.classify(key).permits(route),
+                      let account = ProviderAccount(route, slot: discovery.slot),
+                      account.replace(key) == errSecSuccess else {
+                    discovery.errorText = "Could not save the Console key."
+                    return
+                }
+                savedAddresses.insert(account.address)
+            }
+            connectionKey = ""
+            discovery.run(["models", route, "public"])
+            return
+        }
+        if let key {
+            guard remote.contains(route), CredentialKind.classify(key).permits(route) else { return }
+        }
+        connectionKey = ""
+        modelFilter = ""
+        discovery.run(["models", route, "details"], cloud: remote.contains(route) ? route : nil, candidate: key)
+    }
+    var providerChooser: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Search providers", text: $providerFilter)
+                .onSubmit {
+                    let names = (remote + local).filter {
+                        ModelRoute.display($0).localizedCaseInsensitiveContains(providerFilter)
+                    }
+                    if names.count == 1 { targetProvider(names[0]) }
+                }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach((remote + local).filter { providerFilter.isEmpty ||
+                        ModelRoute.display($0).localizedCaseInsensitiveContains(providerFilter) }, id: \.self) { name in
+                        Button { targetProvider(name) } label: {
+                            HStack {
+                                Text(verbatim: ModelRoute.display(name)).lineLimit(1)
+                                Spacer()
+                                if !ProviderAccount.savedSlots(name, in: savedAddresses).isEmpty {
+                                    Image(systemName: "key.horizontal")
+                                }
+                            }.padding(6).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }.frame(height: 154)
+        }
+    }
+    var keyEntry: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SecureField(savedDestination ? "New API key (optional)" : "API key", text: $connectionKey)
+                .onChange(of: connectionKey) { key in
+                    guard !key.isEmpty else { return }
+                    let kind = CredentialKind.classify(key)
+                    if let hint = ModelRoute.hint(key), !kind.permits(destination) || switching {
+                        targetProvider(hint)
+                    } else if kind == .sharedGoogle { targetProvider("gemini") }
+                }
+            if !switching && remote.contains(destination) {
+                if connectionKey.isEmpty && !savedDestination &&
+                    ModelRoute.definitions.contains(where: { $0.id == destination && $0.pkce }) {
+                    Button("Sign in with OpenRouter…") {
+                        authorization.start { key in
+                            guard destination == "openrouter" else { return }
+                            connect(key)
+                        }
+                    }
+                }
+                Button("Connect to \(ModelRoute.display(destination))") {
+                    if (savedDestination || destination == "opencode") && !connectionKey.isEmpty {
+                        replaceKey = true
+                    } else { connect(connectionKey.isEmpty ? nil : connectionKey) }
+                }
+                .disabled(connectionKey.isEmpty ? !savedDestination :
+                          !CredentialKind.classify(connectionKey).permits(destination))
+                .confirmationDialog(destination == "opencode"
+                    ? "Save this unverified key and load the public Console catalog?"
+                    : "Replace the saved key after discovery?", isPresented: $replaceKey, titleVisibility: .visible) {
+                    Button("Save key") { connect(connectionKey) }
+                }
+            }
+        }
+    }
+    var modelPopover: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if authorization.active {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for OpenRouter…")
+                    Button("Cancel") { authorization.cancel() }
+                }
+            } else if discovery.active {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Checking \(ModelRoute.display(destination))…")
+                    Button("Cancel") { discovery.stop() }
+                }
+            } else {
+                if switching || destination.isEmpty {
+                    providerChooser
+                    keyEntry
+                } else {
+                    HStack {
+                        Text(verbatim: ModelRoute.display(destination)).font(.headline).lineLimit(1)
+                        Spacer()
+                        Button("Switch provider") { switching = true; connectionKey = ""; discovery.errorText = "" }
+                    }
+                    if !discovery.models.isEmpty {
+                        if destination == "opencode" {
+                            Text("Public catalog · access unverified").font(.caption).foregroundColor(.secondary)
+                        }
+                        modelContent(discovery.models.filter {
+                            modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter)
+                        })
+                    } else if local.contains(destination) {
+                        Button("Load local models") { connect(nil) }
+                    } else { keyEntry }
+                }
+                if !discovery.errorText.isEmpty {
+                    Text(discovery.errorText).font(.caption).foregroundColor(DesignTokens.error)
+                }
+                if !authorization.error.isEmpty { Text(authorization.error).font(.caption) }
+                Button("Manage connection…") {
+                    showModelPopover = false
+                    manageConnection = true
+                }.buttonStyle(.link)
+            }
+        }
+        .padding(16).frame(width: 348)
+        .onChange(of: discovery.models) { ids in
+            if !ids.isEmpty { switching = false; modelFilterFocused = true }
+        }
+    }
+    func modelContent(_ matches: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Search models", text: $modelFilter)
+                .onChange(of: modelFilter) { _ in modelIndex = 0 }
+                .onChange(of: provider) { _ in modelIndex = 0 }
+                .onMoveCommand { direction in
+                    if direction == .down { modelIndex = min(max(0, matches.count - 1), modelIndex + 1) }
+                    if direction == .up { modelIndex = max(0, modelIndex - 1) }
+                }
+                .focused($modelFilterFocused)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    let match = matches.indices.contains(modelIndex) ? matches[modelIndex] : matches.first
+                    if let match { pickModel(match) }
+                }
+            modelResults(matches)
+            if destination == provider && !model.isEmpty { Text(verbatim: model).lineLimit(1).font(.caption) }
+            HStack {
+                favoriteControls
+                Spacer()
+                Button { connect(nil) } label: { Image(systemName: "arrow.clockwise") }.help("Refresh models")
+            }
+            let recents = (rememberModels ? recentModels : "").split(separator: ",").map(String.init)
+            if !recents.isEmpty {
+                Menu("Recent models") {
+                    ForEach(recents.prefix(8), id: \.self) { entry in
+                        if let choice = ModelRoute.selection(entry) {
+                            Button(choice.model + " · " + choice.route + " · " + choice.slot.rawValue) {
+                                chooseAccount(choice.route, choice.slot, modelID: choice.model)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear { DispatchQueue.main.async { modelFilterFocused = true } }
+    }
+    var draftBanner: some View {
+        HStack {
+            Image(systemName: "arrow.clockwise.circle").foregroundColor(.secondary)
+            if let draft = runner.draftState, draft.session == session {
+                Text(draft.bytes > 0 ? "Unfinished reply · \(draft.bytes) bytes" : "No reply was saved.")
+                Spacer()
+                if let prompt = runner.retryPrompt {
+                    Button("Review retry…") { prepareBranch(prompt, edit: true) }
+                        .help("Open the original prompt in a new branch. No message is sent.")
+                        .disabled(!input.isEmpty || runner.attachment != nil)
+                }
+                if draft.bytes > 0 {
+                    Button("Keep") {
+                        runner.run(db + ["recover", session, String(draft.turn), String(draft.bytes)])
+                    }
+                }
+                Button("Discard", role: .destructive) {
+                    runner.run(db + ["discard", session, String(draft.turn), String(draft.bytes)])
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(Color.primary.opacity(0.05))
+    }
+    func prepareBranch(_ message: Runner.TimelineMessage, edit: Bool) {
+        guard !runner.active, input.isEmpty, runner.attachment == nil else { return }
+        let target = "chat-" + UUID().uuidString.lowercased()
+        queuedPrompt = edit ? message.body : nil
+        runner.run(db + [edit ? "fork-before" : "branch", session, target, String(message.id)])
+        if !runner.active { queuedPrompt = nil }
+    }
+
+    @ViewBuilder func messageView(_ message: Runner.TimelineMessage) -> some View {
+        let canAct = !runner.active && input.isEmpty && runner.attachment == nil
+        let previous = runner.timeline.last(where: { $0.id < message.id })
+        MessageRow(
+            message: message,
+            onBranch: { prepareBranch(message, edit: false) },
+            onEdit: message.role == "user" && !message.truncated ? { prepareBranch(message, edit: true) } : nil,
+            onRegenerate: message.role == "assistant" && previous?.role == "user" && !(previous?.truncated ?? true)
+                ? { if let previous { prepareBranch(previous, edit: true) } } : nil,
+            actionsEnabled: canAct
+        )
+            .contextMenu {
+                Button("Branch through this message") { prepareBranch(message, edit: false) }
+                    .disabled(runner.active || !input.isEmpty || runner.attachment != nil)
+                if message.role == "user" && !message.truncated {
+                    Button("Edit in new branch…") { prepareBranch(message, edit: true) }
+                        .disabled(runner.active || !input.isEmpty || runner.attachment != nil)
+                } else if message.role == "assistant",
+                          let previous = runner.timeline.last(where: { $0.id < message.id }),
+                          previous.role == "user", !previous.truncated {
+                    Button("Review prompt for regeneration…") { prepareBranch(previous, edit: true) }
+                        .disabled(runner.active || !input.isEmpty || runner.attachment != nil)
+                }
+            }
+    }
+    var conversationScroll: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14 * theme.spacing) {
+                    ForEach(runner.timeline) { message in
+                        messageView(message).id(message.id)
+                    }
+                    if runner.active || runner.showResult || (runner.timeline.isEmpty && !runner.output.isEmpty) {
+                        if !runner.output.isEmpty {
+                            MessageContent(source: runner.output).font(DesignTokens.prose).lineSpacing(4)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id("streaming")
+                        }
+                        if runner.active {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 32)
+                .frame(maxWidth: DesignTokens.readingColumn)
+                .frame(maxWidth: .infinity)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if runner.active || !followLatest {
+                    Button(followLatest ? "Pause scrolling" : "Jump to latest") {
+                        followLatest.toggle()
+                        if followLatest {
+                            if runner.showResult && !runner.output.isEmpty {
+                                proxy.scrollTo("streaming", anchor: .bottom)
+                            } else if let last = runner.timeline.last {
+                                proxy.scrollTo(last.id, anchor: .bottom)
+                            }
+                        }
+                    }.controlSize(.small).padding(8)
+                }
+            }
+            .onChange(of: runner.timeline.last?.id) { _ in
+                if followLatest, let last = runner.timeline.last {
+                    withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                }
+            }
+            .onChange(of: runner.output) { _ in
+                guard followLatest && runner.showResult else { return }
+                proxy.scrollTo("streaming", anchor: .bottom)
+            }
+        }
+    }
+    // Only a trailing, whitespace-delimited mention can open the system picker.
+    // Never interpret a pasted path as permission to read a file.
+    static func filePrefix(_ text: String) -> String? {
+        let suffix = text.suffix(6)
+        guard let at = suffix.lastIndex(of: "@"),
+              at == text.startIndex || text[text.index(before: at)].isWhitespace,
+              "@file".hasPrefix(text[at...].lowercased()) else { return nil }
+        return String(text[..<at])
+    }
+    static func suggestions(for text: String) -> [String] {
+        if text.first == "/", text.utf8.count <= 32 {
+            return ["/model", "/attach", "/agent", "/search", "/commands", "/temporary", "/history", "/prompt", "/review", "/sidebar", "/inspector"]
+                .filter { $0.hasPrefix(text.lowercased()) }
+        }
+        if text.first == "@", text.utf8.count <= 8, !text.contains(where: { $0.isWhitespace }) {
+            return ["@file", "@history"].filter { $0.hasPrefix(text.lowercased()) }
+        }
+        return filePrefix(text) == nil ? [] : ["@file"]
+    }
+    static func exactAction(_ text: String) -> String? {
+        let suffix = text.suffix(10).lowercased()
+        return suggestions(for: text).first { action in
+            action == "@file" ? suffix.hasSuffix(action) : action == suffix
+        }
+    }
+    func available(_ action: String) -> Bool {
+        switch action {
+        case "@history", "/history", "/prompt": return vaultExists && runner.attachment == nil
+        case "/temporary": return runner.attachment == nil
+        case "/agent": return vaultExists && Runner.supportsAgent(runner.modelInfo[model])
+            && runner.attachment == nil && runner.stagedImages.isEmpty
+        case "/review": return runner.attachment != nil
+        default: return true
+        }
+    }
+    func complete(_ action: String) {
+        guard !runner.active, available(action), Self.suggestions(for: input).contains(action) else { return }
+        if action == "@file" || action == "/attach" {
+            let prefix = Self.filePrefix(input) ?? ""
+            if chooseAttachments() { input = prefix }
+            return
+        }
+        input = ""
+        switch action {
+        case "/model": performCommand("Choose model")
+        case "/agent": agentMode = true
+        case "/search": revealSearch()
+        case "/commands": showPalette = true
+        case "@history", "/history": mode = .history
+        case "/prompt": mode = .prompt
+        case "/temporary": mode = .temporary
+        case "/review": reviewFiles = true
+        case "/sidebar": toggleSidebar()
+        case "/inspector": toggleInspector()
+        default: break
+        }
+    }
+    @ViewBuilder var completions: some View {
+        let items = Self.suggestions(for: input).filter { available($0) }
+        if !items.isEmpty && !runner.active {
+            ScrollView {
+                ForEach(items, id: \.self) { action in
+                    Button { complete(action) } label: {
+                        HStack {
+                            Text(action).font(DesignTokens.mono)
+                            Spacer()
+                            Text(action == "@history" ? "Include saved history on the next send" :
+                                (action == "@file" || action == "/attach" ? "Choose files for review" : "Open"))
+                                .foregroundColor(DesignTokens.secondaryText)
+                        }.frame(height: 28).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }.frame(height: CGFloat(min(5, items.count)) * 36).padding(8).frame(maxWidth: DesignTokens.composerWidth).obsidianPanel()
+        }
+    }
+    var composerBlock: some View {
+        VStack(spacing: 6) {
+            if runner.attachment != nil {
+                HStack {
+                    Image(systemName: "doc.text").foregroundColor(DesignTokens.secondaryText)
+                    Text("\(runner.copies.count) text copies · review before sending").font(.system(size: 12))
+                    Spacer()
+                    Button("Review") { reviewFiles = true }
+                    Button("Remove") { runner.clearAttachment(); consent = nil }
+                }
+                .font(.system(size: 12))
+                .frame(maxWidth: DesignTokens.composerWidth)
+            }
+            if !runner.stagedImages.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "photo").foregroundColor(DesignTokens.secondaryText)
+                    Text("\(runner.stagedImages.count) original files for native input")
+                        .font(.system(size: 12))
+                    if let first = runner.stagedImages.first {
+                        Text(first.name + (runner.stagedImages.count > 1 ? " +\(runner.stagedImages.count - 1)" : ""))
+                            .font(.system(size: 12)).foregroundColor(DesignTokens.mutedText)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer()
+                    Button("Clear originals") { runner.clearImages(); consent = nil }
+                        .font(.system(size: 12))
+                }
+                .frame(maxWidth: DesignTokens.composerWidth)
+            }
+            if runner.active && [.starting, .streaming, .cancelling].contains(runner.generation) {
+                Text(runner.generation == .starting ? "Waiting for response…" :
+                     (runner.generation == .cancelling ? "Stopping…" : "Receiving response…")).font(.caption)
+            }
+            if !runner.errorText.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: runner.providerFailure?.kind == "tool_blocked" ? "lock.shield.fill" : "exclamationmark.triangle.fill")
+                        .accessibilityHidden(true)
+                        .foregroundColor(.orange)
+                        .font(.system(size: 12))
+                    Text(runner.errorText)
+                        .font(.system(size: 12))
+                        .textSelection(.enabled)
+                        .lineLimit(4)
+                    Spacer()
+                    if runner.errorText == VaultKey.unavailable {
+                        Button("Authorize vault…") {
+                            Task {
+                                if await VaultKey.authorize() {
+                                    runner.errorText = ""
+                                    loadConversation()
+                                }
+                            }
+                        }.disabled(runner.active)
+                    } else if runner.providerFailure?.kind == "authentication" {
+                        Button("Check account") { showModelPopover = true }
+                            .disabled(runner.active)
+                    }
+                    Button { runner.errorText = "" } label: {
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(DesignTokens.secondaryText)
+                    .accessibilityLabel("Dismiss error")
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .frame(maxWidth: DesignTokens.composerWidth)
+            }
+            if provider == "openrouter", let efforts = runner.modelInfo[model]?.efforts, !efforts.isEmpty {
+                Picker("Reasoning effort", selection: $runner.reasoningEffort) {
+                    Text("Provider default").tag("")
+                    ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
+                }.frame(maxWidth: DesignTokens.composerWidth)
+                    .disabled(runner.active).onChange(of: runner.reasoningEffort) { _ in consent = nil }
+            }
+            if remote.contains(provider) && !input.isEmpty && ModelRoute.validModel(model) {
+                HStack {
+                    Spacer()
+                    if consent == nil {
+                        Button("Approve send to \(ModelRoute.display(provider)) · \(runner.slot.rawValue)") {
+                            guard let account = ProviderAccount(provider, slot: runner.slot),
+                                  let approval = Runner.CloudConsent(account) else {
+                                runner.errorText = "Save a key for this account or unlock Keychain first."
+                                return
+                            }
+                            consent = approval
+                        }.disabled(runner.active || input.isEmpty || !ModelRoute.validModel(model))
+                            .font(.system(size: 12))
+                    }
+                }
+                .frame(maxWidth: DesignTokens.composerWidth)
+            }
+            if agentMode { agentPanel }
+            if let report = runner.agent, !report.pending.isEmpty { approvalPanel(report) }
+            if let report = runner.agent, report.state == "running", report.pending.isEmpty {
+                HStack {
+                    Text("Agent run \(report.run) was interrupted.").font(.system(size: 12))
+                    Spacer()
+                    Button("Resume") { resumeAgent() }.font(.system(size: 12)).disabled(runner.active)
+                    Button("Cancel run") { cancelAgent() }.font(.system(size: 12)).disabled(runner.active)
+                }.frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
+            }
+            completions
+            ChatComposer(text: $input, isActive: runner.active, canSend: Self.exactAction(input).map { available($0) } ?? canSend, focused: $composerFocused,
+                         onSend: sendFromComposer, onStop: { runner.stop() },
+                         onAttach: attachText, onImage: chooseImage,
+                         selectedModel: model.isEmpty ? "" : ModelRoute.display(provider) + " · " + model,
+                         showModels: $showModelPopover, verified: runner.verifiedSelection(provider, model),
+                         connection: { modelPopover }, tools: { toolsMenuContent })
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !runner.active, !urls.isEmpty else { return false }
+                consent = nil
+                runner.stage(urls)
+                return runner.active
+            }
+            .confirmationDialog("Send the reviewed copy to \(provider) / \(model)?",
+                                isPresented: $confirmAttachment, titleVisibility: .visible,
+                                presenting: runner.attachment) { copy in
+                Button("Send with attachment") { sendMessage(copy) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text(mode == .temporary ? "The provider may retain the filename and text." :
+                     "The filename and text will be saved with this prompt and may appear in shared history and exports.")
+            }
+            if !runner.contextEstimate.isEmpty {
+                Text(runner.contextEstimate)
+                    .font(.system(size: 11)).foregroundColor(DesignTokens.mutedText)
+                    .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+    }
+    var canSend: Bool {
+        !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && input.utf8.count <= 262144 && ModelRoute.validModel(model)
+            && (vaultExists || (!agentMode && mode == .temporary))
+            && (mode == .temporary || !runner.draftAvailable)
+            && (!agentMode || (Runner.supportsAgent(runner.modelInfo[model]) && !agentFolder.isEmpty
+                && runner.attachment == nil && runner.stagedImages.isEmpty && mode != .temporary))
+            && (runner.agent?.pending.isEmpty ?? true)
+            && (!remote.contains(provider) || consent != nil)
+    }
+    // A remembered local read grant is scoped to one selected folder identity,
+    // project, route and model. Never derive a grant from a server response.
+    var localReadScope: String {
+        guard local.contains(provider), !agentFolder.isEmpty,
+              let info = try? FileManager.default.attributesOfItem(atPath: agentFolder),
+              let device = info[.systemNumber] as? NSNumber,
+              let inode = info[.systemFileNumber] as? NSNumber,
+              let encoded = try? JSONEncoder().encode([project, provider, model, agentFolder,
+                                                       device.stringValue, inode.stringValue]) else { return "" }
+        return encoded.base64EncodedString()
+    }
+    var approvedLocalReads: Bool {
+        let scope = localReadScope
+        return !scope.isEmpty && (savedReadGrant == scope || sessionReadGrant == scope)
+    }
+    func agentLimits(marsian: Bool = false) -> String {
+        let review = marsian || !approvedLocalReads
+        return #"{"steps":\#(agentSteps),"calls":\#(agentCalls),"readOnly":\#(readOnlyAgent),"reviewReads":\#(review)}"#
+    }
+    var agentSafety: some View {
+        HStack {
+            Toggle("Read only", isOn: $readOnlyAgent).onChange(of: readOnlyAgent) { _ in consent = nil }
+            Menu("Run limits · \(agentSteps) steps · \(agentCalls) calls") {
+                Stepper("Model steps · \(agentSteps)", value: $agentSteps, in: 1...12)
+                Stepper("Tool calls · \(agentCalls)", value: $agentCalls, in: 1...32)
+            }.fixedSize()
+                .onChange(of: agentSteps) { _ in consent = nil }
+                .onChange(of: agentCalls) { _ in consent = nil }
+            if local.contains(provider) {
+                Menu(approvedLocalReads ? "Local reads allowed" : "Review each read") {
+                    Text("Applies to this project, folder and local model. Allows read-only research children.")
+                    Button("Allow for this session") { savedReadGrant = ""; sessionReadGrant = localReadScope }
+                    Button("Remember for this folder") { sessionReadGrant = ""; savedReadGrant = localReadScope }
+                    Button("Revoke local reads") { sessionReadGrant = ""; savedReadGrant = "" }
+                }.fixedSize().disabled(agentFolder.isEmpty)
+            } else {
+                Text("Each read requires approval. Model steps can incur charges.").foregroundColor(.secondary)
+            }
+        }.disabled(runner.active).font(.system(size: 12)).frame(maxWidth: DesignTokens.composerWidth)
+    }
+
+    @ViewBuilder var agentPanel: some View {
+        agentSafety
+        HStack {
+            Toggle("Include root AGENTS.md", isOn: $useInstructions)
+                .disabled(agentFolder.isEmpty)
+                .onChange(of: useInstructions) { _ in consent = nil }
+                .onChange(of: agentFolder) { _ in useInstructions = false; sessionReadGrant = ""; consent = nil }
+            Spacer()
+            Button("MCP & permissions…") { showAgentSettings = true }
+                .disabled(runner.active || !vaultExists)
+                .sheet(isPresented: $showAgentSettings) { AgentSettingsView(runner: runner, database: db) }
+            Button("Load latest run") {
+                runner.run(["agent", db[1], project, session, provider, model, "latest"])
+            }.disabled(runner.active || !vaultExists)
+        }.font(.system(size: 12)).frame(maxWidth: DesignTokens.composerWidth)
+        if let report = runner.agent {
+            let summary = "\(report.state.capitalized) · step \(report.step)/\(report.stepLimit ?? 12) · \(report.activity.count) tools"
+            DisclosureGroup("\(summary) · ~\(report.estimated) input tokens") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(report.provider) / \(report.model) · \(report.workspace)").textSelection(.enabled)
+                        if report.compacted > 0 {
+                            Text("\(report.compacted) earlier tool exchanges omitted from context")
+                        }
+                        if !report.instructions.isEmpty {
+                            DisclosureGroup("AGENTS.md snapshot") { Text(report.instructions).textSelection(.enabled) }
+                        }
+                        ForEach(report.activity) { item in
+                            HStack {
+                                Image(systemName: item.name == "delegate" ? "arrow.triangle.branch" : "wrench")
+                                let status = item.restored ? "restored" : item.state
+                                Text("\(item.step) · \(item.name) · \(item.detail) · \(status)")
+                                Spacer()
+                                if item.rollback {
+                                    Button("Restore…") { restoring = item }.disabled(runner.active)
+                                }
+                            }
+                            if !item.diff.isEmpty {
+                                DisclosureGroup("Review diff") {
+                                    Text(item.diff).font(DesignTokens.mono).textSelection(.enabled)
+                                }
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 180)
+            }
+            .font(.system(size: 12)).frame(maxWidth: DesignTokens.composerWidth)
+            .confirmationDialog("Restore this file from the checkpoint?", isPresented: Binding(
+                get: { restoring != nil }, set: { if !$0 { restoring = nil } }
+            ), titleVisibility: .visible, presenting: restoring) { item in
+                Button("Restore \(item.detail)") {
+                    runner.run(["agent", db[1], project, session, provider, model, "rollback",
+                                report.run, String(item.step), item.callID])
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in Text("Restores only if the file still matches this edit. No provider request.") }
+        }
+        HStack(spacing: 8) {
+            Image(systemName: "wrench.and.screwdriver").foregroundColor(DesignTokens.secondaryText)
+            if agentFolder.isEmpty {
+                Text("Choose a workspace folder for agent tools.").font(.system(size: 12))
+            } else {
+                Text(agentFolder).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            if runner.modelInfo[model]?.tools != true {
+                Text("Selected model does not advertise tools.").font(.system(size: 12)).foregroundColor(.orange)
+            }
+            Button("Choose folder") { chooseAgentFolder() }.font(.system(size: 12))
+            if !agentFolder.isEmpty {
+                Button("Clear") { agentFolder = ""; savedReadGrant = ""; sessionReadGrant = ""; consent = nil }.font(.system(size: 12))
+            }
+            Button("Off") { agentMode = false; consent = nil }.font(.system(size: 12))
+        }
+        .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
+    }
+    func approvalPanel(_ report: Runner.AgentReport) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Approval needed · \(report.workspace) · step \(report.step)")
+                .font(.system(size: 12, weight: .semibold)).textSelection(.enabled)
+            Text("One call only. Tool results and decisions continue to \(report.provider) / \(report.model).")
+                .font(.system(size: 12, weight: .semibold))
+            ScrollView {
+            ForEach(report.pending) { pending in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(pending.name + " · " + pending.call_id).font(DesignTokens.mono)
+                    Text(pending.diff).font(DesignTokens.mono).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    HStack {
+                        Button("Approve once") { decideAgent(pending, approve: true) }
+                        Button("Deny", role: .destructive) { decideAgent(pending, approve: false) }
+                    }.font(.system(size: 12)).disabled(runner.active)
+                }
+            }
+            }.frame(maxHeight: 220)
+            Button("Cancel run") { cancelAgent() }.font(.system(size: 12)).disabled(runner.active)
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
+    }
+    func chooseAgentFolder() {
+        guard !runner.active else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.resolvesAliases = false
+        panel.message = "Choose the trusted workspace folder agents may read, and write only after approval. No shell is used."
+        guard panel.runModal() == .OK, let url = panel.url, url.isFileURL,
+              let resolved = Darwin.realpath(url.path, nil) else { return }
+        defer { free(resolved) }
+        guard let path = String(validatingUTF8: resolved), path != "/" else { return }
+        agentFolder = path
+        consent = nil
+    }
+    func agentConsent() -> Bool {
+        guard let report = runner.agent, report.workspace == agentFolder,
+              report.provider == provider, report.model == model,
+              report.reviewReads != false || approvedLocalReads else {
+            runner.errorText = "Select the original workspace, model and read permissions or cancel this run."
+            return false
+        }
+        guard remote.contains(provider) else { return true }
+        guard let account = ProviderAccount(provider, slot: runner.slot),
+              let approval = Runner.CloudConsent(account) else {
+            runner.errorText = "Save a key for this account or unlock Keychain first."
+            return false
+        }
+        consent = approval
+        return true
+    }
+    func decideAgent(_ pending: Runner.PendingApproval, approve: Bool) {
+        guard !runner.active, let report = runner.agent, agentConsent() else { return }
+        runner.run(["agent", db[1], project, session, provider, model,
+                    approve ? "approve" : "deny", report.run, pending.call_id],
+                   cloud: remote.contains(provider) ? provider : nil, consent: consent)
+        consent = nil
+    }
+    func cancelAgent() {
+        guard !runner.active, let report = runner.agent else { return }
+        runner.run(["agent", db[1], project, session, provider, model, "cancel", report.run])
+    }
+    func resumeAgent() {
+        guard !runner.active, let report = runner.agent, agentConsent() else { return }
+        runner.run(["agent", db[1], project, session, provider, model, "resume", report.run],
+                   cloud: remote.contains(provider) ? provider : nil, consent: consent)
+        consent = nil
+    }
+    @ViewBuilder var toolsMenuContent: some View {
+        Button { mode = mode == .history ? .prompt : .history } label: {
+            Label("Include conversation history", systemImage: mode == .history ? "checkmark" : "")
+        }
+        Button { mode = mode == .temporary ? .prompt : .temporary } label: {
+            Label("Temporary chat", systemImage: mode == .temporary ? "checkmark" : "")
+        }
+        Button { agentMode.toggle() } label: {
+            Label("Agent tools (workspace)", systemImage: agentMode ? "checkmark" : "")
+        }.disabled(runner.modelInfo[model]?.tools != true)
+        Divider()
+        ForEach(sections.filter { $0.name != "Chat" && $0.name != "Settings" }, id: \.name) { item in
+            Button(item.name) { section = item.name }
+        }
+        Button("Load timeline") { loadTimeline() }
+    }
+    func sendFromComposer() {
+        if let action = Self.exactAction(input) {
+            complete(action)
+            return
+        }
+        if runner.attachment != nil {
+            confirmAttachment = true
+        } else {
+            sendMessage(nil)
+        }
+    }
+    var fileReview: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Review the exact text to be sent").font(.headline)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(runner.copies.indices, id: \.self) { i in
+                        Button("Remove file \(i + 1)") {
+                            runner.removeCopy(i)
+                            consent = nil
+                            if runner.copies.isEmpty { reviewFiles = false }
+                        }
+                        Text(verbatim: runner.copies[i]).font(.body.monospaced()).textSelection(.enabled)
+                        Divider()
+                    }
+                }
+            }
+            Button("Done") { reviewFiles = false }.keyboardShortcut(.defaultAction)
+        }.padding(20).frame(width: 560, height: 430)
+    }
+    func attachText() { _ = chooseAttachments() }
+    func chooseImage() {
+        guard !runner.active else { return }
+        let panel = NSOpenPanel()
+        panel.resolvesAliases = false
+        panel.allowsMultipleSelection = false
+        let pdfAllowed = provider == "anthropic" && runner.modelInfo[model]?.pdf == true
+        panel.allowedContentTypes = pdfAllowed ? [.png, .jpeg, .webP, .gif, .pdf] : [.png, .jpeg, .webP, .gif]
+        panel.message = pdfAllowed ? "Send the original image or PDF. Use Attach for local OCR or text extraction." :
+            "Send the original image. Use Attach for local OCR or PDF text extraction."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        consent = nil
+        runner.stageImage(url, document: pdfAllowed && url.pathExtension.lowercased() == "pdf")
+    }
+    func chooseAttachments() -> Bool {
+        guard !runner.active else { return false }
+        let panel = NSOpenPanel()
+        panel.resolvesAliases = false
+        panel.allowsMultipleSelection = true
+        panel.message = ""
+        guard panel.runModal() == .OK else { return false }
+        consent = nil
+        runner.stage(panel.urls)
+        return true
+    }
+    var projectControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("Current project", value: project)
+            HStack {
+                TextField("Project name", text: $projectEntry).accessibilityLabel("Project name")
+                Button("Open or create") {
+                    runner.run(["db", vault, projectEntry.trimmingCharacters(in: .whitespacesAndNewlines), "open-project"])
+                }.disabled(projectEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || projectEntry.utf8.count > 200)
+                Button("List projects") { runner.run(db + ["projects"]) }
+                if !runner.projectIDs.isEmpty {
+                    Menu("Switch") {
+                        ForEach(runner.projectIDs, id: \.self) { name in
+                            Button(name) { project = name; projectEntry = "" }
+                        }
+                    }
+                }
+            }
+            if !vaultExists { Text("Create an encrypted vault in Settings first.").font(.caption) }
+        }
+        .disabled(runner.active || !vaultExists)
+    }
+
+    var workspacePage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(section).font(DesignTokens.heading)
+                if ["Tasks", "Research", "Memory", "New Projects"].contains(section) { projectControls }
+                Group {
+                    controls
+                }
+                .disabled(runner.active || (!vaultExists && ["Memory", "Research", "Tasks"].contains(section)))
+                if runner.active {
+                    HStack { ProgressView().controlSize(.small); Button("Stop") { runner.stop() }.keyboardShortcut(.cancelAction) }
+                }
+                if !runner.output.isEmpty {
+                    Text(verbatim: runner.output).font(section == "Code" ? DesignTokens.mono : DesignTokens.prose)
+                        .textSelection(.enabled).padding(12).frame(maxWidth: .infinity, alignment: .leading).obsidianPanel(DesignTokens.well)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    var settingsPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Settings").font(DesignTokens.heading)
+                VaultControlsView(runner: runner, home: home)
+                Divider()
+                Text("Project").font(.headline)
+                projectControls
+                Text("Conversations are stored per project. Your current project is used for new chats.")
+                    .font(.caption).foregroundColor(.secondary)
+                Divider()
+                Text("General").font(.headline)
+                GeneralPreferences()
+                DisclosureGroup("Appearance") { ThemeEditor().padding(.vertical, 10) }
+                HStack {
+                    Text("Local server · 127.0.0.1")
+                    TextField("Port", text: $serverPort)
+                    Button("Load models") {
+                        guard let route = ModelRoute.loopback(serverPort) else { return }
+                        selectProvider(route)
+                        runner.run(["models", route, "details"])
+                    }.disabled(runner.active || ModelRoute.loopback(serverPort) == nil)
+                }
+                if local.contains(provider) {
+                    ForEach(runner.models, id: \.self) { id in
+                        Button(id) { model = id; section = "Chat" }
+                    }
+                }
+                Divider()
+                Text("Provider").font(.headline)
+                ProviderEditor(runner: runner, provider: providerSelection, useModel: { id in model = id; showModelPopover = false })
+                Divider()
+                Text("Advanced").font(.headline)
+                HStack {
+                    Button("Export conversation…") { exportSession(session, removing: false) }
+                    Button("Remove conversation…", role: .destructive) { confirmRemoval = true; pendingRemovalSession = session }
+                }
+                if !runner.output.isEmpty {
+                    Text(runner.output).font(.callout).foregroundColor(.secondary).textSelection(.enabled)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 700, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    var inspector: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Inspector").font(.headline)
+            LabeledContent("Provider", value: provider)
+            LabeledContent("Model", value: model.isEmpty ? "Not set" : model)
+            LabeledContent("Section", value: section)
+            LabeledContent("Project", value: project)
+            LabeledContent("Conversation", value: session)
+            LabeledContent("Activity", value: runner.active ? "Working" : "Idle")
+            if !runner.usage.isEmpty {
+                Text(runner.usage).font(.caption).foregroundColor(.secondary)
+            }
+            if !runner.contextEstimate.isEmpty {
+                Text(runner.contextEstimate).font(.caption).foregroundColor(.secondary)
+            }
+            Text(runner.stagedImages.isEmpty ? "No images for model input." :
+                 "\(runner.stagedImages.count) originals staged for native input.")
+                .font(.caption).foregroundColor(.secondary)
+            Text(runner.attachment == nil ? "No attachment staged." : "Attachment staged — review before sending.")
+                .font(.caption).foregroundColor(.secondary)
+            Spacer()
+        }
+        .padding(12)
+        .accessibilityLabel("Inspector")
+    }
+    var commandNames: [String] {
+        let all = sections.map { $0.name } + legacySections + ["New conversation", "Toggle sidebar", "Toggle inspector", "Find conversations", "Choose model", "Focus message"]
+        return all.filter { commandSearch.isEmpty || $0.localizedCaseInsensitiveContains(commandSearch) }
+    }
+    func revealSearch() {
+        if compactSplit { showInspector = false }
+        collapsed = false
+        DispatchQueue.main.async { searchFocused = true }
+    }
+    func performCommand(_ command: String) {
+        showPalette = false
+        switch command {
+        case "New conversation": newSession()
+        case "Toggle sidebar": toggleSidebar()
+        case "Toggle inspector": toggleInspector()
+        case "Find conversations": revealSearch()
+        case "Choose model", "Focus message":
+            section = "Chat"
+            DispatchQueue.main.async {
+                if command == "Choose model" { showModelPopover = true }
+                else { composerFocused = true }
+            }
+        case "New Chat": newSession()
+        default:
+            if sections.contains(where: { $0.name == command }) || legacySections.contains(command) { section = command }
+        }
+    }
+    func adjacentConversation(_ offset: Int) {
+        guard !runner.active, input.isEmpty, runner.attachment == nil else { return }
+        let list = runner.sessions.filter { !$0.archived }
+        guard !list.isEmpty else { return }
+        let index = list.firstIndex(where: { $0.id == session }) ?? (offset > 0 ? -1 : list.count)
+        let next = index + offset
+        if list.indices.contains(next) { selectSession(list[next].id) }
+    }
+    var paletteSessions: [Runner.SessionItem] {
+        guard input.isEmpty && runner.attachment == nil else { return [] }
+        return Array(runner.sessions.lazy.filter { item in
+            !item.archived && (commandSearch.isEmpty || item.title.localizedCaseInsensitiveContains(commandSearch))
+        }.prefix(12))
+    }
+    func runPalette(_ index: Int) {
+        let names = commandNames
+        if names.indices.contains(index) { performCommand(names[index]); return }
+        let sessions = paletteSessions
+        if sessions.indices.contains(index - names.count) {
+            showPalette = false
+            selectSession(sessions[index - names.count].id)
+        }
+    }
+    func paletteRow(_ title: String, icon: String, index: Int) -> some View {
+        Button { runPalette(index) } label: {
+            Label(title, systemImage: icon).lineLimit(1).padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                .background(index == paletteIndex ? DesignTokens.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).id(index)
+    }
+    var palette: some View {
+        let names = commandNames
+        let sessions = paletteSessions
+        let total = names.count + sessions.count
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: "magnifyingglass")
+                TextField("Search commands and current project titles", text: $commandSearch)
+                    .textFieldStyle(.plain).focused($commandFocused)
+                    .onSubmit { runPalette(paletteIndex) }
+                Button("Close") { showPalette = false }.keyboardShortcut(.cancelAction)
+            }.frame(height: 36)
+            Divider()
+            if total == 0 { Text("No matching commands or conversations").foregroundColor(.secondary) }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(names.indices, id: \.self) { i in
+                            paletteRow(names[i], icon: sections.first(where: { $0.name == names[i] })?.symbol ?? "command", index: i)
+                        }
+                        if !sessions.isEmpty { Text("Conversations · " + project).font(.headline).padding(8) }
+                        ForEach(sessions.indices, id: \.self) { i in
+                            paletteRow(sessions[i].title, icon: "bubble.left", index: names.count + i)
+                        }
+                    }
+                }.onChange(of: paletteIndex) { proxy.scrollTo($0) }
+            }
+            Divider()
+            Text("↑ ↓ Navigate    ↩ Open    Esc Close").font(DesignTokens.mono).foregroundColor(DesignTokens.secondaryText)
+        }
+        .padding(16).frame(width: 600, height: 390).background(DesignTokens.sidebar)
+        .onMoveCommand { direction in
+            if direction == .down { paletteIndex = min(max(0, total - 1), paletteIndex + 1) }
+            if direction == .up { paletteIndex = max(0, paletteIndex - 1) }
+        }
+        .onChange(of: commandSearch) { _ in paletteIndex = 0 }
+        .onAppear { commandSearch = ""; paletteIndex = 0; commandFocused = true }
+    }
+    var shortcutButtons: some View {
+        Group {
+            Group {
+                Button("") { adjacentConversation(-1) }.keyboardShortcut(.upArrow, modifiers: .option)
+                Button("") { adjacentConversation(1) }.keyboardShortcut(.downArrow, modifiers: .option)
+                Button("") { performCommand("Choose model") }.keyboardShortcut("m", modifiers: [.command, .shift])
+                Button("") { newSession() }.keyboardShortcut("n", modifiers: .command)
+                Button("") { toggleSidebar() }.keyboardShortcut("/", modifiers: .command)
+                Button("") { toggleInspector() }.keyboardShortcut("\\", modifiers: .command)
+            }
+            Button("") { showPalette = true }.keyboardShortcut("k", modifiers: .command)
+            Button("") { section = "Chat" }.keyboardShortcut("1", modifiers: .command)
+            Button("") { section = "Code" }.keyboardShortcut("2", modifiers: .command)
+            Button("") { section = "Research" }.keyboardShortcut("3", modifiers: .command)
+            Button("") { section = "Tasks" }.keyboardShortcut("4", modifiers: .command)
+            Button("") { toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .option])
+            Button("") { toggleInspector() }.keyboardShortcut("i", modifiers: [.command, .option])
+            Button("") { revealSearch() }.keyboardShortcut("f", modifiers: .command)
+            Button("") { revealSearch() }.keyboardShortcut("f", modifiers: [.command, .shift])
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+    func sessionRemoved(_ notice: Notification) {
+        guard let removed = notice.object as? [String], removed.count == 3,
+              removed[0] == vault, removed[1] == project else { return }
+        runner.matches = nil
+        runner.sessions.removeAll { $0.id == removed[2] }
+        if session == removed[2] {
+            didAutoSelect = true
+            runner.resetScope()
+            queuedPrompt = nil
+            reloadScope = runner.active
+            session = "chat-" + UUID().uuidString.lowercased()
+        } else if runner.active {
+            pendingSessions = true
+        } else {
+            loadSessions()
+        }
+    }
+    func newSession() {
+        guard !runner.active else { return }
+        didAutoSelect = true
+        runner.matches = nil
+        session = "chat-" + UUID().uuidString.lowercased()
+        input = ""
+        runner.output = ""
+        runner.timeline = []
+        section = "Chat"
+    }
+    func selectSession(_ id: String) {
+        guard !runner.active else { return }
+        didAutoSelect = true
+        if session == id && section == "Chat" { loadConversation(); return }
+        session = id
+        section = "Chat"
+        runner.timeline = []
+    }
+    @ViewState var queuedPrompt: String?
+    @ViewState var reloadScope = false
+    @ViewState var pendingSessions = false
+    @ViewState var pendingDraft = false
+    @ViewState var pendingTimeline = false
+    @ViewState var didAutoSelect = false
+    func loadConversation() {
+        guard vaultExists else { return }
+        // A load requested while a helper is running must not be dropped:
+        // drain it on the next run completion instead.
+        guard !runner.active else { pendingTimeline = true; return }
+        pendingSessions = true
+        loadTimeline()
+    }
+    func loadSessions() {
+        guard vaultExists, !runner.active else { return }
+        runner.run(db + ["sessions"])
+    }
+    func loadTimeline() {
+        guard vaultExists, !runner.active else { return }
+        runner.run(db + ["timeline", session, String(Int64.max)])
+    }
+    func checkDraft() {
+        guard vaultExists, !runner.active else { return }
+        runner.run(db + ["draft-state", session])
+    }
+    func runSearch() {
+        let term = searchTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !runner.active, !term.isEmpty, vaultExists else { return }
+        runner.run(db + ["find", term])
+        if section != "Chat" { section = "Chat" }
+    }
+    var splitMotion: Animation? { reduceMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.18) }
+    func toggleSidebar() {
+        withAnimation(splitMotion) {
+            collapsed.toggle()
+            if !collapsed && compactSplit { showInspector = false }
+        }
+    }
+    func toggleInspector() {
+        withAnimation(splitMotion) {
+            showInspector.toggle()
+            if showInspector && compactSplit { collapsed = true }
+        }
+    }
+    func sendMessage(_ approved: String?) {
+        guard !runner.active, canSend, local.contains(provider) || remote.contains(provider) else { return }
+        let entry = ModelRoute.entry(provider, model, runner.slot)
+        var entries = recentModels.split(separator: ",").map(String.init)
+        entries.removeAll { old in
+            guard let selected = ModelRoute.selection(old) else { return false }
+            return ModelRoute.entry(selected.route, selected.model, selected.slot) == entry
+        }
+        if !model.contains(",") { entries.insert(entry, at: 0) }
+
+        let args = agentMode ? ["agent", db[1], project, session, provider, model,
+                                useInstructions ? "start-guided" : "start", agentFolder, agentLimits()] :
+            (mode == .temporary ? ["ask", provider, model] :
+            ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : []))
+        runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent, images: agentMode ? [] : runner.stagedImages)
+        consent = nil
+        // The message is on its way; clear the composer so the next prompt
+        // starts empty (a rejected send leaves the text intact).
+        if runner.active {
+            ModelRoute.remember(provider, model, slot: runner.slot)
+            if rememberModels { recentModels = entries.prefix(8).joined(separator: ",") }
+            input = ""
+        }
+        if mode == .history && runner.active { mode = .prompt }
+    }
+    func exportSession(_ target: String, removing: Bool) {
+        let selection = ["db", vault, project, removing ? "remove-session" : "export", target]
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Mars-chat.mars"
+        panel.message = removing ?
+            "Choose a new recovery file. The conversation will be removed only after verification." :
+            "Save committed messages in a new encrypted file. Your original Keychain entry is required to restore."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        runner.run(selection + [url.path])
+    }
+    @ViewBuilder var catalogControls: some View {
+        HStack {
+            Button("Scan local folder…") { runner.chooseModelFolder() }
+            if let catalog = runner.catalog {
+                #if arch(arm64)
+                if !catalog.mlx.isEmpty {
+                    Menu("MLX candidates") {
+                        ForEach(catalog.mlx, id: \.self) { path in
+                            Button(path) { mlxFolder = path }
+                        }
+                    }
+                }
+                #endif
+                if !catalog.models.isEmpty {
+                    Menu("Found models") {
+                        ForEach(catalog.models, id: \.self) { path in
+                            Button(path) {
+                                runner.localModel = path
+                                runner.run(["gguf-plan", path, String(ProcessInfo.processInfo.physicalMemory)])
+                            }
+                        }
+                    }
+                }
+                if !catalog.tools.isEmpty {
+                    Menu("Found tools") {
+                        ForEach(catalog.tools, id: \.self) { path in
+                            Button(path) { localExecutable = path }
+                        }
+                    }
+                }
+                Button("Clear list") { runner.catalog = nil }
+            }
+        }
+    }
+
+    func chooseLocal(engine: Bool) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = !engine
+        panel.message = engine ? "Choose a trusted llama-cli or llama-completion executable" :
+            "Choose one GGUF or 2–8 quantizations of the same trusted model. Mars prioritizes context, then precision."
+        panel.directoryURL = engine ? nil : home
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let path = url.resolvingSymlinksInPath()
+        if engine {
+            guard ["llama-cli", "llama-completion"].contains(path.lastPathComponent), FileManager.default.isExecutableFile(atPath: path.path) else {
+                runner.output = "Choose an executable named llama-cli or llama-completion."
+                return
+            }
+            localExecutable = path.path
+        } else {
+            let files = panel.urls.map { $0.resolvingSymlinksInPath() }
+            guard files.count <= 8, files.allSatisfy({ $0.pathExtension.lowercased() == "gguf" }) else {
+                runner.output = "Choose a GGUF model."
+                return
+            }
+            if files.count > 1 {
+                runner.run(["gguf-select", String(ProcessInfo.processInfo.physicalMemory)] + files.map { $0.path })
+                return
+            }
+            runner.localModel = path.path
+        }
+        runner.output = ""
+    }
+    @ViewBuilder var localControls: some View {
+        let memory = String(ProcessInfo.processInfo.physicalMemory)
+        Text("Bonsai PTQ1_0 requires a compatible llama-completion build, CPU mode and a prompt of at most 432 UTF-8 bytes.").font(.caption)
+        Text("Temporary text completion. Only run a trusted llama-cli or llama-completion. It runs with your account permissions. No history or cloud fallback.")
+            .font(.callout)
+        catalogControls
+        #if arch(arm64)
+        if !mlxFolder.isEmpty {
+            VStack(alignment: .leading) {
+                Text("Apple MLX · offline · 2,048 tokens including 256 reserved for output").font(.callout)
+                Text(mlxFolder).lineLimit(1).truncationMode(.middle)
+                TextField("Trusted Python environment with mlx-lm", text: $mlxPython)
+                HStack {
+                    Button("Run MLX once…") { confirmMLX = true }
+                        .disabled(runner.active || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  input.utf8.count > 32768 || !FileManager.default.isExecutableFile(atPath: mlxPython))
+                        .confirmationDialog("Run this trusted MLX runtime and model with your account permissions?",
+                                            isPresented: $confirmMLX, titleVisibility: .visible) {
+                            Button("Run once") { runner.run(["mlx-stdin", mlxPython, mlxFolder], input: input) }
+                        } message: { Text(mlxPython + "\n" + mlxFolder) }
+                    Button("Clear MLX selection") { mlxFolder = "" }
+                }
+            }.padding(8).obsidianPanel(DesignTokens.well)
+        }
+        #endif
+        HStack {
+            Button("Choose llama.cpp executable…") { chooseLocal(engine: true) }
+            Text(localExecutable).lineLimit(1).truncationMode(.middle)
+        }
+        HStack {
+            Button("Choose GGUF…") { chooseLocal(engine: false) }
+            Text(runner.localModel).lineLimit(1).truncationMode(.middle)
+        }
+        HStack {
+            Button("Estimate memory") { runner.run(["gguf-plan", runner.localModel, memory]) }
+                .disabled(runner.localModel.isEmpty)
+            #if arch(arm64)
+            Toggle("Request Metal offload", isOn: $requestMetal)
+            #endif
+            Spacer()
+            Button("Run locally…") { confirmLocal = true }
+                .disabled(localExecutable.isEmpty || runner.localModel.isEmpty ||
+                          input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || input.utf8.count > 262144)
+                .confirmationDialog("Run this executable with the current prompt?", isPresented: $confirmLocal, titleVisibility: .visible) {
+                    Button("Run once") {
+                        runner.run(["gguf-stdin", localExecutable, runner.localModel, memory, requestMetal ? "metal" : "cpu"], input: input)
+                    }
+                } message: { Text(localExecutable + "\n" + runner.localModel) }
+        }
+    }
+    @ViewBuilder var controls: some View {
+        if section != "Code" {
+            TextEditor(text: $input).accessibilityLabel(section + " input").font(DesignTokens.prose)
+                .scrollContentBackground(.hidden).frame(height: 100).padding(8).obsidianPanel(DesignTokens.well)
+        }
+        switch section {
+        case "Local":
+            localControls
+        case "Chat":
+            EmptyView()
+        case "Memory":
+            TextField("Preference name", text: $field)
+            HStack {
+                Button("List") { runner.run(db + ["memories"]) }
+                Button("Save") { runner.run(db + ["remember",field], input: input) }
+                    .disabled(field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Forget…") { confirmForget = true }.disabled(field.isEmpty)
+                    .confirmationDialog("Forget this preference in \(project)?", isPresented: $confirmForget) {
+                        Button("Forget preference", role: .destructive) { runner.run(db + ["forget",field]) }
+                    }
+            }
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(runner.preferences) { preference in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: preference.id).font(.headline)
+                            Text(verbatim: preference.value).lineLimit(6).textSelection(.enabled)
+                            Text(verbatim: preference.source).font(DesignTokens.mono).foregroundColor(DesignTokens.secondaryText)
+                        }
+                        Spacer()
+                        Button("Edit") { field = preference.id; input = preference.value }
+                            .disabled(!input.isEmpty && input != preference.value)
+                    }.padding(12).obsidianPanel()
+                }
+            }
+        case "Research":
+            TextField("Document title or search term", text: $field)
+            HStack {
+                Button("Store text") { runner.run(db + ["import",field], input: input) }
+                    .disabled(field.isEmpty || input.isEmpty)
+                Button("Find excerpts") { runner.run(db + ["cite",field]) }
+            }
+        case "Tasks":
+            Text("Manual review queue. The due date sets eligibility for a claim. Tasks never run automatically.").font(.callout)
+            Toggle("Schedule for later", isOn: $taskScheduled)
+            if taskScheduled {
+                DatePicker("Eligible after", selection: $taskDate, displayedComponents: [.date, .hourAndMinute])
+            }
+            Picker("Priority", selection: $taskPriority) {
+                Text("Low").tag(-1)
+                Text("Normal").tag(0)
+                Text("High").tag(1)
+            }.pickerStyle(.segmented)
+            HStack {
+                Button("Queue for review") {
+                    let start = taskScheduled ? Int64(taskDate.timeIntervalSince1970) : 0
+                    runner.run(db + ["schedule",String(start),String(taskPriority),"-"],input: input)
+                }
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Recent tasks") { runner.run(db + ["tasks"]) }
+            }
+            ForEach(runner.tasks) { task in
+                HStack {
+                    Text("#\(task.id) · \(task.label)").font(.caption)
+                    Text(verbatim: task.excerpt).lineLimit(3)
+                    Spacer()
+                    Button("Events") { runner.run(db + ["events", String(task.id)]) }
+                    if task.label == "waiting" || task.label == "running" {
+                        Button("Cancel…") { cancelTask = task.id }
+                    }
+                }
+                .confirmationDialog("Cancel task #\(task.id)?", isPresented: Binding(
+                    get: { cancelTask == task.id }, set: { if !$0 { cancelTask = nil } })) {
+                    Button("Cancel task", role: .destructive) {
+                        runner.run(db + ["finish", String(task.id), "cancelled"], input: "User cancelled")
+                    }
+                }
+            }
+        case "Code":
+            Text("Review a UTF-8 file up to 64 KiB. Edits are temporary until you save a separate copy. Links and hidden files are refused.").font(.caption)
+            Button("Choose project directory") {
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.resolvesAliases = false
+                if panel.runModal() == .OK {
+                    runner.codePreview = nil
+                    folder = panel.url?.path ?? ""
+                    field = ""
+                    runner.output = ""
+                }
+            }
+            Text(folder)
+            TextField("Relative file path", text: $field).onChange(of: field) { _ in if !runner.active { runner.codePreview = nil } }
+            HStack {
+                Button("Choose file…") {
+                    let panel = NSOpenPanel()
+                    panel.resolvesAliases = false
+                    panel.directoryURL = URL(fileURLWithPath: folder)
+                    guard panel.runModal() == .OK, let selected = panel.url else { return }
+                    let prefix = folder.hasSuffix("/") ? folder : folder + "/"
+                    guard selected.path.hasPrefix(prefix) else {
+                        runner.output = "Choose a file inside the selected workspace."
+                        return
+                    }
+                    let relative = String(selected.path.dropFirst(prefix.count))
+                    field = relative
+                    runner.run(["preview",folder,relative])
+                }
+                Button("Read file") { runner.run(["preview",folder,field]) }.disabled(field.isEmpty)
+            }.disabled(folder.isEmpty)
+            if let source = runner.codePreview {
+                CodeReview(name: field, source: source).id(field)
+            }
+        case "Images":
+            HStack {
+                Button("Add image…") { chooseImage() }.disabled(runner.active && section != "Images")
+                Button("Clear originals") { runner.clearImages() }.disabled(runner.stagedImages.isEmpty)
+            }
+            ForEach(runner.stagedImages, id: \.name) { image in
+                Text(image.name).lineLimit(1)
+            }
+            if runner.stagedImages.isEmpty { Text("No originals staged. Use Attach for local OCR or PDF text extraction.").font(.caption).foregroundColor(.secondary) }
+        case "Downloads":
+            Text("Paste a direct HTTPS GGUF link above. Redirects are refused. The file is verified before use.")
+            TextField("Expected SHA-256", text: $digest)
+            TextField("Exact bytes", text: $bytes)
+            Button("Download and verify") { runner.run(["download",home.path,digest,bytes],input: input) }
+                .disabled(!input.hasPrefix("https://") || digest.utf8.count != 64 || !digest.allSatisfy { $0.isHexDigit } || (UInt64(bytes) ?? 0) == 0)
+        default: EmptyView()
+        }
+    }
+}

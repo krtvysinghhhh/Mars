@@ -1,0 +1,258 @@
+import AppKit
+import Darwin
+import Foundation
+import SwiftUI
+import Security
+import LocalAuthentication
+import Network
+import CryptoKit
+import UniformTypeIdentifiers
+
+struct SidebarRow: View {
+    let title: String
+    let symbol: String
+    var selected: Bool = false
+    var compact = false
+    var action: () -> Void
+    @ViewState private var hovering = false
+    var body: some View {
+        Button(action: action) {
+            if compact {
+                Image(systemName: symbol)
+                    .font(.system(size: 16))
+                    .foregroundColor(DesignTokens.primaryText.opacity(selected ? 1 : 0.8))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: DesignTokens.rowHeight)
+                    .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
+                                in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
+            } else {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16))
+                    .foregroundColor(DesignTokens.primaryText.opacity(0.8))
+                    .frame(width: 20)
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(DesignTokens.primaryText)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .frame(height: DesignTokens.rowHeight)
+            .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
+                        in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
+            }
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .onHover { hovering = $0 }
+        .modifier(HoverMotion(hovering: hovering))
+        .accessibilityLabel(title)
+    }
+}
+
+struct ConversationRow<MenuContent: View>: View {
+    let item: Runner.SessionItem
+    let selected: Bool
+    var running = false
+    var compact = false
+    var onSelect: () -> Void
+    @ViewBuilder var menu: () -> MenuContent
+    @ViewState private var hovering = false
+    var body: some View {
+        HStack(spacing: 2) {
+        Button(action: onSelect) {
+            HStack(spacing: 8) {
+                if item.pinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 10))
+                        .foregroundColor(DesignTokens.mutedText)
+                }
+                if compact {
+                    Image(systemName: running ? "arrow.triangle.2.circlepath" : "bubble.left")
+                        .font(.system(size: 13))
+                } else {
+                    Text(item.title.isEmpty ? item.id : item.title)
+                        .font(.system(size: 13))
+                        .foregroundColor(DesignTokens.primaryText)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if running && !compact {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+            .padding(.horizontal, compact ? 4 : 12)
+            .frame(height: DesignTokens.rowHeight)
+            .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
+                        in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .modifier(HoverMotion(hovering: hovering))
+        .contextMenu { menu() }
+        .help(item.title.isEmpty ? item.id : item.title)
+        .accessibilityLabel("Open conversation \(item.title)")
+        if !compact {
+            Menu { menu() } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Actions for \(item.title)")
+        }
+        }
+    }
+}
+
+struct ChatComposer<ToolsContent: View, Connection: View>: View {
+    @ObservedObject private var theme = MarsTheme.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var text: String
+    let isActive: Bool
+    let canSend: Bool
+    var focused: FocusState<Bool>.Binding
+    var onSend: () -> Void
+    var onStop: () -> Void
+    var onAttach: () -> Void
+    var onImage: () -> Void
+    let selectedModel: String
+    @Binding var showModels: Bool
+    let verified: Bool
+    @ViewBuilder var connection: () -> Connection
+    @ViewBuilder var tools: () -> ToolsContent
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text("Ask Mars anything...")
+                        .font(.system(size: 15))
+                        .foregroundColor(DesignTokens.mutedText)
+                        .padding(.top, 1)
+                        .padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $text)
+                    .focused(focused)
+                    .font(DesignTokens.prose)
+                    .scrollContentBackground(.hidden)
+                    .background(Color.clear)
+                    .frame(height: editorHeight)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: editorHeight)
+                    .accessibilityLabel("Message")
+                    .accessibilityIdentifier("mars.composer")
+            }
+            HStack(spacing: 12) {
+                Button(action: onImage) {
+                    Image(systemName: "photo").font(.system(size: 16, weight: .medium))
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isActive)
+                .help("Add an image for a vision-capable model")
+                .accessibilityLabel("Add image for model input")
+                Button(action: onAttach) {
+                    Image(systemName: "paperclip").font(.system(size: 16, weight: .medium))
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(isActive)
+                .help("Attach text, PDF text or image OCR")
+                .accessibilityLabel("Attach a file for text review")
+                Menu {
+                    tools()
+                } label: {
+                    Image(systemName: "wrench.and.screwdriver").font(.system(size: 16, weight: .medium))
+                }
+                .menuStyle(.borderlessButton)
+                .disabled(isActive)
+                .help("Tools")
+                .accessibilityLabel("Tools")
+                .frame(width: 32, height: 32)
+                Button { showModels = true } label: {
+                    Image(systemName: verified ? "key.horizontal.fill" : "key.horizontal")
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isActive)
+                .help(selectedModel.isEmpty ? "Connect a provider" : selectedModel)
+                .accessibilityLabel("Providers and models: \(selectedModel.isEmpty ? "Choose a model" : selectedModel)")
+                .accessibilityIdentifier("mars.connection")
+                .popover(isPresented: $showModels, arrowEdge: .top) { connection() }
+                Spacer(minLength: 0)
+                if isActive {
+                    Button(action: onStop) {
+                        Image(systemName: "stop.fill").font(.system(size: 16, weight: .bold))
+                            .frame(width: 32, height: 32).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel("Stop generating")
+                    .accessibilityIdentifier("mars.stop")
+                    .help("Stop generating (Esc)")
+                } else {
+                    Button(action: onSend) {
+                        Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
+                            .frame(width: 32, height: 32)
+                            .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText)
+                            .background(canSend ? DesignTokens.ink : DesignTokens.hover, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send message")
+                    .accessibilityIdentifier("mars.send")
+                    .help("Send message (⌘Return)")
+                }
+            }
+        }
+        .padding(14 * theme.spacing)
+        .frame(maxWidth: DesignTokens.composerWidth)
+        .background(theme.composer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(alignment: .bottom) {
+            Capsule().fill(theme.accent.opacity(focused.wrappedValue ? 0.65 : 0))
+                .frame(width: 32, height: 2).padding(.bottom, 4)
+        }
+    }
+    var editorHeight: CGFloat {
+        var lines = 1, column = 0
+        for ch in text {
+            if ch == "\n" { lines += 1; column = 0 }
+            else { if column == 58 { lines += 1; column = 0 }; column += 1 }
+            if lines >= 7 { return 154 }
+        }
+        return min(154, max(44, CGFloat(lines) * 22 + 6))
+    }
+}
+
+struct EmptyConversationView<ComposerContent: View>: View {
+    @ViewBuilder var composer: () -> ComposerContent
+    var body: some View {
+        GeometryReader { geometry in
+            VStack(spacing: 12) {
+                Spacer(minLength: 8)
+                BrandMark(width: 48)
+                Text("Welcome")
+                    .font(.system(size: min(36, max(28, geometry.size.width * 0.045)), weight: .medium, design: .default))
+                    .tracking(-0.8)
+                    .foregroundStyle(Color.primary.opacity(0.85))
+                    .multilineTextAlignment(.center).lineLimit(1).minimumScaleFactor(0.8)
+                    .padding(.horizontal, 24)
+                Spacer(minLength: 8)
+                composer().padding(.bottom, 12)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+struct WorkspaceToolbar<SelectorContent: View, TrailingContent: View>: View {
+    @ViewBuilder var selector: () -> SelectorContent
+    @ViewBuilder var trailing: () -> TrailingContent
+    var body: some View {
+        HStack(spacing: 8) {
+            selector()
+            trailing()
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+    }
+}
