@@ -169,7 +169,7 @@ enum DesignTokens {
     static let elevated = sidebar
     static let hover = adaptive(light: 0xF1EDED, dark: 0x201F20)
     static let selected = adaptive(light: 0xEBE7E7, dark: 0x2B2A2A)
-    static let border = adaptive(light: 0xE2E0E4, dark: 0x2C2B2E, contrast: true)
+    static let border = adaptive(light: 0xCBC6CD, dark: 0x514D53, contrast: true)
     static let primaryText = adaptive(light: 0x1C1B1C, dark: 0xE5E2E1)
     static let secondaryText = adaptive(light: 0x47464B, dark: 0xA1A0A5)
     static let mutedText = secondaryText
@@ -178,9 +178,9 @@ enum DesignTokens {
     static let error = adaptive(light: 0xBA1A1A, dark: 0xFFB4AB)
     static let readingColumn: CGFloat = 720
     static let composerWidth: CGFloat = 680
-    static let prose = Font.system(size: 15)
-    static let mono = Font.system(size: 12, design: .monospaced)
-    static let heading = Font.system(size: 20, weight: .semibold)
+    static let prose = Font.body
+    static let mono = Font.system(.callout, design: .monospaced)
+    static let heading = Font.title2.weight(.semibold)
     static let display = Font.system(size: 36, weight: .medium)
     static let rowHeight: CGFloat = 28
     static let rowRadius: CGFloat = 6

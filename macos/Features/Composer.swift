@@ -22,7 +22,7 @@ struct SidebarRow: View {
                     .font(.system(size: 16))
                     .foregroundColor(DesignTokens.primaryText.opacity(selected ? 1 : 0.8))
                     .frame(maxWidth: .infinity)
-                    .frame(height: DesignTokens.rowHeight)
+                    .frame(minHeight: DesignTokens.rowHeight)
                     .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
                                 in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
             } else {
@@ -37,7 +37,7 @@ struct SidebarRow: View {
                 Spacer()
             }
             .padding(.horizontal, 12)
-            .frame(height: DesignTokens.rowHeight)
+            .frame(minHeight: DesignTokens.rowHeight)
             .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
                         in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
             }
@@ -82,7 +82,7 @@ struct ConversationRow<MenuContent: View>: View {
                 }
             }
             .padding(.horizontal, compact ? 4 : 12)
-            .frame(height: DesignTokens.rowHeight)
+            .frame(minHeight: DesignTokens.rowHeight)
             .background(selected ? DesignTokens.selected : (hovering ? DesignTokens.hover : Color.clear),
                         in: RoundedRectangle(cornerRadius: DesignTokens.rowRadius))
         }
@@ -128,7 +128,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
             ZStack(alignment: .topLeading) {
                 if text.isEmpty {
                     Text("Ask Mars anything...")
-                        .font(.system(size: 15))
+                        .font(DesignTokens.prose)
                         .foregroundColor(DesignTokens.mutedText)
                         .padding(.top, 1)
                         .padding(.leading, 5)
