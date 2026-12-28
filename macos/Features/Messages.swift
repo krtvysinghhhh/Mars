@@ -111,7 +111,7 @@ struct MessageContent: View, Equatable {
             var part = AttributedString(word)
             // Accent is reserved for primary actions/selection; keywords
             // are distinguished by weight instead of color.
-            if Self.keywords.contains(word) { part.font = Font.system(.callout, weight: .semibold).monospaced() }
+            if Self.keywords.contains(word) { part.font = Font.system(.subheadline, weight: .semibold).monospaced() }
             else if word.allSatisfy({ $0.isNumber }) { part.foregroundColor = Color.purple }
             output.append(part)
             word = ""
@@ -137,7 +137,7 @@ struct MessageContent: View, Equatable {
         case .prose(let value):
             Text(inline(value))
         case .formula(let text):
-            Text(verbatim: MessageBlock.math(text)).font(.system(.body, design: .serif)).italic()
+            Text(verbatim: MessageBlock.math(text)).font(.system(.callout, design: .serif)).italic()
                 .padding(12).frame(maxWidth: .infinity).obsidianPanel()
         case .code(let language, let value):
             VStack(alignment: .leading, spacing: 6) {
@@ -159,7 +159,7 @@ struct MessageContent: View, Equatable {
                     ForEach(rows.indices, id: \.self) { r in
                         GridRow {
                             ForEach(rows[r].indices, id: \.self) { c in
-                                Text(verbatim: rows[r][c]).font(.system(.body)).padding(4).fontWeight(r == 0 ? .semibold : .regular)
+                                Text(verbatim: rows[r][c]).font(.system(.callout)).padding(4).fontWeight(r == 0 ? .semibold : .regular)
                             }
                         }
                         if r < rows.count - 1 { Divider().gridCellUnsizedAxes(.horizontal) }

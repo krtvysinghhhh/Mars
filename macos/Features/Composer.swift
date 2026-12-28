@@ -20,7 +20,7 @@ struct SidebarRow: View {
         Button(action: action) {
             if compact {
                 Image(systemName: symbol)
-                    .font(.system(.title3))
+                    .font(.system(.body))
                     .foregroundColor(DesignTokens.primaryText.opacity(selected ? 1 : 0.8))
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: DesignTokens.rowHeight)
@@ -29,11 +29,11 @@ struct SidebarRow: View {
             } else {
             HStack(spacing: 10) {
                 Image(systemName: symbol)
-                    .font(.system(.title3))
+                    .font(.system(.body))
                     .foregroundColor(DesignTokens.primaryText.opacity(0.8))
                     .frame(width: 20)
                 Text(title)
-                    .font(.system(.body, weight: prominent ? .semibold : .regular))
+                    .font(.system(.callout, weight: prominent ? .semibold : .regular))
                     .foregroundColor(DesignTokens.primaryText)
                 Spacer()
             }
@@ -75,10 +75,10 @@ struct ConversationRow<MenuContent: View>: View {
                 }.frame(width: compact ? 0 : 12)
                 if compact {
                     Image(systemName: running ? "arrow.triangle.2.circlepath" : "bubble.left")
-                        .font(.system(.body))
+                        .font(.system(.callout))
                 } else {
                     Text(item.title.isEmpty ? item.id : item.title)
-                        .font(.system(.body))
+                        .font(.system(.callout))
                         .foregroundColor(DesignTokens.primaryText)
                         .lineLimit(1)
                 }
@@ -157,7 +157,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
             }
             HStack(spacing: 12) {
                 Button(action: onImage) {
-                    Image(systemName: "photo").font(.system(.title3, weight: .medium))
+                    Image(systemName: "photo").font(.system(.body, weight: .medium))
                         .frame(width: 32, height: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -165,7 +165,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 .help("Add an image for a vision-capable model")
                 .accessibilityLabel("Add image for model input")
                 Button(action: onAttach) {
-                    Image(systemName: "paperclip").font(.system(.title3, weight: .medium))
+                    Image(systemName: "paperclip").font(.system(.body, weight: .medium))
                         .frame(width: 32, height: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -176,7 +176,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 Menu {
                     tools()
                 } label: {
-                    Image(systemName: "wrench.and.screwdriver").font(.system(.title3, weight: .medium))
+                    Image(systemName: "wrench.and.screwdriver").font(.system(.body, weight: .medium))
                 }
                 .menuStyle(.borderlessButton)
                 .disabled(isActive)
@@ -216,7 +216,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 Spacer(minLength: 0)
                 if isActive {
                     Button(action: onStop) {
-                        Image(systemName: "stop.fill").font(.system(.title3, weight: .bold))
+                        Image(systemName: "stop.fill").font(.system(.body, weight: .bold))
                             .frame(width: 32, height: 32).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -227,7 +227,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 } else {
                     Button(action: onSend) {
                         HStack(spacing: 4) {
-                            Image(systemName: "arrow.up").font(.system(.title3, weight: .semibold))
+                            Image(systemName: "arrow.up").font(.system(.body, weight: .semibold))
                             if canSend { Text("Send").font(.callout.weight(.semibold)) }
                         }
                         .padding(.horizontal, canSend ? 12 : 0)

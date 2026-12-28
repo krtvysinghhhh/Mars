@@ -536,7 +536,7 @@ struct Workspace: View {
                     .lineLimit(1).frame(maxWidth: .infinity).padding(.bottom, 4)
             } else {
                 HStack(spacing: 8) {
-                    Text("Mars").font(.system(.title3, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
+                    Text("Mars").font(.system(.body, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
                     Spacer()
                 }
                 .padding(.bottom, 4)
@@ -561,17 +561,17 @@ struct Workspace: View {
             }
             if compact {
                 Button { commitWidth(260) } label: {
-                    Image(systemName: "magnifyingglass").font(.system(.title3)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
+                    Image(systemName: "magnifyingglass").font(.system(.body)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
                 }
                 .buttonStyle(.plain).help("Search conversations").accessibilityLabel("Search conversations")
             } else {
                 TextField("Search conversations", text: $searchTerm)
-                    .font(.system(.body))
+                    .font(.system(.callout))
                     .focused($searchFocused)
                     .accessibilityLabel("Search conversations in the current project")
                     .onSubmit { runSearch() }
                 HStack(spacing: 6) {
-                    Text(project).font(.system(.callout, weight: .medium)).lineLimit(1)
+                    Text(project).font(.system(.subheadline, weight: .medium)).lineLimit(1)
                     Spacer()
                     Menu("Switch") {
                         Section("Projects") {
@@ -678,7 +678,7 @@ struct Workspace: View {
     @ViewBuilder func settingsAccess(compact: Bool) -> some View {
         if compact {
             Button { section = "Settings" } label: {
-                Image(systemName: "gearshape").font(.system(.title3)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
+                Image(systemName: "gearshape").font(.system(.body)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
             }
             .buttonStyle(.plain).help("Settings").accessibilityLabel("Settings")
         } else if #available(macOS 14.0, *) {
@@ -820,11 +820,11 @@ struct Workspace: View {
             Text(project).foregroundColor(DesignTokens.secondaryText).lineLimit(1)
             Text("/").foregroundColor(DesignTokens.secondaryText)
             Text(runner.sessions.first(where: { $0.id == session })?.title ?? "New conversation")
-                .font(.system(.body, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                .font(.system(.callout, weight: .semibold)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
         } trailing: {
             if !runner.usage.isEmpty {
-                Text(runner.usage).font(.system(.callout)).foregroundColor(DesignTokens.mutedText)
+                Text(runner.usage).font(.system(.subheadline)).foregroundColor(DesignTokens.mutedText)
             }
             Button { toggleInspector() } label: {
                 Image(systemName: "sidebar.right")
@@ -1280,27 +1280,27 @@ struct Workspace: View {
             if runner.attachment != nil {
                 HStack {
                     Image(systemName: "doc.text").foregroundColor(DesignTokens.secondaryText)
-                    Text("\(runner.copies.count) text copies · review before sending").font(.system(.callout))
+                    Text("\(runner.copies.count) text copies · review before sending").font(.system(.subheadline))
                     Spacer()
                     Button("Review") { reviewFiles = true }
                     Button("Remove") { runner.clearAttachment(); consent = nil }
                 }
-                .font(.system(.callout))
+                .font(.system(.subheadline))
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
             if !runner.stagedImages.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "photo").foregroundColor(DesignTokens.secondaryText)
                     Text("\(runner.stagedImages.count) original files for native input")
-                        .font(.system(.callout))
+                        .font(.system(.subheadline))
                     if let first = runner.stagedImages.first {
                         Text(first.name + (runner.stagedImages.count > 1 ? " +\(runner.stagedImages.count - 1)" : ""))
-                            .font(.system(.callout)).foregroundColor(DesignTokens.mutedText)
+                            .font(.system(.subheadline)).foregroundColor(DesignTokens.mutedText)
                             .lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
                     Button("Clear originals") { runner.clearImages(); consent = nil }
-                        .font(.system(.callout))
+                        .font(.system(.subheadline))
                 }
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
@@ -1313,9 +1313,9 @@ struct Workspace: View {
                     Image(systemName: runner.providerFailure?.kind == "tool_blocked" ? "lock.shield.fill" : "exclamationmark.triangle.fill")
                         .accessibilityHidden(true)
                         .foregroundColor(.orange)
-                        .font(.system(.callout))
+                        .font(.system(.subheadline))
                     Text(runner.errorText)
-                        .font(.system(.callout))
+                        .font(.system(.subheadline))
                         .textSelection(.enabled)
                         .lineLimit(4)
                     Spacer()
@@ -1362,7 +1362,7 @@ struct Workspace: View {
                             }
                             consent = approval
                         }.disabled(runner.active || input.isEmpty || !ModelRoute.validModel(model))
-                            .font(.system(.callout))
+                            .font(.system(.subheadline))
                     }
                 }
                 .frame(maxWidth: DesignTokens.composerWidth)
@@ -1371,10 +1371,10 @@ struct Workspace: View {
             if let report = runner.agent, !report.pending.isEmpty { approvalPanel(report) }
             if let report = runner.agent, report.state == "running", report.pending.isEmpty {
                 HStack {
-                    Text("Agent run \(report.run) was interrupted.").font(.system(.callout))
+                    Text("Agent run \(report.run) was interrupted.").font(.system(.subheadline))
                     Spacer()
-                    Button("Resume") { resumeAgent() }.font(.system(.callout)).disabled(runner.active)
-                    Button("Cancel run") { cancelAgent() }.font(.system(.callout)).disabled(runner.active)
+                    Button("Resume") { resumeAgent() }.font(.system(.subheadline)).disabled(runner.active)
+                    Button("Cancel run") { cancelAgent() }.font(.system(.subheadline)).disabled(runner.active)
                 }.frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
             completions
@@ -1402,7 +1402,7 @@ struct Workspace: View {
             }
             if !runner.contextEstimate.isEmpty {
                 Text(runner.contextEstimate)
-                    .font(.system(.subheadline)).foregroundColor(DesignTokens.mutedText)
+                    .font(.system(.footnote)).foregroundColor(DesignTokens.mutedText)
                     .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
         }
@@ -1457,7 +1457,7 @@ struct Workspace: View {
             } else {
                 Text("Each read requires approval. Model steps can incur charges.").foregroundColor(.secondary)
             }
-        }.disabled(runner.active).font(.system(.callout)).frame(maxWidth: DesignTokens.composerWidth)
+        }.disabled(runner.active).font(.system(.subheadline)).frame(maxWidth: DesignTokens.composerWidth)
     }
 
     @ViewBuilder var agentPanel: some View {
@@ -1484,7 +1484,7 @@ struct Workspace: View {
             Button("Load latest run") {
                 runner.run(["agent", db[1], project, session, provider, model, "latest"])
             }.disabled(runner.active || !vaultExists)
-        }.font(.system(.callout)).frame(maxWidth: DesignTokens.composerWidth)
+        }.font(.system(.subheadline)).frame(maxWidth: DesignTokens.composerWidth)
         if let report = runner.agent {
             let summary = "\(report.state.capitalized) · step \(report.step)/\(report.stepLimit ?? 12) · \(report.activity.count) tools"
             DisclosureGroup("\(summary) · ~\(report.estimated) input tokens") {
@@ -1516,7 +1516,7 @@ struct Workspace: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(maxHeight: 180)
             }
-            .font(.system(.callout)).frame(maxWidth: DesignTokens.composerWidth)
+            .font(.system(.subheadline)).frame(maxWidth: DesignTokens.composerWidth)
             .confirmationDialog("Restore this file from the checkpoint?", isPresented: Binding(
                 get: { restoring != nil }, set: { if !$0 { restoring = nil } }
             ), titleVisibility: .visible, presenting: restoring) { item in
@@ -1530,28 +1530,28 @@ struct Workspace: View {
         HStack(spacing: 8) {
             Image(systemName: "wrench.and.screwdriver").foregroundColor(DesignTokens.secondaryText)
             if agentFolder.isEmpty {
-                Text("Choose a workspace folder for agent tools.").font(.system(.callout))
+                Text("Choose a workspace folder for agent tools.").font(.system(.subheadline))
             } else {
-                Text(agentFolder).font(.system(.callout)).lineLimit(1).truncationMode(.middle)
+                Text(agentFolder).font(.system(.subheadline)).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
             if runner.modelInfo[model]?.tools != true {
-                Text("Selected model does not advertise tools.").font(.system(.callout)).foregroundColor(.orange)
+                Text("Selected model does not advertise tools.").font(.system(.subheadline)).foregroundColor(.orange)
             }
-            Button("Choose folder") { chooseAgentFolder() }.font(.system(.callout))
+            Button("Choose folder") { chooseAgentFolder() }.font(.system(.subheadline))
             if !agentFolder.isEmpty {
-                Button("Clear") { agentFolder = ""; savedReadGrant = ""; sessionReadGrant = ""; consent = nil }.font(.system(.callout))
+                Button("Clear") { agentFolder = ""; savedReadGrant = ""; sessionReadGrant = ""; consent = nil }.font(.system(.subheadline))
             }
-            Button("Off") { agentMode = false; consent = nil }.font(.system(.callout))
+            Button("Off") { agentMode = false; consent = nil }.font(.system(.subheadline))
         }
         .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
     }
     func approvalPanel(_ report: Runner.AgentReport) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Approval needed · \(report.workspace) · step \(report.step)")
-                .font(.system(.callout, weight: .semibold)).textSelection(.enabled)
+                .font(.system(.subheadline, weight: .semibold)).textSelection(.enabled)
             Text("One call only. Tool results and decisions continue to \(report.provider) / \(report.model).")
-                .font(.system(.callout, weight: .semibold))
+                .font(.system(.subheadline, weight: .semibold))
             ScrollView {
             ForEach(report.pending) { pending in
                 VStack(alignment: .leading, spacing: 4) {
@@ -1561,11 +1561,11 @@ struct Workspace: View {
                     HStack {
                         Button("Approve once") { decideAgent(pending, approve: true) }
                         Button("Deny", role: .destructive) { decideAgent(pending, approve: false) }
-                    }.font(.system(.callout)).disabled(runner.active)
+                    }.font(.system(.subheadline)).disabled(runner.active)
                 }
             }
             }.frame(maxHeight: 220)
-            Button("Cancel run") { cancelAgent() }.font(.system(.callout)).disabled(runner.active)
+            Button("Cancel run") { cancelAgent() }.font(.system(.subheadline)).disabled(runner.active)
         }
         .padding(10)
         .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
