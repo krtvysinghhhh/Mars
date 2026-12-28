@@ -16,6 +16,18 @@ BINARIES=("Mars" "mars-core" "mars-extract")
 
 cd "$ROOT"
 mkdir -p "$DEST_PARENT" "$BACKUPS"
+if [ -n "${MARS_BUILD_DIR:-}" ]; then
+    # Keep the build output separate from the live application and backups.
+    build_dir="$(cd "$MARS_BUILD_DIR" && pwd -P)"
+    live_dir="$(cd "$DEST_PARENT" && pwd -P)"
+    backup_dir="$(cd "$BACKUPS" && pwd -P)"
+    case "$build_dir/" in
+        "$live_dir/"*|"$backup_dir/"*)
+            echo "install.sh: build directory must be outside installation and rollback locations" >&2
+            exit 1 ;;
+    esac
+    APP="$build_dir/Mars.app"
+fi
 WORK="$(mktemp -d "$BACKUPS/.mars-install.XXXXXX")"
 STAGE="$WORK/staged.app"
 DEST_PREV_TMP="$WORK/rollback.app"
