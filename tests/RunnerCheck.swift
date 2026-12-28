@@ -26,6 +26,41 @@ struct RunnerCheck {
         precondition(VaultKey.normalize(Data(repeating: 43, count: 64)) == nil)
         precondition(VaultKey.normalize(Data(repeating: 48, count: 63)) == nil)
         precondition(Workspace.greeting == "Welcome")
+        precondition(ComposerModel.label("google/gemini-hydrogen") == "gemini hydrogen")
+        precondition(ComposerModel.label("openai/gpt-6-astra-release-test") == "GPT 6 astra release…")
+        precondition(ComposerModel.efforts(route: "openrouter", advertised: ["max", "bogus", "low", "low"]) == ["low", "max"])
+        precondition(ComposerModel.efforts(route: "gemini", advertised: ["low", "high"]).isEmpty)
+        precondition(!Workspace.needsSendReview(cloud: true, textAttachment: false, media: false, history: false, agent: false))
+        precondition(Workspace.needsSendReview(cloud: true, textAttachment: false, media: true, history: false, agent: false))
+        precondition(Workspace.needsSendReview(cloud: true, textAttachment: false, media: false, history: true, agent: false))
+        precondition(Workspace.needsSendReview(cloud: true, textAttachment: false, media: false, history: false, agent: true))
+        precondition(Workspace.needsSendReview(cloud: false, textAttachment: true, media: false, history: false, agent: false))
+        precondition(AccountService.origin("https://example.com") != nil)
+        precondition(AccountService.origin("http://example.com") == nil)
+        precondition(AccountService.origin("https://localhost") == nil)
+        precondition(AccountService.origin("https://example.com/path") == nil)
+        let code = String(repeating: "a", count: 32)
+        let state = String(repeating: "b", count: 43)
+        let redirect = AccountService.callback + "?code=" + code + "&state=" + state
+        precondition(AccountService.code(URL(string: redirect)!, state: state) == code)
+        precondition(AccountService.code(URL(string: redirect)!, state: "different") == nil)
+        precondition(AccountService.code(URL(string: redirect + "&code=" + code)!, state: state) == nil)
+        precondition(AccountService.code(URL(string: redirect.replacingOccurrences(of: "/complete", with: "/other"))!, state: state) == nil)
+        precondition(AccountService.code(URL(string: redirect + "#fragment")!, state: state) == nil)
+        let base = AccountService.origin("https://example.com")!
+        let validSession = AccountService.Session(origin: base.absoluteString, token: String(repeating: "a", count: 64), provider: "google", expires: 1000)
+        precondition(validSession.valid(for: base, now: Date(timeIntervalSince1970: 1)))
+        precondition(!validSession.valid(for: base, now: Date(timeIntervalSince1970: 1001)))
+        precondition(!validSession.valid(for: URL(string: "https://other.example.com")!, now: Date(timeIntervalSince1970: 1)))
+        precondition(ShareExcerpt.checked("A harmless explanation.") == "A harmless explanation.")
+        precondition(ShareExcerpt.checked("Credential: sk-" + String(repeating: "x", count: 32)) == nil)
+        precondition(ShareExcerpt.checked("Open /Users/example/private.txt") == nil)
+        precondition(ShareExcerpt.checked("Open /etc/config/file") == nil)
+        precondition(ShareExcerpt.checked("password: secret") == nil)
+        precondition(ShareExcerpt.checked(String(repeating: "a", count: 24001)) == nil)
+        precondition(PublicShare(id: code).valid && !PublicShare(id: "../private").valid)
+        print("Composer review gates, supported reasoning, validated auth callback and share content checks passed")
+
         precondition(HubFit.assess(size: 1_200_000_000, memory: 8_000_000_000, disk: 100_000_000_000).symbol == "checkmark.circle")
         precondition(HubFit.assess(size: 40_000_000_000, memory: 8_000_000_000, disk: 100_000_000_000).symbol == "xmark.circle")
         precondition(HubFit.assess(size: 1_000_000_000, memory: 8_000_000_000, disk: 10).label == "Not enough disk")
@@ -80,7 +115,7 @@ struct RunnerCheck {
             try await bonsai(port: CommandLine.arguments[2], model: CommandLine.arguments[3])
             return
         }
-        if CommandLine.arguments.contains("--snapshots") {
+        if CommandLine.arguments.contains("--snapshots") || CommandLine.arguments.contains("--ui-refresh-snapshots") {
             try await snapshots()
             return
         }
@@ -704,15 +739,17 @@ extension RunnerCheck {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
-        let outDir = URL(fileURLWithPath: "target/step4")
+        let focused = CommandLine.arguments.contains("--ui-refresh-snapshots")
+        let outDir = URL(fileURLWithPath: focused ? "target/ui-refresh-screens" : "target/step4")
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         // Every screen x light/dark x 920x620/1280x840, offscreen (window is
         // never ordered front). Long variants additionally seed a long model
         // name so chip truncation is exercised at both sizes.
-        let sections = ["Chat", "Welcome", "StorageRecovery", "Marsian", "Memory", "Files", "Projects", "Plugins", "Models"]
+        let sections = focused ? ["Chat", "Welcome", "SignIn", "Share"] :
+            ["Chat", "Welcome", "StorageRecovery", "Marsian", "Memory", "Files", "Projects", "Plugins", "Models"]
         for section in sections {
             for dark in [false, true] {
-                for (w, h) in [(920, 620), (1280, 840)] {
+                for (w, h) in (focused ? [(920, 620)] : [(920, 620), (1280, 840)]) {
                     Workspace.forcedSection = section
                     UserDefaults.standard.set("local", forKey: "lastProvider")
                     UserDefaults.standard.set(section == "Chat" ? "Ternary-Bonsai-2-9B-PTQ1_0-very-long-variant-name-for-truncation-check" : "", forKey: "lastModel")
@@ -723,7 +760,16 @@ extension RunnerCheck {
                     let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false
                     window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                    let view = NSHostingView(rootView: Workspace(home: root)
+                    let content: AnyView
+                    if section == "SignIn" {
+                        content = AnyView(AccountSignIn(account: MarsAccount.shared, onLocal: {})
+                            .background(DesignTokens.sidebar))
+                    } else if section == "Share" {
+                        content = AnyView(ShareChatSheet(messages: []).background(DesignTokens.sidebar))
+                    } else {
+                        content = AnyView(Workspace(home: root))
+                    }
+                    let view = NSHostingView(rootView: content
                         .environment(\.colorScheme, dark ? .dark : .light)
                         .frame(width: size.width, height: size.height))
                     window.contentView = view

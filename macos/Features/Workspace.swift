@@ -53,6 +53,7 @@ struct Workspace: View {
     @ViewState var followLatest = true
     @ViewState var showArchived = false
     @ViewState var showModelPopover = false
+    @ViewState var showShareChat = false
     @StateObject var discovery = Runner()
     @StateObject var localDiscovery = Runner()
     @ViewState var refreshingLocal = false
@@ -259,6 +260,7 @@ struct Workspace: View {
             if !discovery.active { refreshConnectedCatalogs() }
         }
         .sheet(isPresented: $reviewFiles) { fileReview }
+        .sheet(isPresented: $showShareChat) { ShareChatSheet(messages: runner.timeline) }
         .sheet(isPresented: $manageConnection) {
             VStack(alignment: .leading) {
                 HStack {
@@ -845,6 +847,11 @@ struct Workspace: View {
             if !runner.usage.isEmpty {
                 Text(runner.usage).font(.system(.callout)).foregroundColor(DesignTokens.mutedText)
             }
+            Button { showShareChat = true } label: { Image(systemName: "square.and.arrow.up") }
+                .buttonStyle(.plain)
+                .disabled(runner.active || runner.timeline.isEmpty)
+                .help("Share chat")
+                .accessibilityLabel("Share chat")
             Button { toggleInspector() } label: {
                 Image(systemName: "sidebar.right")
             }
