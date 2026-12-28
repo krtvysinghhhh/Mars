@@ -34,8 +34,7 @@ jobs:
         with:
           name: Mars-native-views-${{ github.sha }}
           path: |
-            target/light.png
-            target/dark.png
+            target/step4/*.png
           if-no-files-found: error
           retention-days: 7
       - name: Archive the checked development app

@@ -19,7 +19,13 @@ struct Workspace: View {
     @AppStorage("mars.follow") var followDefault = true
     @AppStorage("mars.rememberModels") var rememberModels = true
     @AppStorage("mars.favoriteModels") var favorites = ""
+    // Offscreen test windows have no scene, so SceneStorage writes are
+    // dropped there; test builds use plain state (same initial value).
+    #if MARS_RUNNER_TEST
+    @ViewState var section = "Chat"
+    #else
     @SceneStorage("mars.section") var section = "Chat"
+    #endif
     @SceneStorage("mars.project") var project = "personal"
     @SceneStorage("mars.session") var session = "first"
     @SceneStorage("mars.collapsed") var collapsed = false
@@ -183,6 +189,7 @@ struct Workspace: View {
     static var composerProbeRunner: Runner?
     static var composerProbeInputAfterSend: String?
     static var composerProbeRoute = ""
+    static var forcedSection: String?
     var testRunner: Runner { runner }
     var testComposerText: String { input }
     #endif
@@ -431,6 +438,14 @@ struct Workspace: View {
             }
             if CommandLine.arguments.contains("--snapshots") {
                 RunnerCheck.populate(runner)
+                if let forcedSection = Self.forcedSection {
+                    // Scene-storage restoration can overwrite an immediate
+                    // assignment; re-assert after it settles.
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                        section = forcedSection
+                    }
+                }
                 return
             }
             if let probe = Self.composerProbe, !Self.composerProbeConsumed {
@@ -517,10 +532,10 @@ struct Workspace: View {
         let compact = width < 120
         return VStack(alignment: .leading, spacing: 6 * theme.spacing) {
             if compact {
-                BrandMark(width: 24).frame(maxWidth: .infinity).padding(.bottom, 4)
+                Text("Mars").font(.system(.caption, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
+                    .lineLimit(1).frame(maxWidth: .infinity).padding(.bottom, 4)
             } else {
                 HStack(spacing: 8) {
-                    BrandMark(width: 24)
                     Text("Mars").font(.system(.title3, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
                     Spacer()
                 }

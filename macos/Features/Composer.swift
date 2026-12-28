@@ -270,7 +270,6 @@ struct EmptyConversationView<ComposerContent: View>: View {
         GeometryReader { geometry in
             VStack(spacing: 12) {
                 Spacer(minLength: 8)
-                BrandMark(width: 48)
                 Text("Welcome")
                     .font(.system(size: min(36, max(28, geometry.size.width * 0.045)), weight: .medium, design: .default))
                     .tracking(-0.8)

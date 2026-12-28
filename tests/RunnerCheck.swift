@@ -610,7 +610,7 @@ extension RunnerCheck {
     }
 
     @MainActor static func populate(_ runner: Runner) {
-        let sessions = #"[["first","SwiftUI split view focus",true,false,2],["test","Keychain permissions",true,false,3],["design","Reading preferences",false,false,4],["build","Build diagnostics",false,false,6],["old","Earlier experiment",false,true,2]]"#
+        let sessions = #"[["first","SwiftUI split view focus",true,false,2],["test","Keychain permissions",true,false,3],["design","Reading preferences",false,false,4],["build","Build diagnostics",false,false,6],["long","A very long conversation title that should truncate gracefully in the sidebar without clipping or pushing controls off screen at minimum width",false,false,9],["old","Earlier experiment",false,true,2]]"#
         let timeline = #"""
         [[1,"user","How can I keep the composer focused when I toggle a sidebar?",false],
          [2,"assistant","Keep the composer in the same view hierarchy. Use **FocusState** to restore focus after a layout change.\n\n```swift\n@FocusState private var composing: Bool\n\nButton(\"Focus message\") {\n    composing = true\n}\n```\n\nCheck keyboard navigation at both window sizes.",false]]
@@ -623,29 +623,43 @@ extension RunnerCheck {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: root) }
-        for dark in [false, true] {
-            let size = NSSize(width: dark ? 1280 : 920, height: dark ? 840 : 620)
-            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            let view = NSHostingView(rootView: Workspace(home: root)
-                .environment(\.colorScheme, dark ? .dark : .light)
-                .frame(width: size.width, height: size.height))
-            window.contentView = view
-            try await Task.sleep(nanoseconds: 600_000_000)
-            view.layoutSubtreeIfNeeded()
-            view.displayIfNeeded()
-            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CocoaError(.fileWriteUnknown) }
-            view.cacheDisplay(in: view.bounds, to: bitmap)
-            guard let data = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
-            let name = dark ? "dark" : "light"
-            try data.write(to: URL(fileURLWithPath: "target/" + name + ".png"))
-            print("Native capture", name, bitmap.pixelsWide, bitmap.pixelsHigh, data.count)
-            window.close()
+        let outDir = URL(fileURLWithPath: "target/step4")
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        // Every screen x light/dark x 920x620/1280x840, offscreen (window is
+        // never ordered front). Long variants additionally seed a long model
+        // name so chip truncation is exercised at both sizes.
+        let sections = ["Chat", "Marsian", "Memory", "Images", "Projects", "Plugins", "Models"]
+        for section in sections {
+            for dark in [false, true] {
+                for (w, h) in [(920, 620), (1280, 840)] {
+                    Workspace.forcedSection = section
+                    UserDefaults.standard.set("local", forKey: "lastProvider")
+                    UserDefaults.standard.set(section == "Chat" ? "Ternary-Bonsai-2-9B-PTQ1_0-very-long-variant-name-for-truncation-check" : "", forKey: "lastModel")
+                    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+                    defer { try? FileManager.default.removeItem(at: root) }
+                    let size = NSSize(width: w, height: h)
+                    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+                    window.isReleasedWhenClosed = false
+                    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                    let view = NSHostingView(rootView: Workspace(home: root)
+                        .environment(\.colorScheme, dark ? .dark : .light)
+                        .frame(width: size.width, height: size.height))
+                    window.contentView = view
+                    try await Task.sleep(nanoseconds: 1_200_000_000)
+                    view.layoutSubtreeIfNeeded()
+                    view.displayIfNeeded()
+                    guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CocoaError(.fileWriteUnknown) }
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
+                    guard let data = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+                    let name = "\(section.lowercased())-\(dark ? "dark" : "light")-\(w)x\(h)"
+                    try data.write(to: outDir.appendingPathComponent(name + ".png"))
+                    print("Native capture", name, bitmap.pixelsWide, bitmap.pixelsHigh, data.count)
+                    window.close()
+                }
+            }
         }
+        Workspace.forcedSection = nil
     }
 }
 

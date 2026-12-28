@@ -201,10 +201,6 @@ struct MessageRow: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        BrandMark(width: 16)
-                        Text("Mars").font(.system(.callout, weight: .semibold))
-                    }.padding(.bottom, 6)
                     MessageContent(source: message.body).equatable().font(DesignTokens.prose).lineSpacing(4)
                         .textSelection(.enabled)
                     actions
