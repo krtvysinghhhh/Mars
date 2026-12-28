@@ -159,8 +159,8 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
         return err("invalid tool count");
     }
     for tool in tools {
-        let tool = tool.as_object().ok_or("invalid tool")?;
-        if tool
+        let fields = tool.as_object().ok_or("invalid tool")?;
+        if fields
             .keys()
             .any(|k| !["name", "description", "steps"].contains(&k.as_str()))
         {
@@ -187,7 +187,7 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
             return err("invalid step count");
         }
         for step in steps {
-            let step = step.as_object().ok_or("invalid step")?;
+            let fields = step.as_object().ok_or("invalid step")?;
             let op = step["op"].as_str().ok_or("step missing op")?;
             let needed = step_permission(op).ok_or("unknown step operation")?;
             if !permissions.iter().any(|p| p == needed) {
@@ -195,13 +195,14 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
             }
             match op {
                 "count_files" => {
-                    if step
+                    if fields
                         .keys()
                         .any(|k| !["op", "extensions", "max_depth"].contains(&k.as_str()))
                     {
                         return err("count_files has unknown fields");
                     }
-                    if let Some(exts) = step["extensions"].as_array() {
+                    if let Some(value) = fields.get("extensions") {
+                        let exts = value.as_array().ok_or("invalid extensions")?;
                         if exts.len() > 32
                             || exts.iter().any(|e| {
                                 !e.as_str().is_some_and(|s| {
@@ -214,14 +215,15 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
                             return err("invalid extensions");
                         }
                     }
-                    if let Some(depth) = step["max_depth"].as_u64() {
+                    if let Some(value) = fields.get("max_depth") {
+                        let depth = value.as_u64().ok_or("invalid depth")?;
                         if depth > 6 {
                             return err("invalid max_depth");
                         }
                     }
                 }
                 "transform_text" => {
-                    if step
+                    if fields
                         .keys()
                         .any(|k| !["op", "operation", "from", "to"].contains(&k.as_str()))
                     {
@@ -249,7 +251,7 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
                     }
                 }
                 _ => {
-                    if step
+                    if fields
                         .keys()
                         .any(|k| !["op", "operation", "limit"].contains(&k.as_str()))
                     {
@@ -463,7 +465,11 @@ fn run_steps(
         .iter()
         .find(|t| t["name"] == tool_name)
         .ok_or("unknown tool")?;
-    let mut text = input["text"].as_str().map(str::to_owned);
+    let raw = input["text"].as_str();
+    if raw.is_some_and(|value| value.len() > MAX_TEXT) {
+        return err("text too large");
+    }
+    let mut text = raw.map(str::to_owned);
     let mut result: Value = Value::Null;
     for step in tool["steps"].as_array().ok_or("invalid steps")? {
         match step["op"].as_str() {
@@ -478,10 +484,17 @@ fn run_steps(
                         .collect::<Vec<_>>()
                         .join("\n"),
                     Some("reverse_lines") => current.lines().rev().collect::<Vec<_>>().join("\n"),
-                    Some("replace") => current.replace(
-                        step["from"].as_str().unwrap_or_default(),
-                        step["to"].as_str().unwrap_or_default(),
-                    ),
+                    Some("replace") => {
+                        let from = step["from"].as_str().ok_or("missing pattern")?;
+                        let to = step["to"].as_str().ok_or("missing substitution")?;
+                        if to.len() > from.len()
+                            && current.matches(from).count()
+                                > (MAX_TEXT - current.len()) / (to.len() - from.len())
+                        {
+                            return err("transformed text too large");
+                        }
+                        current.replace(from, to)
+                    }
                     _ => return err("invalid operation"),
                 };
                 if transformed.len() > MAX_TEXT {
@@ -534,9 +547,15 @@ fn run_steps(
                 let mut bytes = 0u64;
                 let mut by_ext: BTreeMap<String, u64> = BTreeMap::new();
                 let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+                let mut visited = 0;
                 while let Some((path, depth)) = stack.pop() {
                     let entries = fs::read_dir(&path).map_err(|_| "cannot read folder")?;
-                    for entry in entries.flatten() {
+                    for entry in entries {
+                        let entry = entry.map_err(|_| "cannot inspect entry")?;
+                        visited += 1;
+                        if visited > 25000 {
+                            return err("entry limit reached");
+                        }
                         let kind = entry.file_type().map_err(|_| "cannot inspect entry")?;
                         if kind.is_symlink() {
                             continue;
@@ -558,7 +577,11 @@ fn run_steps(
                                 continue;
                             }
                             files += 1;
-                            bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                            bytes = bytes
+                                .checked_add(
+                                    entry.metadata().map_err(|_| "missing metadata")?.len(),
+                                )
+                                .ok_or("file sizes overflow")?;
                             *by_ext.entry(ext).or_insert(0) += 1;
                         }
                     }
@@ -693,6 +716,25 @@ mod tests {
         assert_eq!(back["version"], 1);
         remove(Path::new(&root_text), "source-stats").unwrap();
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reject_partial_tools_and_bound_expansion() {
+        let mut plugin = manifest();
+        plugin["tools"][0]["steps"][0] = json!({"op":"count_files"});
+        assert!(validate(&plugin).is_ok());
+        plugin["tools"][0]["steps"][0] = json!({});
+        assert!(validate(&plugin).is_err());
+        plugin["tools"][0] = json!({});
+        assert!(validate(&plugin).is_err());
+        let tool = json!({"name":"big","steps":[{"op":"transform_text","operation":"replace","from":"a","to":"aa"}]});
+        assert!(run_steps(
+            &[tool],
+            "big",
+            &json!({"text":"a".repeat(MAX_TEXT)}),
+            MAX_OUTPUT
+        )
+        .is_err());
     }
 
     #[test]

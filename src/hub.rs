@@ -187,11 +187,11 @@ pub fn compat(weights: u64, memory: u64, available: u64, context: u64) -> Value 
         "not_recommended"
     } else if memory == 0 {
         "unknown"
-    } else if estimate * 100 <= memory * 55 {
+    } else if u128::from(estimate) * 100 <= u128::from(memory) * 55 {
         "recommended"
-    } else if estimate * 100 <= memory * 75 {
+    } else if u128::from(estimate) * 100 <= u128::from(memory) * 75 {
         "compatible"
-    } else if estimate * 100 <= memory * 95 {
+    } else if u128::from(estimate) * 100 <= u128::from(memory) * 95 {
         "limited"
     } else {
         "not_recommended"
@@ -202,6 +202,14 @@ pub fn compat(weights: u64, memory: u64, available: u64, context: u64) -> Value 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saturated_estimate_cannot_wrap_into_a_recommendation() {
+        assert_eq!(
+            compat(u64::MAX, u64::MAX, 0, u64::MAX)["category"],
+            "not_recommended"
+        );
+    }
 
     #[test]
     fn repo_validation_and_params() {
