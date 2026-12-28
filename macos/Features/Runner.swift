@@ -578,7 +578,15 @@ final class Runner: ObservableObject {
                 return "Task #\(id) queued for review. Nothing was executed."
             case "finish":
                 tasks = []
-                return try decoder.decode(Bool.self, from: data) ? "Task updated." : "No pending task changed."
+                guard try decoder.decode(Bool.self, from: data) else {
+                    return "No pending task changed."
+                }
+                switch args.indices.contains(5) ? args[5] : "" {
+                case "cancelled": return "Task cancelled."
+                case "done": return "Task completed."
+                case "failed": return "Task marked failed."
+                default: return "Task updated."
+                }
             case "events":
                 let states = try decoder.decode([String].self, from: data)
                 return states.isEmpty ? "No events." : states.joined(separator: " → ")
