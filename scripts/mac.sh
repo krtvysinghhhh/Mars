@@ -56,8 +56,13 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>dev.mars.workspace.auth</string></array></dict></array>
 </dict></plist>
 PLIST
+# Optional owner-configured first-party HTTPS service; never a client secret.
+if [ -n "${MARS_ACCOUNT_ORIGIN:-}" ]; then
+    plutil -insert MarsAccountOrigin -string "$MARS_ACCOUNT_ORIGIN" "$app/Contents/Info.plist"
+fi
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/Mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
 plutil -lint "$app/Contents/Info.plist"
 identity=${MARS_SIGN_IDENTITY:--}

@@ -40,7 +40,7 @@ struct SettingsView: View {
     @AppStorage("mars.agent.localReadGrant") private var savedReadGrant = ""
     @AppStorage("mars.favoriteModels") private var favorites = ""
     @ObservedObject private var theme = MarsTheme.shared
-    private let pages = ["General", "Appearance", "Providers & Accounts", "Models", "Local Inference",
+    private let pages = ["General", "Account", "Appearance", "Providers & Accounts", "Models", "Local Inference",
                          "Agent & Tools", "MCP", "Memory", "Privacy & Data", "Shortcuts", "Diagnostics", "About"]
     private var database: [String] {
         let name = Workspace.validVault(vaultName) ? vaultName : "history.mars"
@@ -79,6 +79,8 @@ struct SettingsView: View {
         case "Privacy & Data": VaultControlsView(runner: runner, home: home)
         case "General": GeneralPreferences()
         case "Appearance": ThemeEditor()
+        case "Account":
+            AccountSettings()
         case "Providers & Accounts": ProviderEditor(runner: runner, provider: $settingsProvider)
         case "Models":
             Text("Favorites").font(.headline)
