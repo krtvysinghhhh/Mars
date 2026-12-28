@@ -157,6 +157,10 @@ struct ProviderEditor: View {
                 } else if runner.models.isEmpty {
                     Text("No eligible models returned.")
                 } else {
+                    if !runner.canUseCatalog(provider) {
+                        Text("This list belongs to another provider or account. Test this connection to refresh it.")
+                            .foregroundColor(DesignTokens.error).fixedSize(horizontal: false, vertical: true)
+                    }
                     Text(runner.catalogStatus).font(.caption)
                     Text("\(runner.models.count) discovered models").font(.caption)
                     ScrollView {
@@ -166,12 +170,15 @@ struct ProviderEditor: View {
                                     Text(verbatim: id).textSelection(.enabled)
                                     Spacer()
                                     Button("Use") {
-                                        let account = ProviderAccount(provider, slot: runner.slot)
-                                        guard provider == "opencode" || runner.catalogAccount == account else { return }
+                                        guard runner.canUseCatalog(provider) else {
+                                            status = "Account changed. Test this connection again."
+                                            return
+                                        }
                                         ModelRoute.remember(provider, id, slot: runner.slot)
                                         if let useModel { useModel(id); status = "Selected " + id }
                                         else { status = "Selected for new windows." }
                                     }
+                                    .disabled(!runner.canUseCatalog(provider))
                                     .accessibilityLabel("Use model \(id)")
                                 }
                             }

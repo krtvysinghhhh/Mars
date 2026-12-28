@@ -235,6 +235,7 @@ struct Workspace: View {
                     runner.catalogAccount == ProviderAccount(provider, slot: runner.slot)) {
                     discovery.models = runner.models
                     discovery.modelInfo = runner.modelInfo
+                    discovery.catalogRoute = runner.catalogRoute
                     discovery.catalogAccount = runner.catalogAccount
                     discovery.catalogBinding = runner.catalogBinding
                 } else if remote.contains(provider) { discovery.restoreModels(provider) }
@@ -852,6 +853,7 @@ struct Workspace: View {
         chooseAccount(destination, discovery.slot, modelID: id)
         runner.models = discovery.models
         runner.modelInfo = discovery.modelInfo
+        runner.catalogRoute = discovery.catalogRoute
         runner.catalogAccount = discovery.catalogAccount
         runner.catalogBinding = discovery.catalogBinding
         ModelRoute.remember(destination, id, slot: discovery.slot)

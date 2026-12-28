@@ -299,6 +299,13 @@ final class Runner: ObservableObject {
     @Published var slot: ProviderAccount.Slot = ModelRoute.defaultSlot
     @Published var catalogStatus = ""
     @Published var reasoningEffort = ""
+    @Published var catalogRoute: String?
+    func canUseCatalog(_ route: String) -> Bool {
+        guard route == catalogRoute else { return false }
+        if ModelRoute.localPort(route) != nil || route == "opencode" { return true }
+        guard let selected = ProviderAccount(route, slot: slot) else { return false }
+        return selected == catalogAccount
+    }
     @Published var catalogAccount: ProviderAccount?
     var catalogBinding: Data?
     @Published private var lastStream: String?
@@ -310,6 +317,7 @@ final class Runner: ObservableObject {
         clearCatalog()
         guard let account = ProviderAccount(provider, slot: slot), let snapshot = Snapshot.read(account) else { return }
         catalogAccount = account
+        catalogRoute = provider
         catalogBinding = snapshot.binding
         modelInfo = snapshot.records
         models = modelInfo.keys.sorted()
@@ -421,6 +429,7 @@ final class Runner: ObservableObject {
     @Published var modelInfo: [String:ModelInfo] = [:]
     @Published var models: [String] = []
     func clearCatalog() {
+        catalogRoute = nil
         localToolChoice = nil
         lastStream = nil
         catalogStatus = ""
@@ -1089,7 +1098,8 @@ final class Runner: ObservableObject {
                     }
                     output = models.isEmpty ? "No usable model IDs returned. Enter an ID manually." :
                         "Found \(models.count) model IDs. Type part of an ID to filter. Chat support varies."
-                } else { output = "Unable to read the model list." }
+                } else { errorText = "Unable to read the model list." }
+                if errorText.isEmpty && !models.isEmpty { catalogRoute = args[1] }
             }
 
         }
