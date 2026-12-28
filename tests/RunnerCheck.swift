@@ -15,6 +15,11 @@ struct RunnerCheck {
             return
         }
         #endif
+        if CommandLine.arguments.dropFirst() == ["--contrast"] {
+            try checkThemeContrast()
+            return
+        }
+        try checkThemeContrast()
         let keyBytes = Data(0..<32)
         precondition(VaultKey.normalize(keyBytes) == keyBytes)
         precondition(VaultKey.normalize(VaultKey.hexString(keyBytes)) == keyBytes)
@@ -617,6 +622,42 @@ extension RunnerCheck {
         """#
         runner.sessions = try! JSONDecoder().decode([Runner.SessionItem].self, from: Data(sessions.utf8))
         runner.timeline = try! JSONDecoder().decode([Runner.TimelineMessage].self, from: Data(timeline.utf8))
+    }
+
+    @MainActor static func checkThemeContrast() throws {
+        let name = "dev.mars.contrast." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: name)!
+        defer { prefs.removePersistentDomain(forName: name) }
+        let theme = MarsTheme(prefs: prefs)
+        func luminance(_ color: Color) -> Double {
+            let c = NSColor(color).usingColorSpace(.sRGB)!
+            func linear(_ v: CGFloat) -> Double {
+                let n = Double(v)
+                return n <= 0.04045 ? n / 12.92 : pow((n + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(c.redComponent) + 0.7152 * linear(c.greenComponent) + 0.0722 * linear(c.blueComponent)
+        }
+        func ratio(_ foreground: Color, _ surface: Color) -> Double {
+            let a = luminance(foreground), b = luminance(surface)
+            return (max(a,b) + 0.05) / (min(a,b) + 0.05)
+        }
+        var passed = true
+        for style in MarsTheme.Style.allCases {
+            theme.state = MarsTheme.State(style: style)
+            for dark in [false, true] {
+                NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+                    let surfaces = [theme.main, theme.sidebar, theme.composer, DesignTokens.selected, DesignTokens.well]
+                    let primary = surfaces.map { ratio(DesignTokens.primaryText, $0) }.min()!
+                    let secondary = surfaces.map { ratio(DesignTokens.secondaryText, $0) }.min()!
+                    let border = surfaces.map { ratio(DesignTokens.border, $0) }.min()!
+                    let accent = surfaces.map { ratio(theme.accent, $0) }.min()!
+                    print(String(format: "Theme %@ %@: primary %.2f secondary %.2f boundary %.2f accent %.2f", style.rawValue, dark ? "dark" : "light", primary, secondary, border, accent))
+                    passed = passed && primary >= 4.5 && secondary >= 4.5 && border >= 3 && accent >= 4.5
+                }
+            }
+        }
+        fflush(stdout)
+        guard passed else { throw NSError(domain: "MarsThemeContrast", code: 1) }
     }
 
     @MainActor static func snapshots() async throws {
