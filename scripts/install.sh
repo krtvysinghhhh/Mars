@@ -82,7 +82,7 @@ verify_bundle() {
     local name
     for name in "${BINARIES[@]}"; do
         [ -x "$bundle/Contents/MacOS/$name" ] || return 1
-        lipo -verify_arch arm64 "$bundle/Contents/MacOS/$name" || return 1
+        case "$(lipo -archs "$bundle/Contents/MacOS/$name" 2>/dev/null)" in *arm64*) ;; *) return 1 ;; esac
     done
     [ "$(uname -m)" = "arm64" ] || return 1
 }

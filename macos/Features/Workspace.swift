@@ -451,6 +451,18 @@ struct Workspace: View {
                             model = probe.model
                             testVault = probe.vault
                             input = probe.text
+                            // Scene-storage restoration and scope-change
+                            // handlers can overwrite routing state once
+                            // during the first update cycles. Let them
+                            // settle, re-assert, then submit.
+                            try? await Task.sleep(nanoseconds: 300_000_000)
+                            if runner.active { break }
+                            project = probe.project
+                            session = probe.session
+                            provider = probe.provider
+                            model = probe.model
+                            testVault = probe.vault
+                            if input.isEmpty { input = probe.text }
                             sendFromComposer()
                             Self.composerProbeRunner = runner
                             Self.composerProbeInputAfterSend = input

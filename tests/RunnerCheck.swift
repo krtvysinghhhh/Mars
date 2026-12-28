@@ -658,14 +658,24 @@ extension RunnerCheck {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.resolvingSymlinksInPath().appendingPathComponent("test.mars").path
+        // The vault core rejects non-canonical parent spellings (/var vs
+        // /private/var); resolvingSymlinksInPath does not resolve that
+        // firmlink here, so canonicalize with realpath.
+        guard let canonicalRoot = realpath(root.path, nil).map({ String(cString: $0) }) else { throw CocoaError(.fileNoSuchFile) }
+        let file = (canonicalRoot as NSString).appendingPathComponent("test.mars")
+        // Workspace seeds its @SceneStorage provider from lastProvider at
+        // launch; a stale value from an earlier suite run (ephemeral fake
+        // server port) would otherwise win over the probe assignment.
+        UserDefaults.standard.set(route, forKey: "lastProvider")
+        UserDefaults.standard.set(model, forKey: "lastModel")
+        UserDefaults.standard.set("Primary", forKey: "lastSlot")
         let probe = Runner()
         probe.run(["models", route, "details"])
         try await finish(probe)
         guard probe.models.contains(model) else { throw CocoaError(.fileNoSuchFile) }
         probe.run(["init", file])
         try await finish(probe)
-        precondition(probe.output == "Encrypted storage created.")
+        precondition(probe.output == "Encrypted storage created.", "init dest=\(file) output=\(probe.output) error=\(probe.errorText)")
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let prompt = "Write one short haiku about Mars. Only return the poem."
@@ -683,8 +693,9 @@ extension RunnerCheck {
         }
         guard let submitted = Workspace.composerProbeRunner, submitted.generation == .completed,
               Workspace.composerProbeInputAfterSend == "" else {
+            let state = Workspace.composerProbeRunner.map { "generation=\($0.generation) output=\($0.output) error=\($0.errorText)" } ?? "no runner"
             Workspace.composerProbeRunner?.stop()
-            throw CocoaError(.fileReadUnknown)
+            throw NSError(domain: "RunnerCheck.bonsai", code: 1, userInfo: [NSLocalizedDescriptionKey: "composer probe incomplete: \(state) inputAfter=\(Workspace.composerProbeInputAfterSend ?? "nil") route=\(Workspace.composerProbeRoute)"])
         }
         let reopened = Runner()
         reopened.run(["db", file, "personal", "timeline", "first", String(Int64.max)])
