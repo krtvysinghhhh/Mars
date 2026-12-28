@@ -493,6 +493,11 @@ pub fn preview_write(root: &Path, relative: &str, content: &str) -> Result<Write
         }
         None => "",
     };
+    for (side, text) in [("current", old), ("proposed", content)] {
+        if let Some(c)=text.chars().find(|c| matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')){
+            return Err(format!("Bidirectional control U+{:04X} in {side} file. Review blocked.",c as u32));
+        }
+    }
     if [old, content].iter().any(|text| {
         private_key(text)
             || text
@@ -516,43 +521,76 @@ pub fn preview_write(root: &Path, relative: &str, content: &str) -> Result<Write
 fn line_diff(path: &str, old: &str, new: &str) -> Result<String, String> {
     let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
     let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
-    let mut prefix = 0;
-    while prefix < old_lines.len()
-        && prefix < new_lines.len()
-        && old_lines[prefix] == new_lines[prefix]
-    {
-        prefix += 1;
+    // Index matching lines once. Prefer the nearest forward alignment
+    // so a large, repetitive edit never needs a quadratic LCS matrix.
+    fn index<'a>(lines: &[&'a str]) -> std::collections::HashMap<&'a str, Vec<usize>> {
+        let mut positions = std::collections::HashMap::<_, Vec<_>>::new();
+        for (i, line) in lines.iter().enumerate() {
+            positions.entry(*line).or_default().push(i)
+        }
+        positions
     }
-    let mut suffix = 0;
-    while suffix < old_lines.len() - prefix
-        && suffix < new_lines.len() - prefix
-        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-    let old_end = old_lines.len() - suffix;
-    let new_end = new_lines.len() - suffix;
-    let mut out = String::new();
-    out.push_str(&format!("--- {path} (current)\n+++ {path} (proposed)\n"));
-    out.push_str(&format!(
-        "@@ -{},{} +{},{} @@\n",
-        if old_lines.is_empty() { 0 } else { prefix + 1 },
-        old_end.saturating_sub(prefix),
-        if new_lines.is_empty() { 0 } else { prefix + 1 },
-        new_end.saturating_sub(prefix)
-    ));
-    for line in &old_lines[prefix..old_end] {
-        out.push('-');
-        out.push_str(line);
-        if !line.ends_with('\n') {
-            out.push_str("\n\\ No newline at end of file\n");
+    let left = index(&old_lines);
+    let right = index(&new_lines);
+    let next = |indices: Option<&Vec<usize>>, offset: usize| {
+        indices
+            .and_then(|v| v.get(v.partition_point(|&i| i < offset)))
+            .map_or(usize::MAX, |i| i - offset)
+    };
+    let (mut i, mut j) = (0, 0);
+    let mut rows = Vec::new();
+    while i < old_lines.len() || j < new_lines.len() {
+        let a = old_lines.get(i);
+        let b = new_lines.get(j);
+        if a == b {
+            rows.push((' ', old_lines[i], i, j));
+            i += 1;
+            j += 1;
+            continue;
+        }
+        let skip_old = next(b.and_then(|line| left.get(line)), i);
+        let skip_new = next(a.and_then(|line| right.get(line)), j);
+        if a.is_some() && (b.is_none() || skip_old <= skip_new) {
+            rows.push(('-', old_lines[i], i, j));
+            i += 1;
+            if b.is_some() && skip_old == usize::MAX {
+                rows.push(('+', new_lines[j], i, j));
+                j += 1;
+            }
+        } else {
+            rows.push(('+', new_lines[j], i, j));
+            j += 1;
         }
     }
-    for line in &new_lines[prefix..new_end] {
-        out.push('+');
-        out.push_str(line);
-        if !line.ends_with('\n') {
-            out.push_str("\n\\ No newline at end of file\n");
+    let mut hunks: Vec<std::ops::Range<usize>> = Vec::new();
+    for (n, row) in rows.iter().enumerate() {
+        if row.0 == ' ' {
+            continue;
+        }
+        let range = n.saturating_sub(3)..(n + 4).min(rows.len());
+        if let Some(last) = hunks.last_mut().filter(|h| h.end >= range.start) {
+            last.end = range.end
+        } else {
+            hunks.push(range)
+        }
+    }
+    let mut out = format!("--- {path} (current)\n+++ {path} (proposed)\n");
+    for range in hunks {
+        let group = &rows[range];
+        let (_, _, x, y) = group[0];
+        let old_count = group.iter().filter(|r| r.0 != '+').count();
+        let new_count = group.iter().filter(|r| r.0 != '-').count();
+        out.push_str(&format!(
+            "@@ -{},{old_count} +{},{new_count} @@\n",
+            x + usize::from(old_count > 0),
+            y + usize::from(new_count > 0)
+        ));
+        for &(sign, line, _, _) in group {
+            out.push(sign);
+            out.push_str(line);
+            if !line.ends_with('\n') {
+                out.push_str("\n\\ No newline at end of file\n")
+            }
         }
     }
     if out.len() > MAX_DIFF_BYTES {
@@ -702,6 +740,24 @@ mod tests {
         assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o750);
         assert!(execute_write(&root, "edit", "other", &pin).is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn review_hunks() {
+        let old = (0..20).map(|i| format!("{i}\n")).collect::<String>();
+        let diff = line_diff("a", &old, &old.replace("1\n", "edited\n")).unwrap();
+        assert_eq!(diff.matches("@@ -").count(), 2);
+        assert!(diff.contains(" 2\n"));
+    }
+    #[test]
+    fn review_bidi() {
+        let dir = temp();
+        let root = canonical_root(dir.to_str().unwrap()).unwrap();
+        assert!(preview_write(&root, "a", "x\u{202e}")
+            .err()
+            .unwrap()
+            .contains("U+202E"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
