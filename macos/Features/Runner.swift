@@ -229,7 +229,8 @@ final class Runner: ObservableObject {
         }
         /// Compact limits object for the backend's `--limits=` option. Absent
         /// fields stay unknown; no capability is inferred from a name.
-        var limitsJSON: String? {
+        var limitsJSON: String? { limits(manualTools: false) }
+        func limits(manualTools: Bool) -> String? {
             var object = [String: Any]()
             if let context { object["context"] = context }
             if let input { object["input"] = input }
@@ -251,6 +252,7 @@ final class Runner: ObservableObject {
             if let value = image { object["image"] = value }
             if let value = file { object["file"] = value }
             if let value = tools { object["tools"] = value }
+            else if manualTools { object["tools"] = true }
             if let value = structured { object["structured"] = value }
             if let value = reasoning { object["reasoning"] = value }
             guard !object.isEmpty,
@@ -367,6 +369,17 @@ final class Runner: ObservableObject {
     @Published private(set) var agentStatus = ""
     func clearAgent() { agent = nil }
     static func supportsAgent(_ info: ModelInfo?) -> Bool { info?.tools == true }
+    @Published var localToolChoice: String?
+    func canOverride(_ route: String, _ model: String) -> Bool {
+        ModelRoute.localPort(route) != nil && ModelRoute.validModel(model) &&
+            modelInfo[model] != nil && modelInfo[model]?.tools == nil
+    }
+    func manualTools(_ route: String, _ model: String) -> Bool {
+        canOverride(route, model) && localToolChoice == ModelRoute.entry(route, model, .primary)
+    }
+    func agentAvailable(_ route: String, _ model: String) -> Bool {
+        Self.supportsAgent(modelInfo[model]) || manualTools(route, model)
+    }
     enum Generation: Equatable {
         case idle, starting, streaming, cancelling, cancelled, failed, completed
     }
@@ -408,6 +421,7 @@ final class Runner: ObservableObject {
     @Published var modelInfo: [String:ModelInfo] = [:]
     @Published var models: [String] = []
     func clearCatalog() {
+        localToolChoice = nil
         lastStream = nil
         catalogStatus = ""
         reasoningEffort = ""
@@ -743,7 +757,8 @@ final class Runner: ObservableObject {
             envelope.append("--effort=" + reasoningEffort)
         }
         if protocolV2 {
-            if let limits = advertised?.limitsJSON { envelope.append("--limits=" + limits) }
+            let override = op == "agent" && cloud == nil && args.count > 5 && manualTools(args[4], selectedModel)
+            if let limits = advertised?.limits(manualTools: override) { envelope.append("--limits=" + limits) }
             if !images.isEmpty { envelope.append("--images=" + String(images.count)) }
         }
         let accountSlot = op == "agent" && account != nil ? ["--slot=" + slot.rawValue] : []

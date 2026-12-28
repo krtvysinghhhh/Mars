@@ -550,6 +550,11 @@ enum ModelRoute {
             if cleaned != value { prefs.set(cleaned, forKey: field) }
         }
     }
+    static func localPort(_ route: String) -> String? {
+        if let port = ["local":"8080", "ollama":"11434", "lmstudio":"1234"][route] { return port }
+        let port = String(route.dropFirst(6))
+        return loopback(port) == route ? port : nil
+    }
     static func loopback(_ value: String) -> String? {
         guard let port = UInt16(value), port != 0, String(port) == value else { return nil }
         return "local:" + value

@@ -48,8 +48,14 @@ extension Workspace {
         marsianReload = true
         if agentMode {
             if remote.contains(route) { assistant.restoreModels(route) }
-            else if route == provider { assistant.modelInfo = runner.modelInfo }
-            guard Runner.supportsAgent(assistant.modelInfo[mid]) else {
+            else {
+                assistant.clearCatalog()
+                if route == provider {
+                    assistant.modelInfo = runner.modelInfo
+                    assistant.localToolChoice = runner.localToolChoice
+                }
+            }
+            guard assistant.agentAvailable(route, mid) else {
                 marsianReload = false
                 assistant.errorText = "This model does not advertise agent tools. Turn off Agent mode in Marsian controls."
                 return

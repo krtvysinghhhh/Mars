@@ -703,6 +703,15 @@ extension RunnerCheck {
                                        tools: nil, structured: nil, reasoning: nil,
                                        image: nil, file: nil, efforts: nil)
         precondition(unknown.limitsJSON == nil)
+        let localCheck = Runner()
+        localCheck.modelInfo = ["fixture": unknown]
+        localCheck.localToolChoice = ModelRoute.entry("ollama", "fixture", .primary)
+        precondition(localCheck.agentAvailable("ollama", "fixture"))
+        precondition(!localCheck.agentAvailable("openai", "fixture"))
+        precondition(!localCheck.agentAvailable("lmstudio", "fixture"))
+        precondition(unknown.limits(manualTools: true) == #"{"tools":true}"#)
+        localCheck.clearCatalog()
+        precondition(!localCheck.agentAvailable("ollama", "fixture"))
         precondition(!Runner.supportsAgent(unknown) && !Runner.supportsAgent(nil))
         let tooling = Runner.ModelInfo(context: nil, input: nil, output: nil,
                                        tools: true, structured: nil, reasoning: nil,

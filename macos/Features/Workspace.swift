@@ -1183,7 +1183,7 @@ struct Workspace: View {
         switch action {
         case "@history", "/history", "/prompt": return vaultExists && runner.attachment == nil
         case "/temporary": return runner.attachment == nil
-        case "/agent": return vaultExists && Runner.supportsAgent(runner.modelInfo[model])
+        case "/agent": return vaultExists && runner.agentAvailable(provider, model)
             && runner.attachment == nil && runner.stagedImages.isEmpty
         case "/review": return runner.attachment != nil
         default: return true
@@ -1367,7 +1367,7 @@ struct Workspace: View {
             && input.utf8.count <= 262144 && ModelRoute.validModel(model)
             && (vaultExists || (!agentMode && mode == .temporary))
             && (mode == .temporary || !runner.draftAvailable)
-            && (!agentMode || (Runner.supportsAgent(runner.modelInfo[model]) && !agentFolder.isEmpty
+            && (!agentMode || (runner.agentAvailable(provider, model) && !agentFolder.isEmpty
                 && runner.attachment == nil && runner.stagedImages.isEmpty && mode != .temporary))
             && (runner.agent?.pending.isEmpty ?? true)
             && (!remote.contains(provider) || consent != nil)
@@ -1415,6 +1415,16 @@ struct Workspace: View {
 
     @ViewBuilder var agentPanel: some View {
         agentSafety
+        if runner.canOverride(provider, model) {
+            Toggle("Manual override · Assume tool support for \(model) on \(provider)", isOn: Binding(
+                get: { runner.manualTools(provider, model) },
+                set: { runner.localToolChoice = $0 ? ModelRoute.entry(provider, model, .primary) : nil }
+            )).disabled(runner.active)
+            Text("The server did not report tool support. Enable only for a compatible model. Refreshing the list clears this choice. Tool approvals still apply.")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+        } else if !runner.agentAvailable(provider, model) {
+            Text("Select a tool-capable model or refresh its capabilities.").font(.callout)
+        }
         HStack {
             Toggle("Include root AGENTS.md", isOn: $useInstructions)
                 .disabled(agentFolder.isEmpty)
