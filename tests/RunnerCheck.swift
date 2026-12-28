@@ -39,6 +39,7 @@ struct RunnerCheck {
         precondition(AccountService.origin("http://example.com") == nil)
         precondition(AccountService.origin("https://localhost") == nil)
         precondition(AccountService.origin("https://example.com/path") == nil)
+        precondition(AccountService.providers == ["google", "github"])
         let code = String(repeating: "a", count: 32)
         let state = String(repeating: "b", count: 43)
         let redirect = AccountService.callback + "?code=" + code + "&state=" + state

@@ -8,6 +8,7 @@ import SwiftUI
 // This is the explicitly configured Mars identity/share service, not a model
 // provider. The unconfigured development bundle never contacts any service.
 enum AccountService {
+    static let providers = ["google", "github"]
     static let callbackScheme = "dev.mars.workspace.auth"
     static let callback = callbackScheme + "://callback/complete"
     static func origin(_ value: String?) -> URL? {
@@ -51,8 +52,8 @@ enum AccountService {
               let url = URL(string: base.absoluteString + path),
               url.host == base.host, url.scheme == "https" else { throw Failure.unavailable }
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 30
+        config.timeoutIntervalForRequest = path == "/v1/auth/providers" ? 90 : 15
+        config.timeoutIntervalForResource = path == "/v1/auth/providers" ? 100 : 30
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.urlCache = nil
@@ -86,7 +87,7 @@ enum AccountService {
         let expires: TimeInterval
         func valid(for origin: URL, now: Date = Date()) -> Bool {
             self.origin == origin.absoluteString && AccountService.opaque(token, min: 32, max: 2048) &&
-                ["google", "apple", "github"].contains(provider) && expires.isFinite &&
+                AccountService.providers.contains(provider) && expires.isFinite &&
                 expires > now.timeIntervalSince1970 && expires <= now.timeIntervalSince1970 + 90 * 86400
         }
     }
@@ -133,6 +134,11 @@ enum AccountService {
     static let shared = MarsAccount()
     @Published private(set) var session: AccountService.Session?
     @Published private(set) var busy = false
+    @Published private(set) var available = Set<String>()
+    @Published private(set) var checking = false
+    @Published private(set) var sharingEnabled = false
+    var signingIn: Bool { attempt != nil }
+    private var expiryTask: Task<Void, Never>?
     @Published var status = ""
     private var browser: ASWebAuthenticationSession?
     private var attempt: UUID?
@@ -146,15 +152,53 @@ enum AccountService {
     func restore() {
         guard !restored else { return }
         restored = true
-        guard let base = AccountService.configured, !UserDefaults.standard.bool(forKey: signedOutKey) else { return }
-        session = AccountService.readSession(base)
+        refresh()
+    }
+    private func activate(_ value: AccountService.Session) {
+        expiryTask?.cancel()
+        session = value
+        let remaining = max(0, value.expires - Date().timeIntervalSince1970)
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
+            catch { return }
+            self?.session = nil
+            self?.status = "Session expired. Sign in again."
+        }
+    }
+    func refresh() {
+        guard !checking, !busy, let base = AccountService.configured else { return }
+        checking = true
+        status = ""
+        Task {
+            defer { checking = false }
+            do {
+                struct Providers: Decodable { let providers: [String]; let publicSharing: Bool? }
+                struct Current: Decodable { let provider: String; let expires: TimeInterval }
+                let data = try await AccountService.request("/v1/auth/providers", method: "GET")
+                let capabilities = try JSONDecoder().decode(Providers.self, from: data)
+                available = Set(capabilities.providers).intersection(AccountService.providers)
+                sharingEnabled = capabilities.publicSharing == true
+                if available.isEmpty { status = "No sign-in providers configured on this server." }
+                guard !UserDefaults.standard.bool(forKey: signedOutKey),
+                      let value = AccountService.readSession(base) else { return }
+                let body = try await AccountService.request("/v1/auth/session", method: "GET", token: value.token)
+                let current = try JSONDecoder().decode(Current.self, from: body)
+                guard current.provider == value.provider, current.expires == value.expires,
+                      value.valid(for: base) else { throw AccountService.Failure.signedOut }
+                activate(value)
+            } catch AccountService.Failure.signedOut {
+                session = nil
+                UserDefaults.standard.set(true, forKey: signedOutKey)
+                status = "Session expired or revoked. Sign in again."
+            } catch { status = "Could not reach the account service. Retry or continue locally." }
+        }
     }
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor()
     }
     func signIn(_ provider: String) {
-        guard !busy, token == nil, let base = AccountService.configured,
-              ["google", "apple", "github"].contains(provider),
+        guard !busy, !checking, available.contains(provider), token == nil, let base = AccountService.configured,
+              AccountService.providers.contains(provider),
               let state = AccountService.random(), let verifier = AccountService.random(),
               var url = URLComponents(url: base.appendingPathComponent("v1/auth/start"), resolvingAgainstBaseURL: false) else { return }
         url.queryItems = [.init(name: "provider", value: provider), .init(name: "state", value: state),
@@ -184,7 +228,7 @@ enum AccountService {
                         self.finish(id, "Could not securely save this session in Keychain."); return
                     }
                     UserDefaults.standard.set(false, forKey: self.signedOutKey)
-                    self.session = value
+                    self.activate(value)
                     self.finish(id, "")
                 } catch { self.finish(id, "Sign-in service unavailable. Try again.") }
             }
@@ -202,6 +246,7 @@ enum AccountService {
     }
     func signOut() {
         guard !busy else { return }
+        expiryTask?.cancel()
         let prior = token
         guard let base = AccountService.configured else { session = nil; return }
         UserDefaults.standard.set(true, forKey: signedOutKey)
@@ -227,14 +272,14 @@ struct AccountSignIn: View {
             Image(systemName: "person.crop.circle").font(.system(.largeTitle)).foregroundColor(DesignTokens.secondaryText)
             VStack(spacing: 8) {
                 Text("Welcome to Mars").font(.largeTitle.weight(.semibold))
-                Text("Sign in to use account services, or keep your workspace on this Mac.")
+                Text("Sign in to your Mars account or continue on this Mac.")
                     .font(.body).foregroundColor(DesignTokens.secondaryText).multilineTextAlignment(.center)
             }
             VStack(spacing: 12) {
-                ForEach(["google", "apple", "github"], id: \.self) { provider in
+                ForEach(AccountService.providers, id: \.self) { provider in
                     Button { account.signIn(provider) } label: {
                         HStack {
-                            Image(systemName: provider == "apple" ? "apple.logo" : "person.crop.circle")
+                            Image(systemName: "person.crop.circle")
                             Spacer()
                             Text("Continue with " + (provider == "github" ? "GitHub" : provider.capitalized)).font(.body.weight(.medium))
                             Spacer()
@@ -242,9 +287,14 @@ struct AccountSignIn: View {
                         }.padding(12)
                         .background(DesignTokens.sidebar, in: RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignTokens.border))
-                    }.buttonStyle(.plain).disabled(!account.configured || account.busy)
+                    }.buttonStyle(.plain).disabled(!account.available.contains(provider) || account.busy || account.checking)
                 }
-                if account.busy { ProgressView().controlSize(.small); Button("Cancel sign-in") { account.cancel() } }
+                if account.checking { ProgressView("Checking sign-in options…").controlSize(.small) }
+                else if account.busy { ProgressView().controlSize(.small) }
+                if account.signingIn { Button("Cancel sign-in") { account.cancel() } }
+                if account.configured && !account.checking && !account.busy && (!account.status.isEmpty || account.available.count < 2) {
+                    Button("Refresh sign-in options") { account.refresh() }
+                }
                 if !account.configured {
                     Label("Account service not configured in this build.", systemImage: "info.circle")
                         .font(.callout).foregroundColor(DesignTokens.secondaryText)
@@ -265,13 +315,12 @@ struct AccountSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let session = account.session, account.token != nil {
-                Text("Signed in with " + session.provider.capitalized).font(.headline)
+                Text("Signed in with " + (session.provider == "github" ? "GitHub" : "Google")).font(.headline)
                 Text("This account is separate from your model provider keys.").foregroundColor(.secondary)
                 Button("Sign out", role: .destructive) { account.signOut() }.disabled(account.busy)
             } else {
                 AccountSignIn(account: account)
             }
-            if !account.status.isEmpty { Text(account.status).font(.callout) }
         }.onAppear { account.restore() }
     }
 }
