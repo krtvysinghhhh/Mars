@@ -48,7 +48,8 @@ struct SettingsView: View {
     }
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
                 ForEach(pages, id: \.self) { title in
                     Button { page = title } label: {
                         Text(title).frame(maxWidth: .infinity, alignment: .leading).padding(8)
@@ -57,12 +58,13 @@ struct SettingsView: View {
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(runner.active)
                 }
-                Spacer()
-            }.padding(12).frame(width: 192).background(theme.sidebar)
+                }.padding(12)
+            }.frame(width: 205).background(theme.sidebar)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(page).font(DesignTokens.heading)
                     settingsContent
+                        .fixedSize(horizontal: false, vertical: true)
                 }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -82,7 +84,7 @@ struct SettingsView: View {
         case "Models":
             Text("Favorites").font(.headline)
             let entries = favorites.components(separatedBy: ",").filter { ModelRoute.selection($0) != nil }
-            if entries.isEmpty { Text("No favorite models").foregroundColor(.secondary) }
+            if entries.isEmpty { Text("No favorites yet. Open the model selector in Chat to add one.").foregroundColor(.secondary) }
             ForEach(entries, id: \.self) { entry in
                 if let choice = ModelRoute.selection(entry) {
                     HStack {
@@ -99,6 +101,11 @@ struct SettingsView: View {
         case "Memory", "MCP":
             TextField("Project", text: $project)
                 .disabled(runner.active).onChange(of: project) { _ in runner.preferences = []; runner.output = "" }
+            if !FileManager.default.fileExists(atPath: database[1]) {
+                Text("Create or restore a vault in Privacy & Data to manage this project.")
+                    .foregroundColor(DesignTokens.secondaryText)
+                Button("Open Privacy & Data") { page = "Privacy & Data" }
+            }
             if page == "MCP" {
                 Button("Manage servers and permissions…") { showPermissions = true }
                     .disabled(project.isEmpty || runner.active || !FileManager.default.fileExists(atPath: database[1]))
