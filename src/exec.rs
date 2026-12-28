@@ -99,7 +99,15 @@ pub fn prepare(
 /// approved command cannot be redirected by replacing the binary afterwards.
 pub fn program_digest(program: &str) -> Result<String, String> {
     use sha2::{Digest, Sha256};
-    let mut file = std::fs::File::open(program).map_err(|_| invalid("Program not found."))?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(program)
+        .map_err(|_| invalid("Program not found."))?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(invalid("Program must be a regular file."));
+    }
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 8192];
     let mut total = 0u64;

@@ -450,9 +450,14 @@ fn write_now(root: &Path, path: &str, content: &str, precondition: &str) -> (Str
     }
 }
 
-pub(crate) fn server_digest(server: &crate::store::agent::McpConfigRow) -> String {
+pub(crate) fn server_digest(server: &crate::store::agent::McpConfigRow) -> Result<String, String> {
     use sha2::{Digest, Sha256};
-    crate::policy::hex(&Sha256::digest(json!(server).to_string().as_bytes()))
+    let mut hash = Sha256::new();
+    hash.update(json!(server).to_string());
+    if server.2 == "stdio" {
+        hash.update(exec::program_digest(&server.3)?);
+    }
+    Ok(crate::policy::hex(&hash.finalize()))
 }
 
 fn external_now(
@@ -682,7 +687,7 @@ fn process_call(
                                 call.step,
                                 &call.call_id,
                                 &preview,
-                                &server_digest(&server),
+                                &server_digest(&server)?,
                             )
                             .map_err(db)?
                         {
@@ -1317,8 +1322,8 @@ pub fn approve(
             }
         },
         Some(Permission::External) => {
-            if let Some(server) =
-                mcp::owner(store, p, &call.name)?.filter(|s| server_digest(s) == call.precondition)
+            if let Some(server) = mcp::owner(store, p, &call.name)?
+                .filter(|s| server_digest(s).is_ok_and(|pin| pin == call.precondition))
             {
                 claim(store, p, s, run_id, &call)?;
                 let (content, is_error) = external_now(server, &root, &call.name, &args, cancel);
@@ -1342,7 +1347,7 @@ pub fn approve(
                     &scope(p, s, run_id),
                     &call,
                     "failed",
-                    "MCP tool is not available.".into(),
+                    "MCP tool unavailable or server changed. Review it again.".into(),
                     true,
                 )?;
             }

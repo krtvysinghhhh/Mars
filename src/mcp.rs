@@ -539,7 +539,7 @@ pub fn browse(
         return Err("Unknown MCP collection.".into());
     }
     let config = selected(store, project, id)?;
-    let digest = crate::agent::server_digest(&config);
+    let digest = crate::agent::server_digest(&config)?;
     if selection.is_some_and(|(pin, _, _)| pin != digest) {
         return Err("MCP configuration changed. Refresh first.".into());
     }
@@ -796,6 +796,25 @@ pub fn validate_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_binary() {
+        let file = std::env::temp_dir().join(format!("mars-server-{}", std::process::id()));
+        let config = (
+            "id".into(),
+            "name".into(),
+            "stdio".into(),
+            file.to_str().unwrap().into(),
+            "[]".into(),
+        );
+        std::fs::File::create_new(&file).unwrap();
+        std::fs::write(&file, "one").unwrap();
+        let before = crate::agent::server_digest(&config).unwrap();
+        std::fs::write(&file, "two").unwrap();
+        let after = crate::agent::server_digest(&config).unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert_ne!(before, after);
+    }
 
     #[test]
     fn review_ipv6() {
