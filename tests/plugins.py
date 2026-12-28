@@ -97,6 +97,27 @@ class Plugins(unittest.TestCase):
         self.assertTrue(removed["removed"])
         self.assertEqual(self.invoke("plugin-list", str(self.registry)), [])
 
+    def test_registry_links_and_missing_state_fail_closed(self):
+        name = SHOUT["id"]
+        folder = self.registry / name
+        self.registry.mkdir()
+        folder.symlink_to(self.fixture)
+        self.invoke("plugin-install", str(self.registry), data=json.dumps(SHOUT), fail=True)
+        self.assertFalse((self.fixture / "current").exists())
+        folder.unlink()
+        self.invoke("plugin-install", str(self.registry), data=json.dumps(SHOUT))
+        enable = folder / "enabled"
+        enable.unlink()
+        self.invoke("plugin-run", str(self.registry), name, "shout", data="{}", fail=True)
+        outside = self.fixture / "outside"
+        outside.write_text("1")
+        for link in (enable.symlink_to, enable.hardlink_to):
+            link(outside)
+            self.invoke("plugin-set", str(self.registry), name, "false", fail=True)
+            self.invoke("plugin-run", str(self.registry), name, "shout", data='{"text":"hello"}', fail=True)
+            self.assertEqual(outside.read_text(), "1")
+            enable.unlink()
+
     def test_text_plugin_and_rejections(self):
         out = self.invoke("plugin-test", data=json.dumps(SHOUT) + "\n" +
                        json.dumps({"text": "hello"}))

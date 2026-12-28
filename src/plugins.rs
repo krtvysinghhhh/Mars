@@ -1,5 +1,6 @@
 //! Declarative, capability-based plugins. Generated code never executes:
 //! a manifest is data interpreted by the bounded step engine below.
+use crate::workspace;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -285,7 +286,20 @@ fn plugin_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
     if !valid_id(id) {
         return err("invalid plugin id");
     }
-    Ok(root.join(id))
+    let dir = root.join(id);
+    for item in [root, dir.as_path()] {
+        if item.is_symlink() || (item.exists() && !item.is_dir()) {
+            return err("invalid plugin directory");
+        }
+    }
+    Ok(dir)
+}
+
+// Reuse the same bounded descriptor-relative reads and conditional writes
+// as workspace edits. Registry files must be regular, single-link files.
+fn state(dir: &Path, name: &str, value: &str) -> Result<(), String> {
+    let expected = workspace::preview_write(dir, name, value)?.precondition;
+    workspace::execute_write(dir, name, value, &expected).map(|_| ())
 }
 
 fn audit(root: &Path, id: &str, action: &str, ok: bool) {
@@ -294,21 +308,28 @@ fn audit(root: &Path, id: &str, action: &str, ok: bool) {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let mut text = fs::read_to_string(dir.join("audit.log")).unwrap_or_default();
+    let mut text = workspace::read_file(&dir, "audit.log").unwrap_or_default();
     text.push_str(&format!(
         "{now} {action} {}\n",
         if ok { "ok" } else { "failed" }
     ));
     if text.len() > 65_536 {
-        text = text[text.len() - 32_768..].to_string();
+        let mut start = text.len() - 32768;
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        text.drain(..start);
     }
-    let _ = fs::write(dir.join("audit.log"), text);
+    let _ = state(&dir, "audit.log", &text);
 }
 
 fn versions(dir: &Path) -> Vec<u64> {
     let mut out = Vec::new();
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy().to_string();
             if let Some(n) = name.strip_prefix('v') {
                 if let Ok(n) = n.parse::<u64>() {
@@ -322,7 +343,7 @@ fn versions(dir: &Path) -> Vec<u64> {
 }
 
 fn current_version(dir: &Path) -> Result<u64, String> {
-    let text = fs::read_to_string(dir.join("current")).map_err(|_| "plugin not installed")?;
+    let text = workspace::read_file(dir, "current").map_err(|_| "plugin not installed")?;
     text.trim()
         .strip_prefix('v')
         .and_then(|n| n.parse::<u64>().ok())
@@ -332,11 +353,18 @@ fn current_version(dir: &Path) -> Result<u64, String> {
 fn load_current(root: &Path, id: &str) -> Result<(Value, u64), String> {
     let dir = plugin_dir(root, id)?;
     let version = current_version(&dir)?;
-    let text = fs::read_to_string(dir.join(format!("v{version}")).join("manifest.json"))
+    Ok((load_version(&dir, id, version)?, version))
+}
+
+fn load_version(dir: &Path, id: &str, version: u64) -> Result<Value, String> {
+    let text = workspace::read_file(dir, &format!("v{version}/manifest.json"))
         .map_err(|_| "plugin manifest missing")?;
     let manifest = parse(&text)?;
     validate(&manifest)?;
-    Ok((manifest, version))
+    if manifest["id"] != id || stored_checksum(&manifest)? != checksum(&manifest) {
+        return err("plugin integrity check failed");
+    }
+    Ok(manifest)
 }
 
 fn stored_checksum(manifest: &Value) -> Result<String, String> {
@@ -354,30 +382,35 @@ pub fn install(root: &Path, text: &str) -> Result<Value, String> {
         .as_object_mut()
         .ok_or("manifest must be an object")?
         .insert("checksum".into(), Value::String(sum.clone()));
-    // Re-validate ignores the checksum field only through checksum(); strip it
-    // from the unknown-field check by validating a copy without it.
-    let mut bare = manifest.clone();
-    bare.as_object_mut().unwrap().remove("checksum");
-    validate(&bare)?;
     let id = manifest["id"].as_str().unwrap().to_string();
+    if !root.is_absolute() || root.is_symlink() {
+        return err("invalid plugin root");
+    }
     fs::create_dir_all(root).map_err(|_| "cannot create plugin registry")?;
     let dir = plugin_dir(root, &id)?;
     fs::create_dir_all(&dir).map_err(|_| "cannot create plugin directory")?;
-    let next = versions(&dir).last().map_or(1, |n| n + 1);
-    let stage = dir.join(format!(".stage-{next}"));
+    let next = versions(&dir)
+        .last()
+        .copied()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or("version limit")?;
+    let stage = dir.join(format!(".stage-{next}-{}", std::process::id()));
     let target = dir.join(format!("v{next}"));
-    let _ = fs::remove_dir_all(&stage);
-    fs::create_dir_all(&stage).map_err(|_| "cannot stage plugin")?;
-    let body = serde_json::to_string_pretty(&manifest).map_err(|_| "encoding failed")?;
-    fs::write(stage.join("manifest.json"), body).map_err(|_| "cannot write manifest")?;
+    let body = serde_json::to_string(&manifest).map_err(|_| "encoding failed")?;
+    if body.len() > MAX_MANIFEST {
+        return err("stored manifest exceeds limit");
+    }
+    fs::create_dir(&stage).map_err(|_| "cannot stage plugin")?;
+    workspace::execute_write(&stage, "manifest.json", &body, "absent")?;
     if target.exists() {
         let _ = fs::remove_dir_all(&stage);
         return err("plugin version already exists");
     }
     fs::rename(&stage, &target).map_err(|_| "cannot install plugin")?;
-    fs::write(dir.join("current"), format!("v{next}")).map_err(|_| "cannot activate plugin")?;
-    if !dir.join("enabled").exists() {
-        let _ = fs::write(dir.join("enabled"), "1");
+    state(&dir, "current", &format!("v{next}")).map_err(|_| "cannot activate plugin")?;
+    if next == 1 {
+        workspace::execute_write(&dir, "enabled", "1", "absent")?;
     }
     audit(root, &id, "install", true);
     Ok(json!({"id": id, "version": next, "checksum": sum}))
@@ -385,6 +418,9 @@ pub fn install(root: &Path, text: &str) -> Result<Value, String> {
 
 pub fn list(root: &Path) -> Result<Value, String> {
     let mut out = Vec::new();
+    if root.is_symlink() {
+        return err("invalid plugin root");
+    }
     if !root.is_dir() {
         return Ok(Value::Array(out));
     }
@@ -401,9 +437,9 @@ pub fn list(root: &Path) -> Result<Value, String> {
         let Ok((manifest, dir_version)) = load_current(root, &id) else {
             continue;
         };
-        let enabled = fs::read_to_string(dir.join("enabled"))
+        let enabled = workspace::read_file(&dir, "enabled")
             .map(|s| s.trim() == "1")
-            .unwrap_or(true);
+            .unwrap_or(false);
         out.push(json!({
             "id": id,
             "name": manifest["name"],
@@ -422,7 +458,7 @@ pub fn list(root: &Path) -> Result<Value, String> {
 pub fn set_enabled(root: &Path, id: &str, enabled: bool) -> Result<Value, String> {
     let dir = plugin_dir(root, id)?;
     load_current(root, id)?;
-    fs::write(dir.join("enabled"), if enabled { "1" } else { "0" })
+    state(&dir, "enabled", if enabled { "1" } else { "0" })
         .map_err(|_| "cannot update plugin state")?;
     audit(root, id, "set_enabled", true);
     Ok(json!({"id": id, "enabled": enabled}))
@@ -432,10 +468,6 @@ pub fn remove(root: &Path, id: &str) -> Result<Value, String> {
     let dir = plugin_dir(root, id)?;
     if !dir.is_dir() {
         return err("plugin not found");
-    }
-    if dir.canonicalize().ok() != Some(root.join(id).canonicalize().unwrap_or_default()) {
-        // Canonical root may not exist in tests before install; the id is
-        // strictly validated above so join cannot escape the registry.
     }
     fs::remove_dir_all(&dir).map_err(|_| "cannot remove plugin")?;
     Ok(json!({"id": id, "removed": true}))
@@ -449,8 +481,8 @@ pub fn rollback(root: &Path, id: &str) -> Result<Value, String> {
         .filter(|n| *n < current)
         .max()
         .ok_or("no earlier version")?;
-    fs::write(dir.join("current"), format!("v{previous}"))
-        .map_err(|_| "cannot roll back plugin")?;
+    load_version(&dir, id, previous)?;
+    state(&dir, "current", &format!("v{previous}")).map_err(|_| "cannot roll back plugin")?;
     audit(root, id, "rollback", true);
     Ok(json!({"id": id, "version": previous}))
 }
@@ -609,18 +641,8 @@ fn run_steps(
 
 pub fn run(root: &Path, id: &str, tool_name: &str, input: &Value) -> Result<Value, String> {
     let (manifest, version) = load_current(root, id)?;
-    let stored = stored_checksum(&manifest)?;
-    let mut bare = manifest.clone();
-    bare.as_object_mut().unwrap().remove("checksum");
-    if checksum(&bare) != stored {
-        audit(root, id, "run", false);
-        return err("plugin integrity check failed");
-    }
     let dir = plugin_dir(root, id)?;
-    if fs::read_to_string(dir.join("enabled"))
-        .map(|s| s.trim() != "1")
-        .unwrap_or(false)
-    {
+    if workspace::read_file(&dir, "enabled")?.trim() != "1" {
         return err("plugin is disabled");
     }
     if input["text"].as_str().is_some_and(|t| t.len() > MAX_TEXT) {
@@ -688,7 +710,10 @@ mod tests {
 
     #[test]
     fn declarative_pipeline_installs_runs_and_rolls_back() {
-        let root = std::env::temp_dir().join(format!("mars-plugins-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("mars-plugins-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let fixture = root.join("fixture");
         fs::create_dir_all(fixture.join("sub")).unwrap();
