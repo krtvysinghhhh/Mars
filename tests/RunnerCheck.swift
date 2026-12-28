@@ -173,10 +173,15 @@ struct RunnerCheck {
         }
         let file = CommandLine.arguments[1]
         let result = ReviewedChange("a\nb\nc", "a\nB\nc")!
-        precondition(result.start == 2 && result.removed == "- b" && result.added == "+ B")
+        precondition(result.start == 2 && result.review.contains("- b\n+ B"))
         precondition(ReviewedChange("a", "a") == nil && ReviewedChange("a", "x\0x") == nil)
         precondition(ReviewedChange("", String(repeating: "x", count: 65537)) == nil)
-        precondition(ReviewedChange("a", "a\n")?.added == "+ ")
+        precondition(ReviewedChange("a", "a\n")?.review.hasSuffix("+ ") == true)
+        let multiple = (0...20).map(String.init).joined(separator: "\n")
+        let edited = multiple.replacingOccurrences(of: "1\n", with: "X\n")
+        precondition(ReviewedChange(multiple, edited)?.review.components(separatedBy: "@@ -").count == 3)
+        let spoof = ReviewedChange("a", "a\u{202E}")!
+        precondition(spoof.hasBidi && spoof.review.contains("U+202E") && !spoof.review.contains("\u{202E}"))
         let copyURL = URL(fileURLWithPath: file + ".reviewed")
         try result.saveCopy(copyURL)
         do {

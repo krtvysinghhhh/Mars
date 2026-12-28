@@ -8,31 +8,70 @@ import Network
 import CryptoKit
 import UniformTypeIdentifiers
 
-// One contiguous edit hunk, bounded by the same 64 KiB limit as policy.preview.
+// Review stays within the same 64 KiB input limits as policy.preview.
 // Matching UTF-8 rather than canonical equivalence keeps whitespace and Unicode changes visible.
 struct ReviewedChange {
     let original: String
     let proposed: String
     let start: Int
-    let removed: String
-    let added: String
+    let review: String
+    let hasBidi: Bool
+    private static func visible(_ line: String) -> String {
+        line.unicodeScalars.map { scalar in
+            switch scalar.value {
+            case 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069:
+                return String(format: "⟦BIDI U+%04X⟧", scalar.value)
+            default: return String(scalar)
+            }
+        }.joined()
+    }
 
     init?(_ before: String, _ after: String) {
         guard before.utf8.count <= 65536, after.utf8.count <= 65536,
               !after.utf8.contains(0), !before.utf8.elementsEqual(after.utf8) else { return nil }
         let a = before.components(separatedBy: "\n")
         let b = after.components(separatedBy: "\n")
-        var first = 0, endA = a.count, endB = b.count
-        while first < min(endA, endB), a[first].utf8.elementsEqual(b[first].utf8) { first += 1 }
-        while endA > first, endB > first, a[endA-1].utf8.elementsEqual(b[endB-1].utf8) {
-            endA -= 1
-            endB -= 1
-        }
-        start = first + 1
         original = before
         proposed = after
-        removed = a[first..<endA].map { "- " + $0 }.joined(separator: "\n")
-        added = b[first..<endB].map { "+ " + $0 }.joined(separator: "\n")
+        hasBidi = Self.visible(before) != before || Self.visible(after) != after
+        // Keep the diff bounded even for tens of thousands of tiny lines.
+        let left = a.map { Data($0.utf8) }, right = b.map { Data($0.utf8) }
+        var rows = [(sign: String, text: String, old: Int, new: Int)]()
+        var i = 0, j = 0
+        while i < a.count || j < b.count {
+            if i < a.count && j < b.count && left[i] == right[j] {
+                rows.append((" ", a[i], i, j))
+                i += 1
+                j += 1
+                continue
+            }
+            let deletion = j < b.count ? left[i..<min(i+64, a.count)].firstIndex(of: right[j]) : nil
+            let insertion = i < a.count ? right[j..<min(j+64, b.count)].firstIndex(of: left[i]) : nil
+            if i < a.count && (insertion == nil || (deletion ?? Int.max) - i <= (insertion ?? Int.max) - j) {
+                rows.append(("-", a[i], i, j))
+                i += 1
+                if deletion != nil { continue }
+            }
+            if j < b.count {
+                rows.append(("+", b[j], i, j))
+                j += 1
+            }
+        }
+        var groups = [Range<Int>]()
+        for n in rows.indices where rows[n].sign != " " {
+            let range = max(0, n-3)..<min(rows.count, n+4)
+            if let last = groups.last, last.upperBound >= range.lowerBound {
+                groups[groups.count-1] = last.lowerBound..<range.upperBound
+            } else { groups.append(range) }
+        }
+        start = (rows.first { $0.sign != " " }?.old ?? 0) + 1
+        var lines = [String]()
+        for group in groups {
+            let row = rows[group.lowerBound]
+            lines.append("@@ -\(row.old+1) +\(row.new+1) @@")
+            for item in rows[group] { lines.append(item.sign + " " + Self.visible(item.text)) }
+        }
+        review = lines.joined(separator: "\n")
     }
 
     // Export only a new file. Never follow aliases or overwrite the source.
@@ -66,12 +105,11 @@ struct CodeReview: View {
                 Label("Review changes from line " + String(change.start), systemImage: "lock.shield").font(.headline)
                 ScrollView([.horizontal, .vertical]) {
                     VStack(alignment: .leading, spacing: 4) {
-                        if !change.removed.isEmpty {
-                            Text(verbatim: change.removed).foregroundColor(DesignTokens.error)
+                        if change.hasBidi {
+                            Label("Bidirectional controls detected. Markers show Unicode values. The copy keeps the original characters.", systemImage: "exclamationmark.triangle")
+                                .foregroundColor(DesignTokens.error).frame(maxWidth: 420, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                         }
-                        if !change.added.isEmpty {
-                            Text(verbatim: change.added).foregroundColor(DesignTokens.primaryText)
-                        }
+                        Text(verbatim: change.review)
                     }.font(DesignTokens.mono).textSelection(.enabled).padding(12)
                 }.frame(height: 240).obsidianPanel(DesignTokens.well)
                 Text("Saving creates a new plaintext file. The original stays unchanged. No command will run.")
