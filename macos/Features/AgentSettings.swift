@@ -92,6 +92,10 @@ struct AgentSettingsView: View {
                         Text("HTTP").tag("http")
                         Text("Sandboxed stdio").tag("stdio")
                     }.pickerStyle(.segmented)
+                    if transport == "stdio" || runner.agentSettings?.servers.contains(where: { $0.transport == "stdio" }) == true {
+                        Label("Use a standalone executable. The sandbox blocks external scripts, packages and subprocesses. Node and Python servers that need them cannot start.", systemImage: "lock.shield")
+                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
                     TextField("Server name (lowercase)", text: $name)
                     TextField(transport == "http" ? "HTTPS or loopback URL, no credentials" :
                               "Absolute path to standalone executable", text: $target)
