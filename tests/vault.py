@@ -36,6 +36,15 @@ class Vault(unittest.TestCase):
     def db(self, *args, **kwargs):
         return self.invoke("db", self.path, "p", *args, **kwargs)
 
+    def test_marsian_instructions_never_enter_timeline(self):
+        self.invoke("init", self.path)
+        prefix = MARK + "\n\n"
+        # A connection failure still leaves the user turn available for recovery.
+        self.invoke("chat", self.path, "marsian", "marsian-main", "local:1", "fixture",
+                    "--marsian-prefix", str(len(prefix.encode())), data=prefix + "question", fail=True)
+        rows = self.invoke("db", self.path, "marsian", "timeline", "marsian-main", str(2**63-1))
+        self.assertEqual([r[2] for r in rows], ["question"])
+
     def legacy(self, version=4):
         conn = sqlite3.connect(self.old)
         for n in range(1, version + 1):

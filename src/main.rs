@@ -401,7 +401,8 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             println!("{}", json!(path));
         }
         ["chat", path, p, s, provider, model]
-        | ["chat", path, p, s, provider, model, "--history"] => {
+        | ["chat", path, p, s, provider, model, "--history"]
+        | ["chat", path, p @ "marsian", s @ "marsian-main", provider, model, "--marsian-prefix", _] => {
             let endpoint = Endpoint::named(provider, model)
                 .and_then(|ep| ep.with_effort(effort.as_deref()))
                 .map_err(|_| "Unknown destination or reasoning option")?
@@ -414,8 +415,14 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             };
             endpoint.preflight(&request,&images).map_err(|e|failure(e,"chat",false))?;
             let mut db = storage(path, private)?;
+            // The full prompt stays on stdin. Only the user-authored suffix
+            // may become a message, draft parent or session title.
+            let transcript = if let [_,_,_,_,_,_,"--marsian-prefix", size] = args {
+                let offset = size.parse::<usize>().map_err(|_| "Invalid instruction length")?;
+                request.get(offset..).filter(|text| !text.trim().is_empty()).ok_or("Invalid message boundary")?
+            } else { &request };
             let (turn, history) = db
-                .start_chat(p, s, &request, args.len() == 7)
+                .start_chat(p, s, transcript, args.last() == Some(&"--history"))
                 .map_err(|_| "Cannot start turn. Check session or recover existing draft.")?;
             let cancel = AtomicBool::new(false);
             let mut answer = String::new();

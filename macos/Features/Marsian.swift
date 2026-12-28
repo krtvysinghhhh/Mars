@@ -64,10 +64,10 @@ extension Workspace {
                                prompt: marsianInput, cloud: remote.contains(route) ? route : nil,
                                approved: nil, consent: consent, images: [])
         } else {
-            let prompt = marsianInstructions.isEmpty
-                ? marsianInput : marsianInstructions + "\n\n" + marsianInput
-            assistant.sendChat(["chat", vault, "marsian", "marsian-main", route, mid],
-                               prompt: prompt, cloud: remote.contains(route) ? route : nil,
+            let prefix = marsianInstructions.isEmpty ? "" : marsianInstructions + "\n\n"
+            assistant.sendChat(["chat", vault, "marsian", "marsian-main", route, mid,
+                                "--marsian-prefix", String(prefix.utf8.count)],
+                               prompt: prefix + marsianInput, cloud: remote.contains(route) ? route : nil,
                                approved: nil, consent: consent, images: [])
         }
         if assistant.active { marsianInput = "" }
