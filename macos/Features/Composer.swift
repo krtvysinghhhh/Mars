@@ -112,6 +112,68 @@ struct ConversationRow<MenuContent: View>: View {
     }
 }
 
+// Display only the selected ID, not a fabricated marketing name. Preserve the
+// original route/ID separately in the tooltip and accessibility label.
+enum ComposerModel {
+    static func label(_ id: String) -> String {
+        let leaf = id.split(separator: "/").last.map(String.init) ?? id
+        let words = leaf.split(whereSeparator: { $0 == "-" || $0 == "_" })
+        let short = words.prefix(4).map { word in
+            word.lowercased() == "gpt" ? "GPT" : String(word)
+        }.joined(separator: " ")
+        return words.count > 4 ? short + "…" : short
+    }
+    static func efforts(route: String, advertised: [String]?) -> [String] {
+        guard route == "openrouter", let advertised else { return [] }
+        return ["none", "minimal", "low", "medium", "high", "xhigh", "max"].filter { advertised.contains($0) }
+    }
+}
+
+struct ReasoningControl: View {
+    let levels: [String]
+    @Binding var selection: String
+    let disabled: Bool
+    @ViewState private var open = false
+    var body: some View {
+        Button { open = true } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "slider.horizontal.3")
+                Text(levels.isEmpty ? "N/A" : selection.isEmpty ? "Auto" : selection == "xhigh" ? "X-high" : selection.capitalized)
+                    .font(.callout).lineLimit(1)
+            }.frame(minHeight: 32)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled || levels.isEmpty)
+        .help(levels.isEmpty ? "This model does not advertise adjustable reasoning" : "Reasoning intensity")
+        .accessibilityLabel("Reasoning intensity")
+        .accessibilityValue(levels.isEmpty ? "Unavailable" : (selection.isEmpty ? "Provider default" : selection))
+        .popover(isPresented: $open, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Reasoning intensity").font(.headline)
+                Text(selection.isEmpty ? "Provider default" : selection.capitalized).font(.body)
+                if levels.count > 1 {
+                    Slider(value: Binding(get: {
+                        Double(levels.firstIndex(of: selection) ?? 0)
+                    }, set: { value in
+                        selection = levels[min(max(Int(value.rounded()), 0), levels.count - 1)]
+                    }), in: 0...Double(levels.count - 1), step: 1)
+                        .accessibilityLabel("Supported reasoning levels")
+                        .accessibilityValue(selection.isEmpty ? "Provider default" : selection)
+                    HStack {
+                        Text(levels.first?.capitalized ?? "").font(.caption)
+                        Spacer()
+                        Text(levels.last?.capitalized ?? "").font(.caption)
+                    }
+                } else if let level = levels.first {
+                    Button("Use " + level.capitalized) { selection = level }
+                }
+                Button("Use provider default") { selection = "" }
+                Text("Only levels advertised by this model are available.").font(.caption).foregroundColor(.secondary)
+            }.padding(16).frame(width: 260)
+        }
+    }
+}
+
 struct ChatComposer<ToolsContent: View, Connection: View>: View {
     @ObservedObject private var theme = MarsTheme.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -124,6 +186,9 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
     var onAttach: () -> Void
     var onImage: () -> Void
     let selectedModel: String
+    let destination: String
+    let reasoningLevels: [String]
+    @Binding var reasoningEffort: String
     @Binding var showModels: Bool
     let verified: Bool
     let listed: Bool
@@ -155,24 +220,19 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                     .accessibilityLabel("Message")
                     .accessibilityIdentifier("mars.composer")
             }
-            HStack(spacing: 12) {
-                Button(action: onImage) {
-                    Image(systemName: "photo").font(.system(.title3, weight: .medium))
-                        .frame(width: 32, height: 32).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(isActive)
-                .help("Add an image for a vision-capable model")
-                .accessibilityLabel("Add image for model input")
-                Button(action: onAttach) {
+            HStack(spacing: 9) {
+                Menu {
+                    Button("Add files for text review…", action: onAttach)
+                        .keyboardShortcut("o", modifiers: [.command, .shift])
+                    Button("Add original image or supported PDF…", action: onImage)
+                } label: {
                     Image(systemName: "paperclip").font(.system(.title3, weight: .medium))
-                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                        .frame(width: 28, height: 32)
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .disabled(isActive)
-                .help("Attach text, PDF text or image OCR")
-                .accessibilityLabel("Attach a file for text review")
+                .help("Add files, screenshots, or documents")
+                .accessibilityLabel("Attach files")
                 Menu {
                     tools()
                 } label: {
@@ -200,24 +260,30 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                                 .fill(verified ? Color.green : (listed ? Color.orange : Color.secondary))
                                 .frame(width: 8, height: 8)
                                 .accessibilityHidden(true)
-                            Text(selectedModel).font(.callout).lineLimit(1).truncationMode(.middle)
-                            Text(connectionState).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                            Text(selectedModel).font(.body.weight(.medium)).lineLimit(1).truncationMode(.tail)
                             Image(systemName: "chevron.down").font(.caption)
                         }.frame(minHeight: 32).contentShape(Rectangle())
                     }
                 }
                 .buttonStyle(.plain)
                 .disabled(isActive)
-                .help(selectedModel.isEmpty ? "Connect a provider" : selectedModel)
-                .accessibilityLabel("Providers and models: \(selectedModel.isEmpty ? "Choose a model" : selectedModel)")
+                .help(selectedModel.isEmpty ? "Connect a provider" : destination + " · " + connectionState)
+                .accessibilityLabel("Providers and models: \(selectedModel.isEmpty ? "Choose a model" : destination)")
                 .accessibilityValue(connectionState)
                 .accessibilityIdentifier("mars.connection")
                 .popover(isPresented: $showModels, arrowEdge: .top) { connection() }
+                if !selectedModel.isEmpty {
+                    ReasoningControl(levels: reasoningLevels, selection: $reasoningEffort, disabled: isActive)
+                }
                 Spacer(minLength: 0)
                 if isActive {
                     Button(action: onStop) {
-                        Image(systemName: "stop.fill").font(.system(.title3, weight: .bold))
-                            .frame(width: 32, height: 32).contentShape(Rectangle())
+                        HStack(spacing: 5) {
+                            Image(systemName: "stop.fill")
+                            Text("Stop").font(.body.weight(.semibold))
+                        }.padding(.horizontal, 12).frame(height: 34)
+                            .foregroundColor(DesignTokens.onInk)
+                            .background(DesignTokens.ink, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.cancelAction)
@@ -228,10 +294,10 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                     Button(action: onSend) {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up").font(.system(.title3, weight: .semibold))
-                            if canSend { Text("Send").font(.callout.weight(.semibold)) }
+                            Text("Send").font(.body.weight(.semibold))
                         }
-                        .padding(.horizontal, canSend ? 12 : 0)
-                        .frame(width: canSend ? nil : 32, height: 32)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
                         .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText.opacity(0.55))
                         .background(canSend ? DesignTokens.ink : DesignTokens.hover, in: Capsule())
                         .contentShape(Capsule())
@@ -241,7 +307,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                     .disabled(!canSend)
                     .accessibilityLabel("Send message")
                     .accessibilityIdentifier("mars.send")
-                    .help(canSend ? "Send message (⌘Return)" : "Type a message to enable Send")
+                    .help(canSend ? "Send to " + destination + " (⌘Return)" : "Select a model and type a message")
                 }
             }
         }

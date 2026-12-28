@@ -141,6 +141,13 @@ struct Workspace: View {
     @ViewState var restoring: Runner.Activity?
     @AppStorage("agentWorkspace") var agentFolder = ""
     @AppStorage("mars.agent.localReadGrant") var savedReadGrant = ""
+    struct ReviewedSend: Equatable {
+        let scope: [String]
+        let text: String
+        let attachment: String?
+        let images: [Runner.StagedImage]
+    }
+    @ViewState var reviewedSend: ReviewedSend?
     @ViewState var confirmAttachment = false
     @ViewState var confirmRemoval = false
     @ViewState var projectEntry = ""
@@ -443,7 +450,7 @@ struct Workspace: View {
                 RunnerCheck.mountedRunner = runner
                 return
             }
-            if CommandLine.arguments.contains("--snapshots") {
+            if CommandLine.arguments.contains("--snapshots") || CommandLine.arguments.contains("--ui-refresh-snapshots") {
                 let requested = Self.forcedSection ?? "Chat"
                 if requested == "Welcome" || requested == "StorageRecovery" {
                     // Disposable snapshot fixture, never open or modify the user's vault.
@@ -591,19 +598,7 @@ struct Workspace: View {
                     .focused($searchFocused)
                     .accessibilityLabel("Search conversations in the current project")
                     .onSubmit { runSearch() }
-                HStack(spacing: 6) {
-                    Text(project).font(.system(.callout, weight: .medium)).lineLimit(1)
-                    Spacer()
-                    Menu("Switch") {
-                        Section("Projects") {
-                            ForEach(runner.projectIDs, id: \.self) { name in
-                                Button(name) { project = name }
-                            }
-                        }
-                        Button("List projects") { runner.run(db + ["projects"]) }
-                        Button("New project…") { section = "Projects" }
-                    }.menuStyle(.borderlessButton).controlSize(.small)
-                }
+
             }
             if let matches = runner.matches {
                 if !compact {
@@ -1501,29 +1496,10 @@ struct Workspace: View {
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
-            if provider == "openrouter", let efforts = runner.modelInfo[model]?.efforts, !efforts.isEmpty {
-                Picker("Reasoning effort", selection: $runner.reasoningEffort) {
-                    Text("Provider default").tag("")
-                    ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
-                }.frame(maxWidth: DesignTokens.composerWidth)
-                    .disabled(runner.active).onChange(of: runner.reasoningEffort) { _ in consent = nil }
-            }
-            if remote.contains(provider) && !input.isEmpty && ModelRoute.validModel(model) {
-                HStack {
-                    Spacer()
-                    if consent == nil {
-                        Button("Approve send to \(ModelRoute.display(provider)) · \(runner.slot.rawValue)") {
-                            guard let account = ProviderAccount(provider, slot: runner.slot),
-                                  let approval = Runner.CloudConsent(account) else {
-                                runner.errorText = "Save a key for this account or unlock Keychain first."
-                                return
-                            }
-                            consent = approval
-                        }.disabled(runner.active || input.isEmpty || !ModelRoute.validModel(model))
-                            .font(.system(.callout))
-                    }
-                }
-                .frame(maxWidth: DesignTokens.composerWidth)
+            if remote.contains(provider) && ModelRoute.validModel(model) {
+                Text("Sends to " + ModelRoute.display(provider) + " · " + runner.slot.rawValue)
+                    .font(.callout).foregroundColor(DesignTokens.secondaryText)
+                    .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
             if agentMode { agentPanel }
             if let report = runner.agent, !report.pending.isEmpty { approvalPanel(report) }
@@ -1539,7 +1515,10 @@ struct Workspace: View {
             ChatComposer(text: $input, isActive: runner.active, canSend: Self.exactAction(input).map { available($0) } ?? canSend, focused: $composerFocused,
                          onSend: sendFromComposer, onStop: { runner.stop() },
                          onAttach: attachText, onImage: chooseImage,
-                         selectedModel: model.isEmpty ? "" : ModelRoute.display(provider) + " · " + model,
+                         selectedModel: model.isEmpty ? "" : ComposerModel.label(model),
+                         destination: ModelRoute.display(provider) + " · " + model + " · " + runner.slot.rawValue,
+                         reasoningLevels: ComposerModel.efforts(route: provider, advertised: runner.canUseCatalog(provider) ? runner.modelInfo[model]?.efforts : nil),
+                         reasoningEffort: $runner.reasoningEffort,
                          showModels: $showModelPopover, verified: runner.verifiedSelection(provider, model),
                          listed: runner.canUseCatalog(provider) && runner.models.contains(model),
                          connection: { modelPopover }, tools: { toolsMenuContent })
@@ -1549,14 +1528,20 @@ struct Workspace: View {
                 runner.stage(urls)
                 return runner.active
             }
-            .confirmationDialog("Send the reviewed copy to \(provider) / \(model)?",
-                                isPresented: $confirmAttachment, titleVisibility: .visible,
-                                presenting: runner.attachment) { copy in
-                Button("Send with attachment") { sendMessage(copy) }
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text(mode == .temporary ? "The provider may retain the filename and text." :
-                     "The filename and text will be saved with this prompt and may appear in shared history and exports.")
+            .confirmationDialog("Send protected content to \(ModelRoute.display(provider)) / \(model)?",
+                                isPresented: $confirmAttachment, titleVisibility: .visible) {
+                Button("Send reviewed request") {
+                    guard let reviewedSend, reviewedSend == captureReviewedSend() else {
+                        consent = nil; self.reviewedSend = nil
+                        runner.errorText = "The request changed. Review and send again."
+                        return
+                    }
+                    self.reviewedSend = nil
+                    sendMessage(reviewedSend.attachment)
+                }
+                Button("Cancel", role: .cancel) { consent = nil; reviewedSend = nil }
+            } message: {
+                Text("This request includes reviewed files, original media, conversation history or agent context. The provider may retain transmitted content. Tool permissions remain separate.")
             }
             if !runner.contextEstimate.isEmpty {
                 Text(runner.contextEstimate)
@@ -1575,7 +1560,6 @@ struct Workspace: View {
             && (!agentMode || (runner.agentAvailable(provider, model) && !agentFolder.isEmpty
                 && runner.attachment == nil && runner.stagedImages.isEmpty && mode != .temporary))
             && (runner.agent?.pending.isEmpty ?? true)
-            && (!remote.contains(provider) || consent != nil)
     }
     // A remembered local read grant is scoped to one selected folder identity,
     // project, route and model. Never derive a grant from a server response.
@@ -1792,14 +1776,38 @@ struct Workspace: View {
         }
         Button("Load timeline") { loadTimeline() }
     }
+    func captureReviewedSend() -> ReviewedSend {
+        ReviewedSend(scope: [vault, project, session, provider, model, runner.slot.rawValue, String(describing: mode),
+                             String(agentMode), agentFolder, agentLimits(), String(useInstructions), runner.reasoningEffort],
+                     text: input, attachment: runner.attachment, images: runner.stagedImages)
+    }
+    static func needsSendReview(cloud: Bool, textAttachment: Bool, media: Bool, history: Bool, agent: Bool) -> Bool {
+        textAttachment || (cloud && (media || history || agent))
+    }
+
     func sendFromComposer() {
         if let action = Self.exactAction(input) {
             complete(action)
             return
         }
-        if runner.attachment != nil {
+        guard !runner.active, canSend else { return }
+        // A direct Send click is the explicit consent for ordinary typed text
+        // to the displayed account. Bind the same key fingerprint used by the
+        // existing transport; never grant consent from a background request.
+        if remote.contains(provider) {
+            guard let account = ProviderAccount(provider, slot: runner.slot),
+                  let approval = Runner.CloudConsent(account) else {
+                runner.errorText = "Save a key for this account or unlock Keychain first."
+                return
+            }
+            consent = approval
+        }
+        if Self.needsSendReview(cloud: remote.contains(provider), textAttachment: runner.attachment != nil,
+                                media: !runner.stagedImages.isEmpty, history: mode == .history, agent: agentMode) {
+            reviewedSend = captureReviewedSend()
             confirmAttachment = true
         } else {
+            reviewedSend = nil
             sendMessage(nil)
         }
     }
@@ -2200,6 +2208,10 @@ struct Workspace: View {
     }
     func sendMessage(_ approved: String?) {
         guard !runner.active, canSend, local.contains(provider) || remote.contains(provider) else { return }
+        guard !remote.contains(provider) || consent != nil else {
+            runner.errorText = "Review the selected account and send again."
+            return
+        }
         let entry = ModelRoute.entry(provider, model, runner.slot)
         var entries = recentModels.split(separator: ",").map(String.init)
         entries.removeAll { old in
