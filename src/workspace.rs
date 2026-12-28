@@ -187,7 +187,7 @@ fn read_open(file: File, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(unix)]
-fn exact(root: &Path, relative: &str) -> Result<Vec<u8>, String> {
+fn exact(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>, String> {
     let (parent, leaf) =
         pin_parent(root, relative).map_err(|_| "Path is not permitted.".to_string())?;
     let file = open_child(
@@ -203,13 +203,13 @@ fn exact(root: &Path, relative: &str) -> Result<Vec<u8>, String> {
             "File is not readable.".to_string()
         }
     })?;
-    read_open(file, MAX_READ_BYTES)
+    read_open(file, limit)
         .map_err(|_| "File exceeds the workspace limit or is not a regular file.".to_string())
 }
 
 /// Read a bounded UTF-8 file inside the workspace root.
 pub fn read_file(root: &Path, relative: &str) -> Result<String, String> {
-    let bytes = exact(root, relative)?;
+    let bytes = exact(root, relative, MAX_READ_BYTES)?;
     if bytes.contains(&0) {
         return Err("Binary files are not returned as text.".into());
     }
@@ -476,7 +476,7 @@ pub fn preview_write(root: &Path, relative: &str, content: &str) -> Result<Write
         );
     }
     parts(relative, false).map_err(|_| "Path is not permitted.".to_string())?;
-    let existing = match exact(root, relative) {
+    let existing = match exact(root, relative, MAX_WRITE_BYTES) {
         Ok(bytes) => Some(bytes),
         Err(message) if message == "File not found." => None,
         Err(message) => return Err(message),
@@ -660,6 +660,15 @@ pub fn execute_write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_existing_limit() {
+        let dir = temp();
+        let root = canonical_root(dir.to_str().unwrap()).unwrap();
+        std::fs::write(dir.join("large"), "x".repeat(MAX_WRITE_BYTES + 1)).unwrap();
+        assert!(preview_write(&root, "large", "small").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn temp() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
