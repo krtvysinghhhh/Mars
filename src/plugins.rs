@@ -107,17 +107,26 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
             return err("manifest is missing a required field");
         }
     }
-    let id = obj["id"].as_str().ok_or("invalid plugin id")?;
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("invalid plugin id")?;
     if !valid_id(id) {
         return err("invalid plugin id");
     }
     for field in ["name", "description", "author"] {
-        let text = obj[field].as_str().ok_or("invalid text field")?;
+        let text = obj
+            .get(field)
+            .and_then(Value::as_str)
+            .ok_or("invalid text field")?;
         if text.is_empty() || text.len() > 512 {
             return err("invalid text field");
         }
     }
-    let version = obj["version"].as_str().ok_or("invalid version")?;
+    let version = obj
+        .get("version")
+        .and_then(Value::as_str)
+        .ok_or("invalid version")?;
     let parts: Vec<&str> = version.split('.').collect();
     if parts.len() != 3
         || parts
@@ -126,17 +135,21 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
     {
         return err("invalid version");
     }
-    if obj["runtime"] != "declarative-1" || obj["entry"] != "main" {
+    if obj.get("runtime").and_then(Value::as_str) != Some("declarative-1")
+        || obj.get("entry").and_then(Value::as_str) != Some("main")
+    {
         return err("unsupported runtime");
     }
-    if obj["min_mars"]
-        .as_str()
+    if obj
+        .get("min_mars")
+        .and_then(Value::as_str)
         .is_none_or(|s| s.is_empty() || s.len() > 32)
     {
         return err("invalid min_mars");
     }
-    let permissions = obj["permissions"]
-        .as_array()
+    let permissions = obj
+        .get("permissions")
+        .and_then(Value::as_array)
         .ok_or("permissions must be an array")?;
     if permissions.len() > KNOWN_PERMISSIONS.len()
         || permissions
@@ -145,17 +158,23 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
     {
         return err("unknown or excess permissions");
     }
-    let limits = &obj["limits"];
-    let max_output = limits["max_output_bytes"].as_u64().unwrap_or(65536);
+    let limits = obj.get("limits").ok_or("missing limits")?;
+    let max_output = limits
+        .get("max_output_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(65536);
     if max_output == 0 || max_output > MAX_OUTPUT as u64 {
         return err("invalid output limit");
     }
-    if let Some(timeout) = limits["timeout_ms"].as_u64() {
+    if let Some(timeout) = limits.get("timeout_ms").and_then(Value::as_u64) {
         if timeout == 0 || timeout > 10_000 {
             return err("invalid timeout limit");
         }
     }
-    let tools = obj["tools"].as_array().ok_or("tools must be an array")?;
+    let tools = obj
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or("tools must be an array")?;
     if tools.is_empty() || tools.len() > 16 {
         return err("invalid tool count");
     }
@@ -167,7 +186,10 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
         {
             return err("tool has unknown fields");
         }
-        let name = tool["name"].as_str().ok_or("invalid tool name")?;
+        let name = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("invalid tool name")?;
         let valid_name = name.len() >= 2
             && name.len() <= 48
             && name.as_bytes()[0].is_ascii_lowercase()
@@ -177,19 +199,26 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
         if !valid_name {
             return err("invalid tool name");
         }
-        if tool["description"]
-            .as_str()
+        if tool
+            .get("description")
+            .and_then(Value::as_str)
             .is_none_or(|s| s.is_empty() || s.len() > 512)
         {
             return err("invalid tool description");
         }
-        let steps = tool["steps"].as_array().ok_or("steps must be an array")?;
+        let steps = tool
+            .get("steps")
+            .and_then(Value::as_array)
+            .ok_or("steps must be an array")?;
         if steps.is_empty() || steps.len() > 8 {
             return err("invalid step count");
         }
         for step in steps {
             let fields = step.as_object().ok_or("invalid step")?;
-            let op = step["op"].as_str().ok_or("step missing op")?;
+            let op = step
+                .get("op")
+                .and_then(Value::as_str)
+                .ok_or("step missing op")?;
             let needed = step_permission(op).ok_or("unknown step operation")?;
             if !permissions.iter().any(|p| p == needed) {
                 return err("step permission was not requested");
@@ -230,7 +259,10 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
                     {
                         return err("transform_text has unknown fields");
                     }
-                    let operation = step["operation"].as_str().ok_or("invalid operation")?;
+                    let operation = step
+                        .get("operation")
+                        .and_then(Value::as_str)
+                        .ok_or("invalid operation")?;
                     if ![
                         "uppercase",
                         "lowercase",
@@ -243,10 +275,14 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
                         return err("invalid operation");
                     }
                     if operation == "replace"
-                        && (step["from"]
-                            .as_str()
+                        && (step
+                            .get("from")
+                            .and_then(Value::as_str)
                             .is_none_or(|s| s.is_empty() || s.len() > 256)
-                            || step["to"].as_str().is_none_or(|s| s.len() > 256))
+                            || step
+                                .get("to")
+                                .and_then(Value::as_str)
+                                .is_none_or(|s| s.len() > 256))
                     {
                         return err("invalid replace bounds");
                     }
@@ -258,13 +294,16 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
                     {
                         return err("analyze_text has unknown fields");
                     }
-                    let operation = step["operation"].as_str().ok_or("invalid operation")?;
+                    let operation = step
+                        .get("operation")
+                        .and_then(Value::as_str)
+                        .ok_or("invalid operation")?;
                     if !["word_count", "headings", "first_lines", "reading_stats"]
                         .contains(&operation)
                     {
                         return err("invalid operation");
                     }
-                    if let Some(limit) = step["limit"].as_u64() {
+                    if let Some(limit) = step.get("limit").and_then(Value::as_u64) {
                         if limit == 0 || limit > 1000 {
                             return err("invalid limit");
                         }
@@ -278,7 +317,7 @@ pub fn validate(manifest: &Value) -> Result<Value, String> {
         "id": id,
         "checksum": checksum(manifest),
         "permissions": permissions,
-        "tools": tools.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>(),
+        "tools": tools.iter().filter_map(|t| t.get("name").and_then(Value::as_str)).collect::<Vec<_>>(),
     }))
 }
 
@@ -368,8 +407,9 @@ fn load_version(dir: &Path, id: &str, version: u64) -> Result<Value, String> {
 }
 
 fn stored_checksum(manifest: &Value) -> Result<String, String> {
-    Ok(manifest["checksum"]
-        .as_str()
+    Ok(manifest
+        .get("checksum")
+        .and_then(Value::as_str)
         .ok_or("stored checksum missing")?
         .to_string())
 }
@@ -377,12 +417,20 @@ fn stored_checksum(manifest: &Value) -> Result<String, String> {
 pub fn install(root: &Path, text: &str) -> Result<Value, String> {
     let mut manifest = parse(text)?;
     let report = validate(&manifest)?;
-    let sum = report["checksum"].as_str().unwrap().to_string();
+    let sum = report
+        .get("checksum")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_string();
     manifest
         .as_object_mut()
         .ok_or("manifest must be an object")?
         .insert("checksum".into(), Value::String(sum.clone()));
-    let id = manifest["id"].as_str().unwrap().to_string();
+    let id = manifest
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_string();
     if !root.is_absolute() || root.is_symlink() {
         return err("invalid plugin root");
     }
@@ -449,7 +497,7 @@ pub fn list(root: &Path) -> Result<Value, String> {
             "enabled": enabled,
             "checksum": stored_checksum(&manifest).ok(),
             "permissions": manifest["permissions"],
-            "tools": manifest["tools"].as_array().map(|t| t.iter().map(|x| x["name"].clone()).collect::<Vec<_>>()).unwrap_or_default(),
+            "tools": manifest.get("tools").and_then(Value::as_array).map(|t| t.iter().map(|x| x["name"].clone()).collect::<Vec<_>>()).unwrap_or_default(),
         }));
     }
     Ok(Value::Array(out))
@@ -497,17 +545,21 @@ fn run_steps(
         .iter()
         .find(|t| t["name"] == tool_name)
         .ok_or("unknown tool")?;
-    let raw = input["text"].as_str();
+    let raw = input.get("text").and_then(Value::as_str);
     if raw.is_some_and(|value| value.len() > MAX_TEXT) {
         return err("text too large");
     }
     let mut text = raw.map(str::to_owned);
     let mut result: Value = Value::Null;
-    for step in tool["steps"].as_array().ok_or("invalid steps")? {
-        match step["op"].as_str() {
+    for step in tool
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or("invalid steps")?
+    {
+        match step.get("op").and_then(Value::as_str) {
             Some("transform_text") => {
                 let current = text.clone().ok_or("text input required")?;
-                let transformed = match step["operation"].as_str() {
+                let transformed = match step.get("operation").and_then(Value::as_str) {
                     Some("uppercase") => current.to_uppercase(),
                     Some("lowercase") => current.to_lowercase(),
                     Some("trim_lines") => current
@@ -517,8 +569,14 @@ fn run_steps(
                         .join("\n"),
                     Some("reverse_lines") => current.lines().rev().collect::<Vec<_>>().join("\n"),
                     Some("replace") => {
-                        let from = step["from"].as_str().ok_or("missing pattern")?;
-                        let to = step["to"].as_str().ok_or("missing substitution")?;
+                        let from = step
+                            .get("from")
+                            .and_then(Value::as_str)
+                            .ok_or("missing pattern")?;
+                        let to = step
+                            .get("to")
+                            .and_then(Value::as_str)
+                            .ok_or("missing substitution")?;
                         if to.len() > from.len()
                             && current.matches(from).count()
                                 > (MAX_TEXT - current.len()) / (to.len() - from.len())
@@ -537,8 +595,8 @@ fn run_steps(
             }
             Some("analyze_text") => {
                 let current = text.clone().ok_or("text input required")?;
-                let limit = step["limit"].as_u64().unwrap_or(100) as usize;
-                result = match step["operation"].as_str() {
+                let limit = step.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+                result = match step.get("operation").and_then(Value::as_str) {
                     Some("word_count") => {
                         let words = current.split_whitespace().count();
                         let lines = current.lines().count();
@@ -561,14 +619,18 @@ fn run_steps(
                 };
             }
             Some("count_files") => {
-                let root_text = input["root"].as_str().ok_or("root folder required")?;
+                let root_text = input
+                    .get("root")
+                    .and_then(Value::as_str)
+                    .ok_or("root folder required")?;
                 let root = Path::new(root_text);
                 if !root.is_absolute() || !root.is_dir() {
                     return err("invalid root folder");
                 }
-                let max_depth = step["max_depth"].as_u64().unwrap_or(4) as usize;
-                let extensions: Vec<String> = step["extensions"]
-                    .as_array()
+                let max_depth = step.get("max_depth").and_then(Value::as_u64).unwrap_or(4) as usize;
+                let extensions: Vec<String> = step
+                    .get("extensions")
+                    .and_then(Value::as_array)
                     .map(|list| {
                         list.iter()
                             .filter_map(|e| e.as_str().map(|s| s.to_ascii_lowercase()))
@@ -624,9 +686,12 @@ fn run_steps(
         }
     }
     if let Some(current) = &text {
-        if tool["steps"]
-            .as_array()
-            .map(|s| s.last().and_then(|l| l["op"].as_str()) == Some("transform_text"))
+        if tool
+            .get("steps")
+            .and_then(Value::as_array)
+            .map(|s| {
+                s.last().and_then(|l| l.get("op").and_then(Value::as_str)) == Some("transform_text")
+            })
             .unwrap_or(false)
         {
             result = json!({"text": current});
@@ -645,13 +710,23 @@ pub fn run(root: &Path, id: &str, tool_name: &str, input: &Value) -> Result<Valu
     if workspace::read_file(&dir, "enabled")?.trim() != "1" {
         return err("plugin is disabled");
     }
-    if input["text"].as_str().is_some_and(|t| t.len() > MAX_TEXT) {
+    if input
+        .get("text")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.len() > MAX_TEXT)
+    {
         return err("input too large");
     }
-    let max_output = manifest["limits"]["max_output_bytes"]
-        .as_u64()
+    let max_output = manifest
+        .get("limits")
+        .and_then(|v| v.get("max_output_bytes"))
+        .and_then(Value::as_u64)
         .unwrap_or(65536) as usize;
-    let tools = manifest["tools"].as_array().cloned().unwrap_or_default();
+    let tools = manifest
+        .get("tools")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let result = run_steps(&tools, tool_name, input, max_output);
     audit(root, id, "run", result.is_ok());
     Ok(json!({"id": id, "version": version, "tool": tool_name, "result": result?}))
@@ -660,11 +735,20 @@ pub fn run(root: &Path, id: &str, tool_name: &str, input: &Value) -> Result<Valu
 pub fn test(manifest_text: &str, input: &Value) -> Result<Value, String> {
     let manifest = parse(manifest_text)?;
     validate(&manifest)?;
-    let tools = manifest["tools"].as_array().cloned().unwrap_or_default();
+    let tools = manifest
+        .get("tools")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let first = tools.first().ok_or("no tools")?;
-    let name = first["name"].as_str().ok_or("invalid tool")?;
-    let max_output = manifest["limits"]["max_output_bytes"]
-        .as_u64()
+    let name = first
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("invalid tool")?;
+    let max_output = manifest
+        .get("limits")
+        .and_then(|v| v.get("max_output_bytes"))
+        .and_then(Value::as_u64)
         .unwrap_or(65536) as usize;
     let result = run_steps(&tools, name, input, max_output)?;
     Ok(json!({"ok": true, "tool": name, "result": result}))
@@ -678,6 +762,14 @@ pub fn dispatch_check() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_optional_limit() {
+        let mut m = manifest();
+        m["permissions"] = json!(["docs.analyze"]);
+        m["tools"][0]["steps"][0] = json!({"op":"analyze_text","operation":"word_count"});
+        assert!(validate(&m).is_ok());
+    }
 
     fn manifest() -> Value {
         json!({
