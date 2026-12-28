@@ -1,66 +1,71 @@
 # Design system (native macOS)
 
-Objective: a calm, first-party macOS workspace for private chat. The app is written in
-SwiftUI/AppKit with one small adaptive token palette; there is no web view, no bundled
-framework and no decorative chrome beyond the official Mars artwork.
+Objective: a calm, first-party macOS workspace for private chat. SwiftUI/AppKit only —
+no WebViews, no bundled frameworks, no decorative chrome beyond the official Mars
+artwork. Source is split by feature under `macos/Features/` (Theme, Runner, Workspace,
+Composer, Messages, Marsian, Plugins, ModelHub, Providers, ProviderEditor, Settings,
+Vault, AgentSettings, CodeReview, Schedules, HubDetail); `macos/Mars.swift` is only the
+app scene. Build scripts compile every feature file together as one module.
 
-## Tokens
+## Themes
 
-`DesignTokens` (macos/Mars.swift) resolves every color through `NSColor(name:)` per
-appearance, so light and dark use the same semantic names and the app never forces a
-color scheme.
+`MarsTheme` (`macos/Features/Theme.swift`) is the single source of truth, persisted as
+JSON in defaults key `mars.theme.v1`, with per-theme overrides and reset.
 
-| Token | Light | Dark | Use |
-|---|---|---|---|
-| `workspace` | `#FFFFFF` | `#101012` | detail background |
-| `sidebar` | `#F4F4F6` | `#171719` | sidebar background |
-| `elevated` | `#FFFFFF` | `#1C1C1F` | composer, popovers |
-| `hover` | `#ECECF0` | `#262628` | hover fills, disabled send |
-| `selected` | `#E3E3E8` | `#2B2B2E` | selected conversation row |
-| `border` | `#D9D9DE` | `#343437` | hairlines, composer outline |
-| `primaryText` | `#1C1C1E` | `#F2F2F3` | titles, assistant text, send fill |
-| `secondaryText` | `#6E6E73` | `#A1A1A6` | labels, icons, Copy |
-| `mutedText` | `#8E8E93` | `#77777D` | placeholders, footer note |
+Built-in styles: System, Obsidian, Pure Black, Moonlight, Midnight Blue, Rose,
+Soft Light, Custom. Each palette carries main/sidebar/composer surfaces, accent and
+ambient-glow colors, glow intensity (0–0.16), text contrast (0.82–1.0), spacing density
+(0.8–1.25) and appearance mode (system/light/dark). Surface colors outside a readable
+luminance range fall back to a safe light/dark value; the accent is likewise clamped
+for contrast in `MarsTheme.accent`.
 
-Layout constants: `readingColumn` 740 pt, `composerWidth` 700 pt.
+`DesignTokens` provides the shared adaptive fallbacks (`workspace`, `sidebar`,
+`selected`, `hover`, `border`, `primaryText`, `secondaryText`, `mutedText`, `ink`,
+`onInk`, `error`) and metrics: `readingColumn` 720pt, `composerWidth` 680pt,
+`rowHeight` 28pt, `rowRadius` 6pt. Views should prefer theme surfaces
+(`theme.main/sidebar/composer/accent`) over raw tokens.
 
-## Components
-
-- `BrandMark`: the supplied full-colour MARS logo from the authoritative
-  `assets/brand/mars-logo-master.png` asset, shown without recolouring in the sidebar,
-  empty state and About.
-- `SidebarRow`: icon + title button with hover and selection fills.
-- `WorkspaceToolbar`: model chip (provider dot, model name, provider) opening a searchable
-  model popover, plus a sidebar toggle.
-- `ChatComposer`: auto-growing `TextEditor` (52–170 pt), attach, Tools menu, and a
-  send/stop circle button. Cmd+Return sends; Escape stops.
-- `MessageRow`: right-aligned user bubble, plain assistant text, per-message Copy.
-- `EmptyConversationView`: brand mark, "What's on your mind?", composer.
-- Error banner above the composer for failed chat runs, dismissible.
-- Settings scene (`Settings { }`) reusing the in-window settings page.
-
-## Layout rules
-
-- Initial window 1120×760; minimum 760×520.
-- Sidebar ~240 pt (min 180, ideal 220, max 320), collapsible via the toolbar button or
-  Cmd+Option+S.
-- Reading column capped at 740 pt, composer at 700 pt, both centered.
-- Inspector hidden by default (Cmd+Option+I), 260 pt when shown.
-- One ScrollView per column.
+The ambient glow is one static `RadialGradient` over the main surface — stronger on
+the empty conversation, weaker during chat. It is never animated and ignores hits.
 
 ## Typography
 
-System font only: 31 pt medium for the empty-state headline, 15 pt body/composer, 13 pt
-controls, 11–12 pt captions. Dynamic Type is inherited from the system font styles where
-semantic styles are used; the fixed sizes above are a known accessibility limitation.
+System font (San Francisco) throughout; SF Mono for code (`Font.mono` is system 12pt
+monospaced). Body and composer text use `Font.body` (15pt prose via `DesignTokens.prose`).
+Welcome heading: "Welcome", 28–36pt medium, tracking −0.8, primary at 85% opacity,
+adaptive to available width — no name, punctuation or subtitle. Sidebar controls are
+13pt; captions 11–12pt. Fixed sizes remain a known Dynamic Type limitation.
 
-## Motion
+## Layout
 
-No app-defined animation beyond animated scroll-to-latest. Streaming snapshots are
-throttled (≥120 ms) and never resize layout discontinuously.
+- Window: default 1280×840, minimum 920×620.
+- Sidebar order: New Chat, Marsian, Memory, Images, New Projects, Plugins, Models;
+  then search, current project, pinned and recent conversations; Settings anchored at
+  the bottom. Draggable 60–420pt (icon-only below 120pt, with tooltips), default 230pt,
+  double-click divider restores 230pt. Width persists per-window (scene storage) with a
+  shared fallback; it is written only when a drag ends or via accessibility adjustment.
+- Reading column capped at 720pt, composer at 680pt, both centered.
+- Composer: borderless rounded surface, auto-growing editor, icon-only toolbar
+  (Image, Attach, Tools, Key, Send/Stop), placeholder "Ask Mars anything...".
+  The key opens the provider/model popover; a filled key means a stream succeeded
+  for that route/slot/model this session.
+- Empty/error states must explain the next action in plain text; disabled controls are
+  paired with a reason (tooltip or caption) rather than failing silently.
+- Settings is a native sidebar of pages (General, Appearance, Providers & Accounts,
+  Models, Local Inference, Agent & Tools, MCP, Memory, Privacy & Data, Shortcuts,
+  Diagnostics, About) in a scrollable detail pane.
 
-## Keyboard map
+## Motion and interaction
 
-Cmd+N new conversation, Cmd+K palette, Cmd+F / Cmd+Shift+F focus search, Cmd+, Settings,
-Cmd+1…4 Chat/Code/Research/Tasks, Cmd+Option+S sidebar, Cmd+Option+I inspector,
-Cmd+Return send, Escape stop (cancel action).
+Animations are restrained (sidebar motion ≈180ms ease, composer height ≈140ms),
+disabled under Reduce Motion, and streaming tokens never animate layout. Focus returns
+to the composer after popovers/palette close. Keyboard: Cmd+N new chat, Cmd+K palette,
+Cmd+F search, Cmd+, settings, Cmd+Return send, Esc/⌘. stop, Cmd+/ sidebar, Cmd+\ inspector.
+
+## Security presentation
+
+Consent dialogs, cloud-send approval, plugin-install confirmation, MCP approval and
+agent edit review are part of the design: destructive or credential-touching actions
+always explain destination and scope before proceeding. Diff review separates hunks
+with context lines and flags bidirectional control characters explicitly. Markdown
+links are disabled in rendered messages.
