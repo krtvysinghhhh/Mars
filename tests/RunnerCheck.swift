@@ -26,13 +26,20 @@ struct RunnerCheck {
         precondition(VaultKey.normalize(Data(repeating: 43, count: 64)) == nil)
         precondition(VaultKey.normalize(Data(repeating: 48, count: 63)) == nil)
         precondition(Workspace.greeting == "Welcome")
+        precondition(HubFit.assess(size: 1_200_000_000, memory: 8_000_000_000, disk: 100_000_000_000).symbol == "checkmark.circle")
+        precondition(HubFit.assess(size: 40_000_000_000, memory: 8_000_000_000, disk: 100_000_000_000).symbol == "xmark.circle")
+        precondition(HubFit.assess(size: 1_000_000_000, memory: 8_000_000_000, disk: 10).label == "Not enough disk")
+        precondition(HubFit.assess(size: nil, memory: 8_000_000_000, disk: nil).symbol == "questionmark.circle")
+        precondition(Runner.isVaultFailure(VaultKey.unavailable))
+        precondition(Runner.isVaultFailure("Private storage unavailable. Check the key, file integrity and destination."))
+        precondition(!Runner.isVaultFailure("Provider unavailable"))
         precondition(Workspace.width(30, available: 1280) == 60)
         precondition(Workspace.width(230, available: 1280) == 230)
         precondition(Workspace.width(900, available: 1600) == 420)
         precondition(Workspace.width(0, available: 1280) == 260)
         let home = Workspace(home: FileManager.default.temporaryDirectory)
-        precondition(home.sections.map(\.name) == ["Marsian", "Memory", "Images", "Projects", "Plugins", "Models"])
-        precondition(home.sections.map(\.symbol) == ["sparkles", "brain", "photo.on.rectangle",
+        precondition(home.sections.map(\.name) == ["Marsian", "Memory", "Files", "Projects", "Plugins", "Models"])
+        precondition(home.sections.map(\.symbol) == ["sparkles", "brain", "doc.on.doc",
                                                      "folder.badge.plus", "puzzlepiece.extension", "cpu"])
         let pluginJSON = #"[{"id":"source-stats","name":"Source Stats","description":"Counts","version":"1.0.0","installed_version":2,"enabled":true,"checksum":"abc","permissions":["files.read"],"tools":["count"]}]"#
         let plugins = try JSONDecoder().decode([PluginSummary].self, from: Data(pluginJSON.utf8))
@@ -167,7 +174,34 @@ struct RunnerCheck {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: root) }
+            let storageProbe = Runner()
+            let rawRoot = root.path.hasPrefix("/var/") ? "/private" + root.path : root.path
+            let broken = rawRoot + "/broken.mars"
+            let before = Data(repeating: 0x42, count: 4096)
+            try before.write(to: URL(fileURLWithPath: broken))
+            storageProbe.run(["db", broken, "personal", "timeline", "first", String(Int64.max)])
+            try await finish(storageProbe)
+            precondition(storageProbe.vaultIssue != nil && storageProbe.output.isEmpty)
+            let unchanged = try Data(contentsOf: URL(fileURLWithPath: broken))
+            precondition(unchanged == before)
+            let serial = storageProbe.runSerial
+            storageProbe.run(["db", broken, "personal", "sessions"])
+            precondition(!storageProbe.active && storageProbe.runSerial == serial)
+            storageProbe.retryVault()
+            storageProbe.run(["init", rawRoot + "/fresh.mars"])
+            try await finish(storageProbe)
+            storageProbe.run(["db", rawRoot + "/fresh.mars", "personal", "timeline", "first", String(Int64.max)])
+            try await finish(storageProbe)
+            precondition(storageProbe.vaultIssue == nil && storageProbe.output.isEmpty)
+            print("Vault failure stays out of chat and valid disposable vault reopens")
             try await checkImageStaging(runner, root: root)
+            let text = root.appendingPathComponent("notes.txt")
+            try Data("sample upload".utf8).write(to: text)
+            runner.stage([text])
+            try await finish(runner)
+            precondition(runner.uploadedFiles.last?.name == "notes.txt" && runner.copies.count == 1)
+            runner.clearAttachment()
+            precondition(runner.uploadedFiles.last?.name == "notes.txt")
             let samples = try sampleDocuments()
             let pdf = root.appendingPathComponent("review.pdf")
             try samples.pdf.write(to: pdf)
@@ -267,6 +301,12 @@ struct RunnerCheck {
         runner.run(["models", provider, "details"])
         try await finish(runner)
         precondition(runner.models == ["fixture"] && runner.modelInfo["fixture"]?.description == "Capabilities unknown")
+        let connections = Runner.connectedCatalogs(addresses: [], routes: [])
+        precondition(connections.contains { $0.route == provider && $0.models == ["fixture"] })
+        let reopenedCatalog = Runner()
+        reopenedCatalog.restoreModels(provider)
+        precondition(reopenedCatalog.canUseCatalog(provider) && reopenedCatalog.models == ["fixture"])
+        precondition(!reopenedCatalog.verifiedSelection(provider, "fixture")) // Catalog is not a chat test.
         runner.clearCatalog()
         precondition(runner.models.isEmpty && runner.modelInfo.isEmpty)
         runner.run(chat, input: "one")
@@ -669,7 +709,7 @@ extension RunnerCheck {
         // Every screen x light/dark x 920x620/1280x840, offscreen (window is
         // never ordered front). Long variants additionally seed a long model
         // name so chip truncation is exercised at both sizes.
-        let sections = ["Chat", "Marsian", "Memory", "Images", "Projects", "Plugins", "Models"]
+        let sections = ["Chat", "Welcome", "StorageRecovery", "Marsian", "Memory", "Files", "Projects", "Plugins", "Models"]
         for section in sections {
             for dark in [false, true] {
                 for (w, h) in [(920, 620), (1280, 840)] {
@@ -806,6 +846,7 @@ extension RunnerCheck {
         runner.stageImage(png)
         try await finish(runner)
         precondition(runner.stagedImages.count == 1 && runner.stagedImages[0].name == "direct.png")
+        precondition(runner.uploadedFiles.last?.name == "direct.png")
         precondition(runner.stagedImages[0].mime == "image/png" && runner.stagedImages[0].data == bytes)
         let notImage = root.appendingPathComponent("direct.txt")
         try Data("not an image".utf8).write(to: notImage)

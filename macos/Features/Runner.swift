@@ -11,6 +11,19 @@ import UniformTypeIdentifiers
 @MainActor
 final class Runner: ObservableObject {
     @Published var vaultRevision = 0
+    @Published private(set) var vaultIssue: String?
+    static func isVaultFailure(_ detail: String) -> Bool {
+        detail == VaultKey.unavailable || detail.hasPrefix("Private storage unavailable.")
+    }
+    func reportVaultIssue(_ detail: String) {
+        vaultIssue = detail
+        if Self.isVaultFailure(errorText) { errorText = "" }
+    }
+    func retryVault() {
+        vaultIssue = nil
+        if Self.isVaultFailure(errorText) { errorText = "" }
+        if Self.isVaultFailure(output.trimmingCharacters(in: .whitespacesAndNewlines)) { output = "" }
+    }
     @Published var output = ""
     @Published var codePreview: String?
     @Published var usage = ""
@@ -122,6 +135,8 @@ final class Runner: ObservableObject {
         resetDraft()
         clearAttachment()
         stagedImages = []
+        uploadedFiles = []
+        vaultIssue = nil
     }
 
     // Never re-decode a complete stream to find a split UTF-8 scalar.
@@ -312,10 +327,66 @@ final class Runner: ObservableObject {
     func verifiedSelection(_ route: String, _ id: String) -> Bool {
         !id.isEmpty && lastStream == ModelRoute.entry(route, id, slot)
     }
+    struct ConnectedCatalog: Identifiable {
+        let route: String
+        let slot: ProviderAccount.Slot
+        let models: [String]
+        let status: String
+        var id: String { route + "|" + slot.rawValue }
+    }
+    // A local catalog is discovered from a loopback server in this process.
+    // Do not treat manual IDs or recents as evidence of a connection.
+    private static var localCatalogs: [String: [String: ModelInfo]] = [:]
+    static var knownLocalRoutes: [String] {
+        let stored = UserDefaults.standard.stringArray(forKey: "mars.connectedLocalRoutes.v1") ?? []
+        return Array(stored.filter { ModelRoute.localPort($0) != nil }.prefix(12))
+    }
+    private static func rememberLocalRoute(_ route: String) {
+        #if !MARS_RUNNER_TEST && !MARS_UI_TEST
+        let routes = [route] + knownLocalRoutes.filter { $0 != route }
+        UserDefaults.standard.set(Array(routes.prefix(12)), forKey: "mars.connectedLocalRoutes.v1")
+        #endif
+    }
+    private static var cloudCatalogs: [ProviderAccount: Snapshot] = [:]
+    private static func knownSnapshot(_ account: ProviderAccount) -> Snapshot? {
+        if let snapshot = cloudCatalogs[account], let key = Credentials.get(account.address),
+           snapshot.binding == Snapshot.digest(key) { return snapshot }
+        return Snapshot.read(account)
+    }
+    static func connectedCatalogs(addresses: Set<String>, routes: [String]) -> [ConnectedCatalog] {
+        var result = localCatalogs.keys.sorted().compactMap { route -> ConnectedCatalog? in
+            guard let entries = localCatalogs[route], !entries.isEmpty else { return nil }
+            return ConnectedCatalog(route: route, slot: .primary, models: entries.keys.sorted(), status: "Listed this session")
+        }
+        // Metadata can fail independently of a specific account read.
+        // Probe known configured addresses without sending network requests.
+        var accounts = Set(ProviderAccount.grouped(Array(addresses)).flatMap { $0.1 })
+        accounts.formUnion(cloudCatalogs.keys)
+        if addresses.isEmpty {
+            for route in routes {
+                for slot in ProviderAccount.Slot.allCases {
+                    if let account = ProviderAccount(route, slot: slot) { accounts.insert(account) }
+                }
+            }
+        }
+        for account in accounts.sorted(by: { $0.address < $1.address }) {
+            guard let snapshot = knownSnapshot(account), !snapshot.records.isEmpty else { continue }
+            result.append(ConnectedCatalog(route: account.provider, slot: account.slot,
+                models: snapshot.records.keys.sorted(), status: "Authenticated catalog · refresh to check access"))
+        }
+        return result
+    }
     func restoreModels(_ provider: String) {
         guard !active else { return }
         clearCatalog()
-        guard let account = ProviderAccount(provider, slot: slot), let snapshot = Snapshot.read(account) else { return }
+        if let entries = Self.localCatalogs[provider], ModelRoute.localPort(provider) != nil {
+            catalogRoute = provider
+            modelInfo = entries
+            models = entries.keys.sorted()
+            catalogStatus = "Listed this session · refresh to check access"
+            return
+        }
+        guard let account = ProviderAccount(provider, slot: slot), let snapshot = Self.knownSnapshot(account) else { return }
         catalogAccount = account
         catalogRoute = provider
         catalogBinding = snapshot.binding
@@ -417,6 +488,7 @@ final class Runner: ObservableObject {
             }
             catalogAccount = account
             catalogBinding = binding
+            Self.cloudCatalogs[account] = Snapshot(binding: Snapshot.digest(token), records: filtered, fetched: Date())
             let persisted = Snapshot.save(filtered, for: account, token: token)
             catalogStatus = (candidate == nil ? "" : "Key saved. ") +
                 (account.provider == "openrouter" ? "Key checked. " : "Catalog received. ") +
@@ -449,6 +521,20 @@ final class Runner: ObservableObject {
         }
     }
 
+    struct UploadedFile: Identifiable {
+        let id = UUID()
+        let name: String
+        let kind: String
+        let bytes: Int
+    }
+    // Session-only inventory of accepted attachments. Do not persist raw
+    // contents, paths, or filenames outside encrypted conversation storage.
+    @Published private(set) var uploadedFiles: [UploadedFile] = []
+    private func recordUpload(_ name: String, kind: String, bytes: Int) {
+        guard !name.isEmpty, name.utf8.count <= 255, !name.contains("/") else { return }
+        uploadedFiles.append(UploadedFile(name: name, kind: kind, bytes: bytes))
+        if uploadedFiles.count > 128 { uploadedFiles.removeFirst(uploadedFiles.count - 128) }
+    }
     @Published private(set) var copies: [String] = []
     var attachment: String? { copies.isEmpty ? nil : copies.joined(separator: "\n\n") }
 
@@ -624,12 +710,18 @@ final class Runner: ObservableObject {
             return
         }
         let auxiliary = args.first == "db" && ["timeline", "sessions", "draft-state"].contains(args.dropFirst(3).first ?? "")
+        if auxiliary && vaultIssue != nil { return }
         if !auxiliary { errorText = ""; usage = ""; contextEstimate = ""; providerFailure = nil }
         let discovering = args.first == "models"
         let protocolV2 = ["chat", "ask", "agent"].contains(args.first ?? "")
         if args.first == "preview" { codePreview = nil }
         if args.first == "attachment" { clearAttachment() }
-        if discovering { clearCatalog() }
+        if discovering {
+            clearCatalog()
+            if args.count > 1, ModelRoute.localPort(args[1]) != nil {
+                Self.localCatalogs.removeValue(forKey: args[1])
+            }
+        }
         if op_isAgent(args), !images.isEmpty {
             errorText = "Images are not sent to agent runs."
             return
@@ -713,8 +805,8 @@ final class Runner: ObservableObject {
                 }
             }
             guard var bytes = VaultKey.read(create: allowNewKey) else {
-                errorText = VaultKey.unavailable
-                output = errorText
+                reportVaultIssue(VaultKey.unavailable)
+                if !auxiliary { errorText = VaultKey.unavailable }
                 return
             }
             flags.append("--vault")
@@ -918,6 +1010,7 @@ final class Runner: ObservableObject {
                 lastStream = process.terminationStatus == 0 && !data.isEmpty
                     ? ModelRoute.entry(route, selectedModel, slot) : nil
             }
+            if stored && process.terminationStatus == 0 { retryVault() }
             let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || (op == "image" || op == "document") || op == "agent"
                 || (op == "db" && args.dropFirst(3).first == "find")
             output = structured ? "" : String(decoding: data, as: UTF8.self)
@@ -937,7 +1030,14 @@ final class Runner: ObservableObject {
                 } else {
                     detail = String(decoding: status, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 }
-                output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail)
+                if stored && Self.isVaultFailure(detail) {
+                    reportVaultIssue(detail)
+                    // Storage failures belong to recovery controls, never the
+                    // conversation transcript or a second toast.
+                    output = ""
+                    return
+                }
+                if !auxiliary { output += "\n" + (detail.isEmpty ? "Stopped or failed." : detail) }
                 if op == "db", args.count == 7, ["recover", "discard"].contains(args[3]) {
                     errorText = "Could not update this draft. It may have changed in another window. Review it again."
                     resetDraft()
@@ -964,6 +1064,9 @@ final class Runner: ObservableObject {
                     return
                 }
                 copies += batch
+                for (path, copy) in zip(args.dropFirst(), batch) {
+                    recordUpload((path as NSString).lastPathComponent, kind: "Reviewed text", bytes: copy.utf8.count)
+                }
                 output = ""
             } else if op == "attachment" {
                 if let copy = try? JSONDecoder().decode(String.self, from: data) {
@@ -995,6 +1098,7 @@ final class Runner: ObservableObject {
                     }
                 }
                 stagedImages.append(StagedImage(name: result.name, mime: result.mime, data: raw))
+                recordUpload(result.name, kind: result.mime == "application/pdf" ? "PDF" : "Image", bytes: raw.count)
                 output = ""
             } else if op == "local-catalog" {
                 catalog = try? JSONDecoder().decode(LocalCatalog.self, from: data)
@@ -1110,7 +1214,13 @@ final class Runner: ObservableObject {
                 if errorText.isEmpty {
                     if models.isEmpty {
                         errorText = "Connected, but no usable models were returned. Load a model or check account access."
-                    } else { catalogRoute = args[1] }
+                    } else {
+                        catalogRoute = args[1]
+                        if args.last == "details", ModelRoute.localPort(args[1]) != nil {
+                            Self.localCatalogs[args[1]] = modelInfo
+                            Self.rememberLocalRoute(args[1])
+                        }
+                    }
                 }
             }
 

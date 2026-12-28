@@ -14,7 +14,7 @@ extension Workspace {
     var marsianDB: [String] { ["db", vault, "marsian"] }
 
     func loadMarsian() {
-        guard vaultExists, !assistant.active else { return }
+        guard vaultExists, assistant.vaultIssue == nil, !assistant.active else { return }
         marsianMemoriesPending = true
         assistant.run(marsianDB + ["timeline", "marsian-main", String(Int64.max)])
     }
@@ -28,7 +28,7 @@ extension Workspace {
     }
 
     func sendMarsian() {
-        guard !assistant.active, vaultExists,
+        guard !assistant.active, vaultExists, assistant.vaultIssue == nil,
               !marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let (route, mid, slot) = marsianRoute()
         guard ModelRoute.validModel(mid), local.contains(route) || remote.contains(route) else {
@@ -200,7 +200,10 @@ extension Workspace {
                 }
                 marsianComposer.padding(.bottom, 14)
             }
-            if !assistant.errorText.isEmpty {
+            if assistant.vaultIssue != nil {
+                storageRecovery(assistant) { loadMarsian() }.frame(maxWidth: DesignTokens.composerWidth)
+            }
+            if !assistant.errorText.isEmpty && !Runner.isVaultFailure(assistant.errorText) {
                 HStack(spacing: 8) {
                     Text(assistant.errorText).font(.callout).foregroundColor(DesignTokens.error).fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -217,6 +220,7 @@ extension Workspace {
                 marsianInstructions = instructions.value
             }
             guard !assistant.active else { return }
+            if assistant.vaultIssue != nil { marsianMemoriesPending = false; marsianReload = false; return }
             if marsianMemoriesPending {
                 marsianMemoriesPending = false
                 assistant.run(marsianDB + ["memories"])

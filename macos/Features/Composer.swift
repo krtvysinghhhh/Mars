@@ -186,7 +186,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 Button { showModels = true } label: {
                     if selectedModel.isEmpty {
                         HStack(spacing: 6) {
-                            Image(systemName: "link")
+                            Image(systemName: "key.horizontal")
                             Text("Connect a model").font(.callout.weight(.semibold))
                         }
                         .foregroundColor(DesignTokens.onInk)
@@ -271,7 +271,7 @@ struct EmptyConversationView<ComposerContent: View>: View {
             VStack(spacing: 12) {
                 Spacer(minLength: 8)
                 Text("Welcome")
-                    .font(.system(size: min(36, max(28, geometry.size.width * 0.045)), weight: .medium, design: .default))
+                    .font(.system(.largeTitle, weight: .medium))
                     .tracking(-0.8)
                     .foregroundStyle(Color.primary.opacity(0.85))
                     .multilineTextAlignment(.center).lineLimit(1).minimumScaleFactor(0.8)

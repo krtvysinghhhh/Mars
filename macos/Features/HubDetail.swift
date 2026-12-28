@@ -45,12 +45,65 @@ struct HubSidecar: Decodable {
     let size: Int64
 }
 
+// Match the core hub estimate: weight bytes, approximate KV cache at 4096
+// tokens, and a 1.2 GB reserve. This is a screening estimate, not inference.
+struct HubFit {
+    let symbol: String
+    let label: String
+    let estimate: UInt64?
+    static func assess(size: Int64?, memory: UInt64, disk: UInt64?) -> HubFit {
+        guard let size, size > 0, memory > 0 else {
+            return HubFit(symbol: "questionmark.circle", label: "Fit unknown", estimate: nil)
+        }
+        let weights = UInt64(size)
+        let estimate = weights + 1_200_000_000 + 4096 * (weights > 20_000_000_000 ? 196_608 : 98_304)
+        let ratio = Double(estimate) / Double(memory)
+        if let disk, weights > disk {
+            return HubFit(symbol: "xmark.circle", label: "Not enough disk", estimate: estimate)
+        }
+        if disk == nil {
+            return HubFit(symbol: "questionmark.circle", label: "Disk unknown", estimate: estimate)
+        }
+        if ratio <= 0.75 {
+            return HubFit(symbol: "checkmark.circle", label: ratio <= 0.55 ? "Recommended" : "Likely fits", estimate: estimate)
+        }
+        return HubFit(symbol: "xmark.circle", label: ratio <= 0.95 ? "Limited headroom" : "Too large for RAM", estimate: estimate)
+    }
+}
+
 struct HubDetailView: View {
     let detail: HubDetail
-    let compatText: String
+    let memory: UInt64
+    let disk: UInt64?
     let busy: Bool
-    var onCompat: (HubFile) -> Void
     var onDownload: (HubFile) -> Void
+    @ViewState private var pendingFile: HubFile? = nil
+    private func bytes(_ value: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .memory)
+    }
+    private func fileRow(_ file: HubFile) -> some View {
+        let fit = HubFit.assess(size: file.size, memory: memory, disk: disk)
+        let estimated = fit.estimate.map { "Estimated RAM: " + bytes($0) }
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: file.name).lineLimit(1).truncationMode(.middle).help(file.name)
+            HStack {
+                if let size = file.size, size > 0 {
+                    Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                } else { Text("Size unknown") }
+                Spacer()
+                Label(fit.label, systemImage: fit.symbol)
+            }.font(.caption).foregroundColor(DesignTokens.secondaryText)
+            HStack {
+                if let estimated {
+                    Text(verbatim: estimated).font(.caption2).foregroundColor(DesignTokens.secondaryText)
+                }
+                Spacer()
+                Button("Download") { pendingFile = file }
+                    .disabled(busy || file.sha256 == nil || (file.size ?? 0) <= 0)
+                    .help(file.sha256 == nil ? "Verified SHA-256 unavailable" : "Download and verify this file")
+            }
+        }.padding(.vertical, 5)
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(detail.id ?? "Unknown").font(.headline).lineLimit(2)
@@ -62,30 +115,35 @@ struct HubDetailView: View {
             if let pipeline = detail.pipeline {
                 LabeledContent("Pipeline", value: pipeline)
             }
-            if !compatText.isEmpty {
-                Text(compatText).font(.caption).textSelection(.enabled)
+            if let description = detail.description, !description.isEmpty {
+                Text(verbatim: String(description.prefix(400))).font(.caption)
+                    .foregroundColor(DesignTokens.secondaryText).lineLimit(3)
             }
             Divider()
+            Text("Your Mac · " + bytes(memory) + " RAM").font(.callout.weight(.medium))
+            Text("Estimated fit at 4,096 tokens. Format and architecture still need validation.")
+                .font(.caption).foregroundColor(DesignTokens.secondaryText)
             Text("GGUF files").font(.headline)
+            if (detail.files ?? []).isEmpty {
+                Text("No downloadable GGUF variants. Try a quantized model.")
+                    .font(.callout).foregroundColor(DesignTokens.secondaryText)
+            }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
+                LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(detail.files ?? []) { file in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(file.name).lineLimit(1).truncationMode(.middle)
-                                if let size = file.size {
-                                    Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
-                                        .font(.caption).foregroundColor(.secondary)
-                                }
-                            }
-                            Spacer()
-                            Button("Compatibility") { onCompat(file) }.disabled(file.size == nil)
-                            Button("Download") { onDownload(file) }
-                                .disabled(busy || file.sha256 == nil)
-                        }.padding(6)
+                        fileRow(file)
+                        Divider()
                     }
                 }
             }
         }.padding(12).obsidianPanel()
+        .confirmationDialog("Download model file?", isPresented: Binding(
+            get: { pendingFile != nil }, set: { if !$0 { pendingFile = nil } }),
+            titleVisibility: .visible, presenting: pendingFile) { file in
+                Button("Download") { onDownload(file); pendingFile = nil }
+                Button("Cancel", role: .cancel) { pendingFile = nil }
+            } message: { file in
+                Text(file.name + " · " + (file.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Unknown size"))
+            }
     }
 }
