@@ -115,6 +115,12 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
     let selectedModel: String
     @Binding var showModels: Bool
     let verified: Bool
+    let listed: Bool
+    private var connectionState: String {
+        if selectedModel.isEmpty { return "Choose model" }
+        if verified { return "Chat verified" }
+        return listed ? "Listed · untested" : "Not tested"
+    }
     @ViewBuilder var connection: () -> Connection
     @ViewBuilder var tools: () -> ToolsContent
     var body: some View {
@@ -167,14 +173,17 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 .accessibilityLabel("Tools")
                 .frame(width: 32, height: 32)
                 Button { showModels = true } label: {
-                    Image(systemName: verified ? "key.horizontal.fill" : "key.horizontal")
-                        .font(.system(size: 16, weight: .medium))
-                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                    HStack(spacing: 5) {
+                        Image(systemName: verified ? "checkmark.circle.fill" : "circle.dotted")
+                        Text(connectionState).font(.callout)
+                        Image(systemName: "chevron.down").font(.caption)
+                    }.frame(minHeight: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isActive)
                 .help(selectedModel.isEmpty ? "Connect a provider" : selectedModel)
                 .accessibilityLabel("Providers and models: \(selectedModel.isEmpty ? "Choose a model" : selectedModel)")
+                .accessibilityValue(connectionState)
                 .accessibilityIdentifier("mars.connection")
                 .popover(isPresented: $showModels, arrowEdge: .top) { connection() }
                 Spacer(minLength: 0)

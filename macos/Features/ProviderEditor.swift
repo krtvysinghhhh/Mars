@@ -52,50 +52,90 @@ struct ProviderEditor: View {
         revealModels = false
         status = result == errSecSuccess ? (value.isEmpty ? "Removed from this Mac." : "Saved in Keychain. Check the connection to load models.") : "Keychain error \(result)"
     }
+    @ViewState private var port = ""
+    @ViewState private var filter = ""
+    private var local: Bool { ModelRoute.localPort(provider) != nil }
+    private func testLocal() {
+        guard let route = ModelRoute.loopback(port), !runner.active else { return }
+        let selected = port == ModelRoute.localPort(provider) ? provider : route
+        if selected != provider { change(selected) }
+        runner.slot = .primary
+        revealModels = true
+        status = ""
+        filter = ""
+        runner.run(["models", selected, "details"])
+    }
+    private var localSetup: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Local server · 127.0.0.1").font(.headline)
+            Text("Start the server and enable its OpenAI-compatible API. You can enter a custom port.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("Port")
+                TextField("1–65535", text: $port)
+                    .accessibilityLabel("Local server port").frame(width: 90)
+                    .onSubmit(testLocal)
+                    .onChange(of: port) { _ in revealModels = false; status = "" }
+                Button("Test connection", action: testLocal)
+                    .disabled(ModelRoute.loopback(port) == nil).buttonStyle(.borderedProminent)
+            }
+            if ModelRoute.loopback(port) == nil {
+                Text("Enter a port from 1 to 65535 without leading zeros.").foregroundColor(DesignTokens.error)
+            }
+        }
+    }
+    @ViewBuilder private var credentials: some View {
+        if providers.contains(provider) {
+            Picker("Account", selection: $runner.slot) {
+                ForEach(ProviderAccount.Slot.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.onChange(of: runner.slot) { _ in
+                secret = ""
+                status = ""
+                revealModels = false
+                runner.restoreModels(provider)
+            }
+        }
+        SecureField("Paste API key", text: $secret)
+            .textFieldStyle(.roundedBorder)
+            .accessibilityLabel("Provider API key")
+            .onChange(of: secret) { value in
+                secretDestination = value.isEmpty || !providers.contains(provider) ? nil : provider
+                if !value.isEmpty { status = ""; revealModels = false }
+            }
+        if !secret.isEmpty && CredentialKind.classify(secret) == .invalid {
+            Text("Use an API key without whitespace or a URL. Session and admin tokens are unsupported.").font(.caption)
+        } else if CredentialKind.classify(secret) == .sharedGoogle {
+            Text("Google key format. Confirm it was issued for Gemini before connecting.").font(.caption)
+            if provider != "gemini" { Button("Choose Gemini") { change("gemini") } }
+        } else if CredentialKind.classify(secret) == .perplexity {
+            Text("Select your Perplexity API. Each route uses a separate saved key.").font(.caption)
+            HStack {
+                Button("Sonar") { change("perplexity") }
+                Button("Orchestrator") { change("perplexity-orchestrator") }
+            }
+        } else if ModelRoute.hint(secret) == "openai" {
+            HStack {
+                Button("Chat Completions") { change("openai") }
+                Button("Responses") { change("openai-responses") }
+            }
+        } else if let hint = ModelRoute.hint(secret), hint != provider {
+            Button("Use suggested provider · \(hint)") { change(hint) }
+        } else if !secret.isEmpty && ModelRoute.hint(secret) == nil {
+            Text("Select the provider manually. The key format is ambiguous.").font(.caption)
+        }
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SecureField("Paste API key", text: $secret)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Provider API key")
-                .onChange(of: secret) { value in
-                    secretDestination = value.isEmpty || !providers.contains(provider) ? nil : provider
-                    if !value.isEmpty { status = ""; revealModels = false }
-                }
-            if !secret.isEmpty && CredentialKind.classify(secret) == .invalid {
-                Text("Use an API key without whitespace or a URL. Session and admin tokens are unsupported.").font(.caption)
-            } else if CredentialKind.classify(secret) == .sharedGoogle {
-                Text("Google key format. Confirm it was issued for Gemini before connecting.").font(.caption)
-                if provider != "gemini" { Button("Choose Gemini") { change("gemini") } }
-            } else if CredentialKind.classify(secret) == .perplexity {
-                Text("Select your Perplexity API. Each route uses a separate saved key.").font(.caption)
-                HStack {
-                    Button("Sonar") { change("perplexity") }
-                    Button("Orchestrator") { change("perplexity-orchestrator") }
-                }
-            } else if ModelRoute.hint(secret) == "openai" {
-                HStack {
-                    Button("Chat Completions") { change("openai") }
-                    Button("Responses") { change("openai-responses") }
-                }
-            } else if let hint = ModelRoute.hint(secret), hint != provider {
-                Button("Use suggested provider · \(hint)") { change(hint) }
-            } else if !secret.isEmpty && ModelRoute.hint(secret) == nil {
-                Text("Select the provider manually. The key format is ambiguous.").font(.caption)
-            }
+        VStack(alignment: .leading, spacing: 12) {
             Picker("Provider", selection: target) {
-                if !providers.contains(provider) { Text("Choose a cloud provider").tag(provider) }
-                ForEach(providers, id: \.self) { Text($0).tag($0) }
-            }
-            if providers.contains(provider) {
-                Picker("Account", selection: $runner.slot) {
-                    ForEach(ProviderAccount.Slot.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.onChange(of: runner.slot) { _ in
-                    secret = ""
-                    status = ""
-                    revealModels = false
-                    runner.restoreModels(provider)
+                ForEach(["local","ollama","lmstudio"], id: \.self) { id in
+                    Text(ModelRoute.display(id)).tag(id)
                 }
+                if provider.hasPrefix("local:") { Text("Custom local server").tag(provider) }
+                if !local && !providers.contains(provider) { Text("Choose a provider").tag(provider) }
+                ForEach(providers, id: \.self) { Text(ModelRoute.display($0)).tag($0) }
             }
+            if local { localSetup }
+            else if providers.contains(provider) { credentials }
             DisclosureGroup("Custom OpenAI-compatible gateway") {
                 TextField("https://host.example/v1", text: $customBase)
                 Text("Enter a public HTTPS base ending in /v1. Do not include a secret. Saving a key remembers the base address in local preferences. Changing gateways clears the unsaved key.").font(.caption)
@@ -109,7 +149,7 @@ struct ProviderEditor: View {
             if providers.contains(provider) {
                 if secret.isEmpty {
                     HStack {
-                        Button("Check & list models") {
+                        Button("Test connection") {
                             status = ""
                             revealModels = true
                             if provider == "opencode" {
@@ -120,6 +160,8 @@ struct ProviderEditor: View {
                             runner.restoreModels(provider)
                             revealModels = true
                         }
+                    }
+                    HStack {
                         Button("Authorize…") {
                             guard let account = ProviderAccount(provider, slot: runner.slot) else { return }
                             Task {
@@ -133,7 +175,7 @@ struct ProviderEditor: View {
                 } else {
                     HStack {
                         if provider != "opencode" {
-                            Button("Connect…") { connecting = true }.buttonStyle(.borderedProminent)
+                            Button("Test and save…") { connecting = true }.buttonStyle(.borderedProminent)
                         }
                         Button("Save offline…") { saving = true }
                     }.disabled(!CredentialKind.classify(secret).permits(provider))
@@ -151,9 +193,9 @@ struct ProviderEditor: View {
             if !status.isEmpty { Text(status).font(.callout) }
             if revealModels {
                 if runner.active {
-                    ProgressView().controlSize(.small)
+                    ProgressView("Testing connection…").controlSize(.small)
                 } else if !runner.errorText.isEmpty {
-                    Text(runner.errorText).foregroundColor(.red)
+                    Text(runner.errorText).foregroundColor(DesignTokens.error).fixedSize(horizontal: false, vertical: true)
                 } else if runner.models.isEmpty {
                     Text("No eligible models returned.")
                 } else {
@@ -163,11 +205,14 @@ struct ProviderEditor: View {
                     }
                     Text(runner.catalogStatus).font(.caption)
                     Text("\(runner.models.count) discovered models").font(.caption)
+                    TextField("Filter models", text: $filter).textFieldStyle(.roundedBorder)
+                    let matches = runner.models.filter { filter.isEmpty || $0.localizedCaseInsensitiveContains(filter) }
+                    if matches.isEmpty { Text("No matching models. Try another filter.") }
                     ScrollView {
                         LazyVStack(alignment: .leading) {
-                            ForEach(runner.models, id: \.self) { id in
+                            ForEach(matches, id: \.self) { id in
                                 HStack {
-                                    Text(verbatim: id).textSelection(.enabled)
+                                    Text(verbatim: id).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                     Spacer()
                                     Button("Use") {
                                         guard runner.canUseCatalog(provider) else {
@@ -183,7 +228,7 @@ struct ProviderEditor: View {
                                 }
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(maxHeight: 110)
+                    }.frame(height: min(224, CGFloat(max(1, matches.count)) * 40 + 12))
                 }
             }
         }
@@ -210,7 +255,11 @@ struct ProviderEditor: View {
         .confirmationDialog("Remove the \(runner.slot.rawValue) key for \(provider) from this Mac?", isPresented: $removing) {
             Button("Remove local key", role: .destructive) { write("") }
         }
+        .onAppear { port = ModelRoute.localPort(provider) ?? "" }
         .onChange(of: provider) { name in
+            filter = ""
+            port = ModelRoute.localPort(name) ?? ""
+            if name.hasPrefix("local:") && (runner.active || runner.catalogRoute == name) { return }
             if !secret.isEmpty {
                 let kind = CredentialKind.classify(secret)
                 if kind != .ambiguous && kind.permits(name) { secretDestination = name }

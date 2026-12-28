@@ -146,7 +146,6 @@ struct Workspace: View {
     @ViewState var confirmMLX = false
     @ViewState var requestMetal = false
     @ViewState var confirmLocal = false
-    @ViewState var serverPort = ""
     var local: [String] {
         ["local", "ollama", "lmstudio"] + (provider.hasPrefix("local:") ? [provider] : [])
     }
@@ -250,7 +249,7 @@ struct Workspace: View {
                 HStack {
                     Text("Providers & Accounts").font(DesignTokens.heading)
                     Spacer()
-                    Button("Done") { manageConnection = false }.disabled(discovery.active)
+                    Button("Done") { manageConnection = false }.keyboardShortcut(.cancelAction).disabled(discovery.active)
                 }
                 ScrollView {
                     ProviderEditor(runner: discovery, provider: $destination, useModel: { id in
@@ -262,7 +261,7 @@ struct Workspace: View {
                              destination: URL(string: "https://openrouter.ai/settings/keys")!)
                     }
                 }
-            }.padding(22).frame(width: 580, height: 460)
+            }.padding(22).frame(width: 640, height: 520)
                 .interactiveDismissDisabled(discovery.active)
         }
         .sheet(isPresented: $onboarding) { onboardingView }
@@ -846,7 +845,7 @@ struct Workspace: View {
     }
     func pickModel(_ id: String) {
         guard !runner.active, !discovery.active, discovery.models.contains(id),
-              ModelRoute.validModel(id), local.contains(destination) || destination == "opencode" ||
+              ModelRoute.validModel(id), ModelRoute.localPort(destination) != nil || destination == "opencode" ||
               (discovery.catalogAccount != nil &&
                discovery.catalogAccount == ProviderAccount(destination, slot: discovery.slot))
         else { return }
@@ -979,7 +978,7 @@ struct Workspace: View {
             } else {
                 if switching || destination.isEmpty {
                     providerChooser
-                    keyEntry
+                    Text("Choose a provider to enter a key or test a local port.").font(.callout)
                 } else {
                     HStack {
                         Text(verbatim: ModelRoute.display(destination)).font(.headline).lineLimit(1)
@@ -994,14 +993,14 @@ struct Workspace: View {
                             modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter)
                         })
                     } else if local.contains(destination) {
-                        Button("Load local models") { connect(nil) }
+                        Button("Test connection") { connect(nil) }
                     } else { keyEntry }
                 }
                 if !discovery.errorText.isEmpty {
                     Text(discovery.errorText).font(.caption).foregroundColor(DesignTokens.error)
                 }
                 if !authorization.error.isEmpty { Text(authorization.error).font(.caption) }
-                Button("Manage connection…") {
+                Button("Provider setup and custom port…") {
                     showModelPopover = false
                     manageConnection = true
                 }.buttonStyle(.link)
@@ -1339,6 +1338,7 @@ struct Workspace: View {
                          onAttach: attachText, onImage: chooseImage,
                          selectedModel: model.isEmpty ? "" : ModelRoute.display(provider) + " · " + model,
                          showModels: $showModelPopover, verified: runner.verifiedSelection(provider, model),
+                         listed: runner.canUseCatalog(provider) && runner.models.contains(model),
                          connection: { modelPopover }, tools: { toolsMenuContent })
             .dropDestination(for: URL.self) { urls, _ in
                 guard !runner.active, !urls.isEmpty else { return false }
@@ -1702,20 +1702,6 @@ struct Workspace: View {
                 Text("General").font(.headline)
                 GeneralPreferences()
                 DisclosureGroup("Appearance") { ThemeEditor().padding(.vertical, 10) }
-                HStack {
-                    Text("Local server · 127.0.0.1")
-                    TextField("Port", text: $serverPort)
-                    Button("Load models") {
-                        guard let route = ModelRoute.loopback(serverPort) else { return }
-                        selectProvider(route)
-                        runner.run(["models", route, "details"])
-                    }.disabled(runner.active || ModelRoute.loopback(serverPort) == nil)
-                }
-                if local.contains(provider) {
-                    ForEach(runner.models, id: \.self) { id in
-                        Button(id) { model = id; section = "Chat" }
-                    }
-                }
                 Divider()
                 Text("Provider").font(.headline)
                 ProviderEditor(runner: runner, provider: providerSelection, useModel: { id in model = id; showModelPopover = false })
