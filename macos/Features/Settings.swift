@@ -36,13 +36,19 @@ struct SettingsView: View {
     @ViewState private var project = "personal"
     @ViewState private var showPermissions = false
     @AppStorage("activeVault") private var vaultName = "history.mars"
-    @AppStorage("agentWorkspace") private var agentFolder = ""
+    @ViewState private var search = ""
     @AppStorage("mars.agent.localReadGrant") private var savedReadGrant = ""
     @AppStorage("mars.favoriteModels") private var favorites = ""
     @ObservedObject private var theme = MarsTheme.shared
     @ObservedObject private var textSettings = TextSettings.shared
     private let pages = ["General", "Local Account", "Account", "Appearance", "Providers & Accounts", "Models", "Local Inference",
                          "Agent & Tools", "MCP", "Memory", "Privacy & Data", "Shortcuts", "Diagnostics", "About"]
+    private var matches: [String] {
+        let keywords = ["General":"tokens context history output", "Appearance":"theme font color",
+                        "Providers & Accounts":"model key connection endpoint", "Agent & Tools":"folder approvals read workspace",
+                        "MCP":"server permissions", "Privacy & Data":"vault backup export restore storage"]
+        return pages.filter { search.isEmpty || ($0 + " " + (keywords[$0] ?? "")).localizedCaseInsensitiveContains(search) }
+    }
     private var database: [String] {
         let name = Workspace.validVault(vaultName) ? vaultName : "history.mars"
         return ["db", home.appendingPathComponent(name).path, project]
@@ -51,7 +57,9 @@ struct SettingsView: View {
         HStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
-                ForEach(pages, id: \.self) { title in
+                TextField("Search settings", text: $search).accessibilityLabel("Search settings")
+                if matches.isEmpty { Text("No matching settings").foregroundColor(.secondary) }
+                ForEach(matches, id: \.self) { title in
                     Button { page = title } label: {
                         Text(title).frame(maxWidth: .infinity, alignment: .leading).padding(8)
                             .background(page == title ? theme.accent.opacity(0.15) : .clear,
@@ -64,6 +72,9 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(page).font(DesignTokens.heading)
+                    Text(["Memory","MCP"].contains(page) ? "Project settings" :
+                         page == "Providers & Accounts" ? "Provider and account" : "This Mac")
+                        .font(.callout).foregroundColor(.secondary)
                     settingsContent
                         .fixedSize(horizontal: false, vertical: true)
                 }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
@@ -100,9 +111,9 @@ struct SettingsView: View {
                 }
             }
         case "Agent & Tools":
-            Text(agentFolder.isEmpty ? "No workspace authorized" : agentFolder).textSelection(.enabled)
-            Button("Clear workspace access") { agentFolder = ""; savedReadGrant = "" }.disabled(agentFolder.isEmpty && savedReadGrant.isEmpty)
-            Text("Clearing access blocks future approvals. Stop active work in its window.")
+            Text("Choose a project folder from the chat tools menu. The active folder belongs to that window. Saved folders are stored in the project vault.")
+            Button("Revoke remembered local reads") { savedReadGrant = "" }.disabled(savedReadGrant.isEmpty)
+            Text("Session grants are separate. Revoke those in the active agent panel.")
         case "Memory", "MCP":
             TextField("Project", text: $project)
                 .disabled(runner.active).onChange(of: project) { _ in runner.preferences = []; runner.output = "" }

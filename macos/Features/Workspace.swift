@@ -143,7 +143,16 @@ struct Workspace: View {
     @ViewState var agentCalls = 12
     @ViewState var sessionReadGrant = ""
     @ViewState var restoring: Runner.Activity?
-    @AppStorage("agentWorkspace") var agentFolder = ""
+    // A folder chosen in another project or window is never implicit consent.
+    @ViewState var showUsage = false
+    @ViewState var showHandoff = false
+    @ViewState var showSchedules = false
+    @ViewState var showFileCommands = false
+    @ViewState var showFolders = false
+    @ViewState var agentFolder = ""
+    @ViewState var projectExcerpt: ProjectExcerpt?
+    @ViewState var showProjectContext = false
+    @ViewState var inspectExcerpt = false
     @AppStorage("mars.agent.localReadGrant") var savedReadGrant = ""
     struct ReviewedSend: Equatable {
         let scope: [String]
@@ -156,6 +165,7 @@ struct Workspace: View {
     @ViewState var confirmRemoval = false
     @ViewState var projectEntry = ""
     @ViewState var cancelTask: Int64?
+    @ViewState var taskDependency = ""
     @ViewState var taskScheduled = false
     @ViewState var taskDate = Date()
     @ViewState var taskPriority = 0
@@ -264,6 +274,48 @@ struct Workspace: View {
             if !discovery.active { refreshConnectedCatalogs() }
         }
         .sheet(isPresented: $reviewFiles) { fileReview }
+        .sheet(isPresented: $showUsage) { UsagePanel(runner: runner, project: project) }
+        .sheet(isPresented: $showSchedules) {
+            ProjectSchedules(database: db, clock: false, composer: $input).id(db)
+        }
+        .sheet(isPresented: $showHandoff) {
+            let scope = db + [session,provider,model,runner.slot.rawValue]
+            Handoff(destination: ModelRoute.display(provider) + " · " + model + " · " + runner.slot.rawValue,
+                    messages: runner.timeline) { copy in
+                guard scope == db + [session,provider,model,runner.slot.rawValue], !runner.active else { return }
+                mode = .prompt
+                agentMode = false
+                projectExcerpt = copy
+                consent = nil
+                reviewedSend = nil
+            }.id(scope)
+        }
+        .sheet(isPresented: $showFileCommands) {
+            FileCommands(database: db, session: session, folder: agentFolder).id(db + [session,agentFolder])
+        }
+        .sheet(isPresented: $showFolders) {
+            let scope = db
+            DesktopFolders(database: scope, current: agentFolder) { path in
+                guard db == scope, !runner.active else { return }
+                agentFolder = path
+                consent = nil
+            }.id(scope)
+        }
+        .sheet(isPresented: $showProjectContext) {
+            let scope = [vault,project,session,agentFolder]
+            ProjectContextSheet(database: db, session: session, folder: agentFolder, prompt: input) { copy in
+                guard scope == [vault,project,session,agentFolder] else { return }
+                projectExcerpt = copy
+                consent = nil
+            }.id(scope)
+        }
+        .sheet(isPresented: $inspectExcerpt) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Included project context").font(.headline)
+                ScrollView { Text(verbatim: projectExcerpt?.prompt ?? "").textSelection(.enabled).font(DesignTokens.mono) }
+                Button("Done") { inspectExcerpt = false }.keyboardShortcut(.defaultAction)
+            }.padding(20).frame(width: 560, height: 400)
+        }
         .sheet(isPresented: $showShareChat) { ShareChatSheet(messages: runner.timeline) }
         .sheet(isPresented: $manageConnection) {
             VStack(alignment: .leading) {
@@ -310,7 +362,7 @@ struct Workspace: View {
             }
         }
         .onChange(of: section) { _ in
-            input = ""; field = ""; consent = nil
+            input = ""; field = ""; consent = nil; projectExcerpt = nil; reviewedSend = nil
             runner.catalog = nil
             runner.preferences = []
             runner.codePreview = nil
@@ -321,7 +373,20 @@ struct Workspace: View {
             if section == "Chat" && !runner.active { loadConversation() }
             if section == "Marsian" && !assistant.active { loadMarsian() }
         }
+        .task(id: runner.sessions.map { $0.wake }) {
+            let now = Date().timeIntervalSince1970
+            if let next = runner.sessions.map({ Double($0.wake) }).filter({ $0 > now }).min() {
+                do { try await Task.sleep(nanoseconds: UInt64(min(86401, next-now+1)*1_000_000_000)) }
+                catch { return }
+                if runner.active { pendingSessions = true } else { loadSessions() }
+            }
+        }
+        .onChange(of: runner.slot.rawValue) { _ in
+            if projectExcerpt?.kind == "handoff" { projectExcerpt = nil }
+            consent = nil; reviewedSend = nil
+        }
         .onChange(of: [provider, model, project, session]) { _ in
+            projectExcerpt = nil; reviewedSend = nil; showProjectContext = false
             runner.reasoningEffort = ""
             runner.clearAttachment()
             runner.usage = ""
@@ -338,13 +403,18 @@ struct Workspace: View {
         }
         .onChange(of: session) { _ in
             runner.clearAgent()
+            readOnlyAgent = true; useInstructions = false; projectExcerpt = nil
             sessionReadGrant = ""
             followLatest = followDefault
             runner.resetDraft()
             runner.errorText = ""
             if section == "Chat" { loadConversation() }
         }
+        .onChange(of: agentFolder) { _ in
+            projectExcerpt = nil; reviewedSend = nil; consent = nil; useInstructions = false; sessionReadGrant = ""
+        }
         .onChange(of: project) { _ in
+            agentFolder = ""; agentMode = false; readOnlyAgent = true; projectExcerpt = nil
             runner.resetScope()
             queuedPrompt = nil
             reloadScope = runner.active
@@ -352,12 +422,14 @@ struct Workspace: View {
             searchTerm = ""
             field = ""
             cancelTask = nil
+            taskDependency = ""
             taskScheduled = false
             taskPriority = 0
             didAutoSelect = false
             session = "chat-" + UUID().uuidString
         }
         .onChange(of: activeVault) { _ in
+            agentFolder = ""; agentMode = false; readOnlyAgent = true; projectExcerpt = nil
             didAutoSelect = false
             searchTerm = ""
             field = ""
@@ -379,6 +451,11 @@ struct Workspace: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .marsSessionRemoved)) { notice in
             sessionRemoved(notice)
+        }
+        .background {
+            if vaultExists && runner.vaultIssue == nil && db != marsianDB {
+                ProjectSchedules(database: db, clock: true, composer: $input).id(db)
+            }
         }
         .background(ScheduleClock(database: marsianDB, enabled: marsianBackgroundOptIn && vaultExists).id(vault))
         .onReceive(NotificationCenter.default.publisher(for: .marsVaultReady)) { _ in
@@ -426,7 +503,7 @@ struct Workspace: View {
             // is active; the remaining loads drain on later completions.
             if !didAutoSelect, pendingDraft, !runner.active, input.isEmpty,
                !runner.sessions.contains(where: { $0.id == session }),
-               let latest = runner.sessions.first(where: { !$0.archived && $0.messages > 0 }) {
+               let latest = runner.sessions.first(where: { !$0.archived && !$0.deferred && $0.messages > 0 }) {
                 didAutoSelect = true
                 pendingSessions = false
                 pendingDraft = false
@@ -729,8 +806,9 @@ struct Workspace: View {
         }
     }
     func conversationList(compact: Bool = false) -> some View {
-        let pinned = runner.sessions.filter { $0.pinned && !$0.archived }
-        let active = runner.sessions.filter { !$0.pinned && !$0.archived }
+        let pinned = runner.sessions.filter { $0.pinned && !$0.archived && !$0.deferred }
+        let active = runner.sessions.filter { !$0.pinned && !$0.archived && !$0.deferred }
+        let later = runner.sessions.filter { !$0.archived && $0.deferred }
         let archived = runner.sessions.filter { $0.archived }
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 3) {
@@ -741,6 +819,15 @@ struct Workspace: View {
                 if !active.isEmpty {
                     if !compact { Text("Conversations").font(.caption.weight(.semibold)).foregroundColor(.secondary) }
                     ForEach(active) { item in sessionRow(item, compact: compact) }
+                }
+                if !compact && !later.isEmpty {
+                    DisclosureGroup("Later and settled (\(later.count))") {
+                        ForEach(later) { item in
+                            sessionRow(item)
+                            if item.wake == -1 { Text("Settled").font(.caption) }
+                            else { Text(Date(timeIntervalSince1970: Double(item.wake)), style: .relative).font(.caption) }
+                        }
+                    }
                 }
                 if !compact && !archived.isEmpty {
                     DisclosureGroup("Archived", isExpanded: $showArchived) {
@@ -759,6 +846,15 @@ struct Workspace: View {
             }
             Button(item.archived ? "Unarchive" : "Archive") {
                 runner.run(db + ["flags", item.id, item.pinned ? "true" : "false", item.archived ? "false" : "true"])
+            }
+            if item.deferred {
+                Button("Return to conversations") { runner.run(db + ["focus",item.id,"wake"]) }
+            } else if !item.archived {
+                Button("Settle") { runner.run(db + ["focus",item.id,"settle"]) }
+                Menu("Snooze") {
+                    Button("One hour") { runner.run(db + ["focus",item.id,"hour"]) }
+                    Button("24 hours") { runner.run(db + ["focus",item.id,"day"]) }
+                }
             }
             Button("Rename…") {
                 renameTarget = item.id
@@ -863,6 +959,9 @@ struct Workspace: View {
                 .font(.system(.callout, weight: .semibold)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
         } trailing: {
+            if agentMode {
+                Text(readOnlyAgent ? "Plan" : "Build").font(.body.weight(.medium))
+            }
             if !runner.usage.isEmpty {
                 Text(runner.usage).font(.system(.subheadline)).foregroundColor(DesignTokens.mutedText)
             }
@@ -1396,7 +1495,7 @@ struct Workspace: View {
         input = ""
         switch action {
         case "/model": performCommand("Choose model")
-        case "/agent": agentMode = true
+        case "/agent": mode = .prompt; agentMode = true
         case "/search": revealSearch()
         case "/commands": showPalette = true
         case "@history", "/history": mode = .history
@@ -1522,9 +1621,15 @@ struct Workspace: View {
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
-            if agentMode { agentPanel }
+            if agentMode || projectExcerpt != nil || contextIssue != nil {
+                projectContextBar
+            }
+            if let issue = contextIssue {
+                Text(issue).font(.callout).foregroundColor(DesignTokens.error)
+            }
+            if agentMode && (runner.agent?.pending.isEmpty ?? true) { agentPanel }
             if let report = runner.agent, !report.pending.isEmpty { approvalPanel(report) }
-            if let report = runner.agent, report.state == "running", report.pending.isEmpty {
+            if !runner.active, let report = runner.agent, report.state == "running", report.pending.isEmpty {
                 HStack {
                     Text("Agent run \(report.run) was interrupted.").font(.system(.subheadline))
                     Spacer()
@@ -1574,9 +1679,39 @@ struct Workspace: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
     }
+    var projectPrompt: String {
+        input + (projectExcerpt.map { "\n\n" + $0.prompt } ?? "")
+    }
+    var contextIssue: String? {
+        if projectExcerpt?.kind == "handoff" && (mode != .prompt || agentMode || runner.attachment != nil || !runner.stagedImages.isEmpty) {
+            return "Use prompt-only chat without other attachments for a handoff."
+        }
+        if projectPrompt.utf8.count > 262144 { return "Shorten the prompt and project context to 256 KiB." }
+        if agentMode && (runner.attachment != nil || !runner.stagedImages.isEmpty) {
+            return "Remove attachments or turn off the coding agent. Use Project context for code."
+        }
+        return ProjectExcerpt.issue(input, copy: projectExcerpt)
+    }
+    var projectContextBar: some View {
+        HStack(spacing: 8) {
+            if let copy = projectExcerpt {
+                Text(verbatim: copy.label).lineLimit(1).truncationMode(.middle)
+                Text("\(copy.text.utf8.count) B" + (copy.limited ? " · Limited" : ""))
+                Button("Review") { inspectExcerpt = true }
+                Button("Remove") { projectExcerpt = nil; consent = nil }
+            } else if agentFolder.isEmpty {
+                Text("Choose a project folder to preview references.").foregroundColor(.secondary)
+                if !agentMode { Button("Choose folder…") { chooseAgentFolder() } }
+            } else {
+                Button("Project context…") { showProjectContext = true }.disabled(!vaultExists || runner.vaultIssue != nil)
+                Text("Use @file:path or @folder:path on its own line.").foregroundColor(.secondary)
+            }
+            Spacer(minLength: 0)
+        }.font(.callout).disabled(runner.active).frame(maxWidth: DesignTokens.composerWidth)
+    }
     var canSend: Bool {
         !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && input.utf8.count <= 262144 && ModelRoute.validModel(model)
+            && contextIssue == nil && ModelRoute.validModel(model)
             && ((vaultExists && runner.vaultIssue == nil) || (!agentMode && mode == .temporary))
             && (mode == .temporary || !runner.draftAvailable)
             && (!agentMode || (runner.agentAvailable(provider, model) && !agentFolder.isEmpty
@@ -1604,7 +1739,11 @@ struct Workspace: View {
     }
     var agentSafety: some View {
         HStack {
-            Toggle("Read only", isOn: $readOnlyAgent).onChange(of: readOnlyAgent) { _ in consent = nil }
+            Picker("Agent mode", selection: $readOnlyAgent) {
+                Text("Plan").tag(true)
+                Text("Build").tag(false)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 130)
+                .accessibilityLabel("Agent mode").onChange(of: readOnlyAgent) { _ in consent = nil }
             Menu("Run limits · \(agentSteps) steps · \(agentCalls) calls") {
                 Stepper("Model steps · \(agentSteps)", value: $agentSteps, in: 1...12)
                 Stepper("Tool calls · \(agentCalls)", value: $agentCalls, in: 1...32)
@@ -1626,6 +1765,9 @@ struct Workspace: View {
 
     @ViewBuilder var agentPanel: some View {
         agentSafety
+        Text(readOnlyAgent ? "Plan · Read-only research and proposed steps. No edits or commands." :
+                "Build · Review writes and commands individually. Restore applies to one checkpointed file.")
+            .font(.callout).foregroundColor(DesignTokens.secondaryText)
         if runner.canOverride(provider, model) {
             Toggle("Manual override · Assume tool support for \(model) on \(provider)", isOn: Binding(
                 get: { runner.manualTools(provider, model) },
@@ -1644,17 +1786,25 @@ struct Workspace: View {
             Spacer()
             Button("MCP & permissions…") { showAgentSettings = true }
                 .disabled(runner.active || !vaultExists)
-                .sheet(isPresented: $showAgentSettings) { AgentSettingsView(runner: runner, database: db) }
+                .sheet(isPresented: $showAgentSettings) {
+                    AgentSettingsView(runner: runner, database: db, attachPreview: { copy in
+                        projectExcerpt = copy
+                        consent = nil
+                        reviewedSend = nil
+                    })
+                }
             Button("Load latest run") {
                 runner.run(["agent", db[1], project, session, provider, model, "latest"])
             }.disabled(runner.active || !vaultExists)
         }.font(.system(.subheadline)).frame(maxWidth: DesignTokens.composerWidth)
         if let report = runner.agent {
-            let summary = "\(report.state.capitalized) · step \(report.step)/\(report.stepLimit ?? 12) · \(report.activity.count) tools"
+            let summary = "\(report.state.replacingOccurrences(of: "_", with: " ").capitalized) · step \(report.step)/\(report.stepLimit ?? 12) · \(report.activity.count) tools"
             DisclosureGroup("\(summary) · ~\(report.estimated) input tokens") {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("\(report.provider) / \(report.model) · \(report.workspace)").textSelection(.enabled)
+                        Text(report.readOnly == true ? "Recorded run · Plan" : "Recorded run · Build")
+                        if !report.text.isEmpty { Text(verbatim: report.text).textSelection(.enabled) }
                         if report.compacted > 0 {
                             Text("\(report.compacted) earlier tool exchanges omitted from context")
                         }
@@ -1671,9 +1821,21 @@ struct Workspace: View {
                                     Button("Restore…") { restoring = item }.disabled(runner.active)
                                 }
                             }
+                            if let command = item.command {
+                                CommandReview(command: command, folder: report.workspace)
+                            }
                             if !item.diff.isEmpty {
                                 DisclosureGroup("Review diff") {
-                                    Text(item.diff).font(DesignTokens.mono).textSelection(.enabled)
+                                    DiffInspector(diff: item.diff) { comment in
+                                        guard let text = ShareExcerpt.checked(comment) else {
+                                            runner.errorText = "Remove private paths or credentials from the selected row and comment."
+                                            return
+                                        }
+                                        projectExcerpt = ProjectExcerpt(kind: "diff", path: item.detail, query: "",
+                                            text: text, limited: false, head: nil)
+                                        consent = nil
+                                        reviewedSend = nil
+                                    }.id(item.callID).disabled(runner.active || projectExcerpt != nil)
                                 }
                             }
                         }
@@ -1699,8 +1861,10 @@ struct Workspace: View {
                 Text(agentFolder).font(.system(.subheadline)).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
-            if runner.modelInfo[model]?.tools != true {
-                Text("Selected model does not advertise tools.").font(.system(.subheadline)).foregroundColor(.orange)
+            if let info = runner.modelInfo[model], info.tools == true {
+                Text("Tools supported").font(.callout).help(info.description).accessibilityHint(info.description)
+            } else {
+                Text(runner.manualTools(provider,model) ? "Manual tool override" : "Tool support unverified.").font(.system(.callout)).foregroundColor(.orange)
             }
             Button("Choose folder") { chooseAgentFolder() }.font(.system(.subheadline))
             if !agentFolder.isEmpty {
@@ -1723,9 +1887,9 @@ struct Workspace: View {
                     Text(pending.diff).font(DesignTokens.mono).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     HStack {
-                        Button("Approve once") { decideAgent(pending, approve: true) }
-                        Button("Deny", role: .destructive) { decideAgent(pending, approve: false) }
-                    }.font(.system(.subheadline)).disabled(runner.active)
+                        Button(pending.name == "write_file" ? "Apply this edit" : "Approve once") { decideAgent(pending, approve: true) }
+                        Button(pending.name == "write_file" ? "Reject edit" : "Deny", role: .destructive) { decideAgent(pending, approve: false) }
+                    }.font(.system(.callout)).disabled(runner.active)
                 }
             }
             }.frame(maxHeight: 220)
@@ -1785,23 +1949,36 @@ struct Workspace: View {
     @ViewBuilder var toolsMenuContent: some View {
         Button { mode = mode == .history ? .prompt : .history } label: {
             Label("Include conversation history", systemImage: mode == .history ? "checkmark" : "")
-        }
+        }.disabled(agentMode)
         Button { mode = mode == .temporary ? .prompt : .temporary } label: {
             Label("Temporary chat", systemImage: mode == .temporary ? "checkmark" : "")
-        }
-        Button { agentMode.toggle() } label: {
-            Label("Agent tools (workspace)", systemImage: agentMode ? "checkmark" : "")
-        }.disabled(runner.modelInfo[model]?.tools != true)
+        }.disabled(agentMode)
+        Button("Hand off selected messages…") { showHandoff = true }
+            .disabled(runner.active || runner.timeline.isEmpty || projectExcerpt != nil || !ModelRoute.validModel(model))
+        Button("Choose project folder…") { chooseAgentFolder() }
+        Button("Saved project folders…") { showFolders = true }
+            .disabled(runner.active || !vaultExists || runner.vaultIssue != nil)
+        Button("File commands…") { showFileCommands = true }
+            .disabled(agentFolder.isEmpty || !vaultExists || runner.vaultIssue != nil || runner.active)
+        Button("Project context and Git…") { showProjectContext = true }
+            .disabled(agentFolder.isEmpty || !vaultExists || runner.vaultIssue != nil)
+        Button { agentMode.toggle(); mode = .prompt; readOnlyAgent = true; consent = nil } label: {
+            Label("Coding agent · Plan or Build", systemImage: agentMode ? "checkmark" : "")
+        }.disabled(!agentMode && mode == .temporary)
         Divider()
         ForEach(sections.filter { $0.name != "Chat" && $0.name != "Settings" }, id: \.name) { item in
             Button(item.name) { section = item.name }
         }
+        Button("Project automation…") { showSchedules = true }
+            .disabled(runner.active || !vaultExists || runner.vaultIssue != nil || db == marsianDB)
+        Button("Chat usage and pricing…") { showUsage = true }
+        Button("Tasks and activity") { section = "Tasks" }
         Button("Load timeline") { loadTimeline() }
     }
     func captureReviewedSend() -> ReviewedSend {
         ReviewedSend(scope: [vault, project, session, provider, model, runner.slot.rawValue, String(describing: mode),
                              String(agentMode), agentFolder, agentLimits(), String(useInstructions), runner.reasoningEffort],
-                     text: input, attachment: runner.attachment, images: runner.stagedImages)
+                     text: projectPrompt, attachment: runner.attachment, images: runner.stagedImages)
     }
     static func needsSendReview(cloud: Bool, textAttachment: Bool, media: Bool, history: Bool, agent: Bool) -> Bool {
         textAttachment || (cloud && (media || history || agent))
@@ -1825,7 +2002,7 @@ struct Workspace: View {
             }
             consent = approval
         }
-        if Self.needsSendReview(cloud: remote.contains(provider), textAttachment: runner.attachment != nil,
+        if Self.needsSendReview(cloud: remote.contains(provider), textAttachment: runner.attachment != nil || projectExcerpt != nil,
                                 media: !runner.stagedImages.isEmpty, history: mode == .history, agent: agentMode) {
             reviewedSend = captureReviewedSend()
             confirmAttachment = true
@@ -2208,7 +2385,7 @@ struct Workspace: View {
     }
     func loadSessions() {
         guard vaultExists, runner.vaultIssue == nil, !runner.active else { return }
-        runner.run(db + ["sessions"])
+        runner.run(db + ["sidebar"])
     }
     func loadTimeline() {
         guard vaultExists, !runner.active else { return }
@@ -2255,11 +2432,12 @@ struct Workspace: View {
                                 useInstructions ? "start-guided" : "start", agentFolder, agentLimits()] :
             (mode == .temporary ? ["ask", provider, model] :
             ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : []))
-        runner.sendChat(args, prompt: input, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent, images: agentMode ? [] : runner.stagedImages)
+        runner.sendChat(args, prompt: projectPrompt, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent, images: agentMode ? [] : runner.stagedImages)
         consent = nil
         // The message is on its way; clear the composer so the next prompt
         // starts empty (a rejected send leaves the text intact).
         if runner.active {
+            projectExcerpt = nil
             ModelRoute.remember(provider, model, slot: runner.slot)
             if rememberModels { recentModels = entries.prefix(8).joined(separator: ",") }
             input = ""
@@ -2438,6 +2616,8 @@ struct Workspace: View {
             if taskScheduled {
                 DatePicker("Eligible after", selection: $taskDate, displayedComponents: [.date, .hourAndMinute])
             }
+            TextField("Optional prerequisite task number", text: $taskDependency)
+            Text("A prerequisite must finish successfully first. A manual review expires after five minutes.").font(.callout)
             Picker("Priority", selection: $taskPriority) {
                 Text("Low").tag(-1)
                 Text("Normal").tag(0)
@@ -2446,9 +2626,11 @@ struct Workspace: View {
             HStack {
                 Button("Queue for review") {
                     let start = taskScheduled ? Int64(taskDate.timeIntervalSince1970) : 0
-                    runner.run(db + ["schedule",String(start),String(taskPriority),"-"],input: input)
+                    runner.run(db + ["schedule",String(start),String(taskPriority),taskDependency.isEmpty ? "-" : taskDependency],input: input)
                 }
-                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              (!taskDependency.isEmpty && (Int64(taskDependency) ?? 0) <= 0))
+                Button("Expire stale reviews") { runner.run(db + ["reap"]) }
                 Button("Recent tasks") { runner.run(db + ["tasks"]) }
             }
             ForEach(runner.tasks) { task in
@@ -2456,7 +2638,15 @@ struct Workspace: View {
                     Text("#\(task.id) · \(task.label)").font(.caption)
                     Text(verbatim: task.excerpt).lineLimit(3)
                     Spacer()
-                    Button("Events") { runner.run(db + ["events", String(task.id)]) }
+                    Menu("Review") {
+                        Button("Events") { runner.run(db + ["events", String(task.id)]) }
+                        if task.label == "waiting" {
+                            Button("Begin manual review") { runner.run(db + ["manual-review",String(task.id)]) }
+                        } else if task.label == "running" {
+                            Button("Mark reviewed") { runner.run(db + ["finish",String(task.id),"done"], input: "Reviewed manually") }
+                            Button("Mark failed") { runner.run(db + ["finish",String(task.id),"failed"], input: "Failed manual review") }
+                        }
+                    }.fixedSize()
                     if task.label == "waiting" || task.label == "running" {
                         Button("Cancel…") { cancelTask = task.id }
                     }

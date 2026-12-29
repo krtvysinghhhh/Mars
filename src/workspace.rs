@@ -1,6 +1,8 @@
 //! Workspace-scoped filesystem tools. Every operation is rooted at an
 //! explicitly canonicalized directory and pins parents with openat chains so
 //! links cannot redirect it outside that directory.
+#[cfg(target_os = "macos")]
+mod index;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -46,13 +48,33 @@ pub(crate) fn unsafe_display(c: char) -> bool {
         || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-fn private_key(text: &str) -> bool {
-    text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----")
+fn sensitive_text(text: &str) -> bool {
+    (text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----"))
+        || text
+            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+            .any(|word| {
+                word.len() >= 24
+                    && ["ghp_", "gho_", "github_pat_", "sk-", "AIza", "xoxb-"]
+                        .iter()
+                        .any(|prefix| word.starts_with(prefix))
+            })
 }
 
 fn sensitive(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     name.chars().any(unsafe_display)
+        || matches!(
+            lower.as_str(),
+            "node_modules"
+                | "target"
+                | "vendor"
+                | "dist"
+                | "build"
+                | "__pycache__"
+                | "secrets.json"
+                | "secrets.yaml"
+                | "secrets.yml"
+        )
         || lower.starts_with('.')
         || [
             "id_rsa",
@@ -118,11 +140,12 @@ fn open_root_path(root: &Path) -> io::Result<File> {
         let std::path::Component::Normal(name) = component else {
             return Err(deny());
         };
-        dir = open_child(
+        dir = open_component(
             &dir,
             name.to_str().ok_or_else(deny)?,
             libc::O_RDONLY | flags,
             0,
+            false,
         )?;
     }
     Ok(dir)
@@ -130,6 +153,16 @@ fn open_root_path(root: &Path) -> io::Result<File> {
 
 #[cfg(unix)]
 fn open_child(dir: &File, name: &str, flags: i32, mode: u32) -> io::Result<File> {
+    open_component(dir, name, flags, mode, true)
+}
+#[cfg(unix)]
+fn open_component(
+    dir: &File,
+    name: &str,
+    flags: i32,
+    mode: u32,
+    same_device: bool,
+) -> io::Result<File> {
     use std::os::unix::io::{AsRawFd, FromRawFd};
     let name = cstring(name)?;
     // SAFETY: dir remains open during openat and name is NUL terminated.
@@ -138,32 +171,147 @@ fn open_child(dir: &File, name: &str, flags: i32, mode: u32) -> io::Result<File>
         return Err(io::Error::last_os_error());
     }
     // SAFETY: openat returned a new owned descriptor.
-    Ok(unsafe { File::from_raw_fd(fd) })
+    let child = unsafe { File::from_raw_fd(fd) };
+    use std::os::unix::fs::MetadataExt;
+    if same_device && child.metadata()?.dev() != dir.metadata()?.dev() {
+        return Err(deny());
+    }
+    Ok(child)
 }
 
+// Evaluate workspace-local exclusions through the pinned directory. Negations
+// never re-enable a blocked file. Match slash patterns against ancestor paths.
+#[cfg(unix)]
+fn allowed(root: &Path, relative: &str) -> io::Result<File> {
+    let mut dir = open_root_path(root)?;
+    let components = parts(relative, true)?;
+    if components.len() > 64 {
+        return Err(deny());
+    }
+    let mut budget = 65536usize;
+    for (i, component) in components.iter().enumerate() {
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        match open_child(&dir, ".gitignore", flags, 0) {
+            Ok(file) => {
+                let data = read_open(file, budget)?;
+                budget -= data.len();
+                let rules = std::str::from_utf8(&data).map_err(|_| deny())?;
+                let targets = (i..components.len())
+                    .map(|end| {
+                        Ok((
+                            cstring(&components[i..=end].join("/").to_lowercase())?,
+                            cstring(&components[end].to_lowercase())?,
+                        ))
+                    })
+                    .collect::<io::Result<Vec<_>>>()?;
+                for (number, line) in rules.lines().enumerate() {
+                    if number >= 1024 {
+                        return Err(deny());
+                    }
+                    let line = line.trim_end();
+                    if line.is_empty() || line.starts_with(['#', '!']) {
+                        continue;
+                    }
+                    let rule = line.trim_matches('/').to_lowercase();
+                    if rule.len() > 512 {
+                        return Err(deny());
+                    }
+                    let pattern = cstring(&rule)?;
+                    for (path, leaf) in &targets {
+                        let target = if rule.contains('/') || line.starts_with('/') {
+                            path
+                        } else {
+                            leaf
+                        };
+                        // SAFETY: both strings are NUL-terminated and live for the call.
+                        let matched = |pat: &std::ffi::CString| unsafe {
+                            libc::fnmatch(pat.as_ptr(), target.as_ptr(), 0) == 0
+                        };
+                        if matched(&pattern)
+                            || (rule.contains("**/")
+                                && matched(&cstring(&rule.replace("**/", ""))?))
+                        {
+                            return Err(deny());
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        if i + 1 < components.len() {
+            dir = open_child(&dir, component, flags | libc::O_DIRECTORY, 0)?;
+        }
+    }
+    Ok(dir)
+}
+
+/// A bounded local preview. No provider receives anything until the user
+/// chooses to include this exact copy and explicitly submits the prompt.
+pub fn context_preview(
+    root: &Path,
+    kind: &str,
+    path: &str,
+    query: &str,
+) -> Result<serde_json::Value, String> {
+    let (mut text, limited) = match (kind, query) {
+        #[cfg(target_os = "macos")]
+        ("git", "") => index::compare(root, path)?,
+        ("file", "") => (read_file(root, path)?, false),
+        ("skill", "") if path.is_empty() => {
+            let (names, limited) = search_bounded(root, "", "SKILL.md", 40, true)?;
+            (names.join("\n"), limited)
+        }
+        ("skill", "") if Path::new(path).file_name().is_some_and(|n| n == "SKILL.md") => {
+            let text = read_file(root, path)?;
+            if text.len() > 16000
+                || text
+                    .chars()
+                    .any(|c| unsafe_display(c) && !matches!(c, '\r' | '\n' | '\t'))
+            {
+                return Err("Choose a complete, readable skill of at most 16000 bytes.".into());
+            }
+            let hash = crate::policy::hex(&Sha256::digest(text.as_bytes()));
+            (
+                format!("Local skill snapshot · SHA-256 {hash}\n{text}"),
+                false,
+            )
+        }
+        ("folder", "") => {
+            let names = list_dir(root, path)?;
+            (names.join("\n"), names.len() == MAX_LIST_ENTRIES)
+        }
+        ("search" | "glob", q) if !q.trim().is_empty() => {
+            let (hits, capped) = search_bounded(root, path, q, 40, kind == "glob")?;
+            (hits.join("\n"), capped)
+        }
+        _ => return Err("Choose a file, folder or search term.".into()),
+    };
+    let mut end = text.len().min(16384);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let clipped = end < text.len();
+    text.truncate(end);
+    Ok(
+        serde_json::json!({"kind":kind,"path":path,"query":query,"text":text,
+        "limited":limited || clipped,"head":git_head(root)}),
+    )
+}
 #[cfg(unix)]
 fn pin_parent(root: &Path, relative: &str) -> io::Result<(File, String)> {
-    let mut components = parts(relative, false)?;
-    let leaf = components.pop().ok_or_else(invalid)?;
-    let mut dir = open_root_path(root)?;
-    for part in components {
-        dir = open_child(
-            &dir,
-            &part,
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0,
-        )?;
-    }
+    let dir = allowed(root, relative)?;
+    let leaf = parts(relative, false)?.pop().ok_or_else(invalid)?;
     Ok((dir, leaf))
 }
 
 #[cfg(unix)]
 fn pin_dir(root: &Path, relative: &str) -> io::Result<File> {
-    let mut dir = open_root_path(root)?;
-    for part in parts(relative, true)? {
+    let mut dir = allowed(root, relative)?;
+    if let Some(leaf) = parts(relative, true)?.last() {
         dir = open_child(
             &dir,
-            &part,
+            leaf,
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             0,
         )?;
@@ -214,8 +362,8 @@ pub fn read_file(root: &Path, relative: &str) -> Result<String, String> {
         return Err("Binary files are not returned as text.".into());
     }
     let text = String::from_utf8(bytes).map_err(|_| "File is not valid UTF-8 text.")?;
-    if private_key(&text) {
-        return Err("Private key material is excluded.".into());
+    if sensitive_text(&text) {
+        return Err("Possible credentials are excluded.".into());
     }
     Ok(text)
 }
@@ -323,7 +471,19 @@ pub fn list_dir(root: &Path, relative: &str) -> Result<Vec<String>, String> {
         let mut entries: Vec<String> = dir_entries(&dir)
             .map_err(|_| "Directory is not readable.".to_string())?
             .into_iter()
-            .filter(|(name, dir, file)| (*dir || *file) && !sensitive(name))
+            .filter(|(name, dir, file)| {
+                (*dir || *file)
+                    && !sensitive(name)
+                    && allowed(
+                        root,
+                        &if relative.is_empty() {
+                            name.clone()
+                        } else {
+                            format!("{relative}/{name}")
+                        },
+                    )
+                    .is_ok()
+            })
             .map(|(name, is_dir, _)| if is_dir { format!("{name}/") } else { name })
             .collect();
         entries.sort();
@@ -343,6 +503,16 @@ pub fn search_text(
     query: &str,
     max_results: usize,
 ) -> Result<Vec<String>, String> {
+    search_bounded(root, relative, query, max_results, false).map(|(hits, _)| hits)
+}
+
+fn search_bounded(
+    root: &Path,
+    relative: &str,
+    query: &str,
+    max_results: usize,
+    glob: bool,
+) -> Result<(Vec<String>, bool), String> {
     if query.is_empty() || query.len() > 256 || query.contains(['\n', '\r', '\0']) {
         return Err("Search text must be 1-256 characters on one line.".into());
     }
@@ -353,18 +523,22 @@ pub fn search_text(
     {
         let dir = pin_dir(root, relative).map_err(|_| "Directory is not permitted.".to_string())?;
         let mut results = Vec::new();
+        let mut capped = false;
         let mut files = 0usize;
         let mut total = 0usize;
         walk_search(
+            (root, relative),
             &dir,
             "",
-            query,
+            (query, glob),
             max_results,
-            &mut files,
-            &mut total,
+            (&mut files, &mut total, &mut capped),
             &mut results,
         )?;
-        Ok(results)
+        Ok((
+            results,
+            capped || files >= MAX_SEARCH_FILES || total >= 131072,
+        ))
     }
     #[cfg(not(unix))]
     {
@@ -375,15 +549,18 @@ pub fn search_text(
 
 #[cfg(unix)]
 fn walk_search(
+    scope: (&Path, &str),
     dir: &File,
     prefix: &str,
-    query: &str,
+    pattern: (&str, bool),
     max_results: usize,
-    files: &mut usize,
-    total: &mut usize,
+    counts: (&mut usize, &mut usize, &mut bool),
     results: &mut Vec<String>,
 ) -> Result<(), String> {
+    let (query, glob) = pattern;
+    let (files, total, capped) = counts;
     if prefix.split('/').filter(|p| !p.is_empty()).count() > MAX_SEARCH_DEPTH {
+        *capped = true;
         return Ok(());
     }
     let mut entries = dir_entries(dir).map_err(|_| "Directory is not readable.".to_string())?;
@@ -400,6 +577,15 @@ fn walk_search(
         } else {
             format!("{prefix}/{name}")
         };
+        let full = if scope.1.is_empty() {
+            relative.clone()
+        } else {
+            format!("{}/{relative}", scope.1)
+        };
+        if allowed(scope.0, &full).is_err() {
+            *files += 1;
+            continue;
+        }
         if is_dir {
             *files += 1;
             if let Ok(child) = open_child(
@@ -408,7 +594,15 @@ fn walk_search(
                 libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
                 0,
             ) {
-                walk_search(&child, &relative, query, max_results, files, total, results)?;
+                walk_search(
+                    scope,
+                    &child,
+                    &relative,
+                    pattern,
+                    max_results,
+                    (files, total, capped),
+                    results,
+                )?;
             }
         } else if is_file {
             *files += 1;
@@ -420,6 +614,22 @@ fn walk_search(
             ) else {
                 continue;
             };
+            if glob {
+                let pat = cstring(query).map_err(|_| "Invalid pattern.")?;
+                let value = cstring(if query.contains('/') {
+                    &relative
+                } else {
+                    &name
+                })
+                .map_err(|_| "Invalid filename.")?;
+                // SAFETY: both C strings are live for this call.
+                if unsafe { libc::fnmatch(pat.as_ptr(), value.as_ptr(), 0) } == 0 {
+                    *total += relative.len();
+                    results.push(relative);
+                    *capped |= results.len() >= max_results;
+                }
+                continue;
+            }
             if let Ok(bytes) = read_open(file, MAX_SEARCH_FILE_BYTES as usize) {
                 if bytes.contains(&0) {
                     continue;
@@ -427,11 +637,13 @@ fn walk_search(
                 let Ok(text) = std::str::from_utf8(&bytes) else {
                     continue;
                 };
-                if private_key(text) {
+                if sensitive_text(text) {
                     continue;
                 }
                 for (number, line) in text.lines().enumerate() {
                     if line.contains(query) {
+                        *capped |=
+                            line.chars().nth(240).is_some() || results.len() + 1 >= max_results;
                         let hit = format!(
                             "{relative}:{}:{}",
                             number + 1,
@@ -499,13 +711,13 @@ pub fn preview_write(root: &Path, relative: &str, content: &str) -> Result<Write
         }
     }
     if [old, content].iter().any(|text| {
-        private_key(text)
+        sensitive_text(text)
             || text
                 .chars()
                 .any(|c| unsafe_display(c) && !matches!(c, '\n' | '\t' | '\r'))
     }) {
         return Err(
-            "Private key material and ambiguous display characters cannot be reviewed.".into(),
+            "Possible credentials and ambiguous display characters cannot be reviewed.".into(),
         );
     }
     let diff = line_diff(relative, old, content)?;
@@ -711,6 +923,37 @@ pub fn execute_write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_context_limits_and_exclusions() {
+        let dir = temp();
+        let root = dir.canonicalize().unwrap();
+        std::fs::create_dir(dir.join("src")).unwrap();
+        std::fs::write(dir.join(".gitignore"), "src/skip.txt\n*.secret\nignored/\n").unwrap();
+        std::fs::write(dir.join("src/skip.txt"), "hidden marker").unwrap();
+        std::fs::write(dir.join("src/ok.txt"), "abc🌙".repeat(4000)).unwrap();
+        std::fs::write(
+            dir.join("config.txt"),
+            format!("marker ghp_{}", "z".repeat(32)),
+        )
+        .unwrap();
+        assert!(read_file(&root, "config.txt").is_err());
+        assert!(preview_write(&root, "config.txt", "replacement").is_err());
+        assert_eq!(
+            context_preview(&root, "search", "src", "abc").unwrap()["limited"],
+            true
+        );
+        assert!(allowed(&root, "ignored/nested").is_err());
+        assert!(context_preview(&root, "file", "../escape", "").is_err());
+        assert!(context_preview(&root, "file", "src/skip.txt", "").is_err());
+        assert!(preview_write(&root, "src/skip.txt", "changed").is_err());
+        assert!(search_text(&root, "", "marker", 10).unwrap().is_empty());
+        assert_eq!(list_dir(&root, "src").unwrap(), vec!["ok.txt"]);
+        let value = context_preview(&root, "file", "src/ok.txt", "").unwrap();
+        assert_eq!(value["limited"], true);
+        assert!(value["text"].as_str().unwrap().len() <= 16384);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn review_existing_limit() {

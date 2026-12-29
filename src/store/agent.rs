@@ -164,6 +164,21 @@ impl super::Store {
         )? == 1)
     }
 
+    /// Unsaved chats have no session row yet. Never borrow a row from another project.
+    pub fn context_scope(&self, p: &str, s: &str) -> Result<bool> {
+        if [p, s]
+            .iter()
+            .any(|v| v.trim().is_empty() || v.len() > 200 || v.chars().any(char::is_control))
+        {
+            return Ok(false);
+        }
+        self.0.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM session WHERE id=?1 AND project_id<>?2)",
+            params![s, p],
+            |r| r.get(0),
+        )
+    }
+
     pub fn agent_ensure_session(&self, p: &str, s: &str) -> Result<()> {
         if p.trim().is_empty()
             || p.len() > 200
@@ -514,7 +529,11 @@ impl super::Store {
     pub fn policy_get(&self, p: &str, action: &str, target: &str) -> Result<Option<String>> {
         self.0
             .query_row(
-                "SELECT decision FROM policy WHERE project_id=?1 AND action=?2 AND target=?3",
+                "SELECT decision FROM policy WHERE project_id=?1 AND action=?2
+                 AND (target=?3 OR (decision='deny' AND (target='*' OR
+                   (action='write' AND (target=?3 COLLATE NOCASE OR
+                   (substr(target,-3)='/**' AND substr(?3,1,length(target)-2)=substr(target,1,length(target)-2) COLLATE NOCASE))))))
+                 ORDER BY (decision='deny') DESC, length(target) DESC LIMIT 1",
                 params![p, action, target],
                 |row| row.get(0),
             )
@@ -522,6 +541,7 @@ impl super::Store {
     }
 
     pub fn policy_set(&self, p: &str, action: &str, target: &str, decision: &str) -> Result<()> {
+        self.ensure_project(p)?;
         self.0.execute(
             "INSERT INTO policy(project_id,action,target,decision) VALUES(?1,?2,?3,?4)
              ON CONFLICT(project_id,action,target) DO UPDATE SET decision=excluded.decision",
@@ -800,4 +820,26 @@ mod tests {
             })
             .is_ok());
     }
+}
+
+#[test]
+fn project_denies_take_precedence() {
+    let db = super::Store::open(":memory:").unwrap();
+    db.policy_set("p", "write", "src/**", "deny").unwrap();
+    db.policy_set("p", "write", "src/app.rs", "allow").unwrap();
+    for path in ["src/app.rs", "SRC/deep/main.rs"] {
+        assert_eq!(
+            db.policy_get("p", "write", path).unwrap().as_deref(),
+            Some("deny")
+        );
+    }
+    assert_eq!(db.policy_get("p", "write", "src2/main.rs").unwrap(), None);
+    assert_eq!(db.policy_get("other", "write", "src/app.rs").unwrap(), None);
+    db.policy_set("p", "execute", "*", "deny").unwrap();
+    assert_eq!(
+        db.policy_get("p", "execute", "/usr/bin/wc")
+            .unwrap()
+            .as_deref(),
+        Some("deny")
+    );
 }

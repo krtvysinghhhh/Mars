@@ -35,6 +35,7 @@ final class Runner: ObservableObject {
     var accountImportTemp: URL?
     var accountImportBackup: AccountBackup?
     @Published var codePreview: String?
+    @Published private(set) var usageBuckets: [String:UsageBucket] = [:]
     @Published var usage = ""
     @Published var contextEstimate = ""
 
@@ -125,6 +126,7 @@ final class Runner: ObservableObject {
         preferences = []
         codePreview = nil
         scopeRevision += 1
+        usageBuckets = [:]
         matches = nil
         sessions = []
         timeline = []
@@ -166,6 +168,8 @@ final class Runner: ObservableObject {
         let pinned: Bool
         let archived: Bool
         let messages: Int
+        let wake: Int64
+        var deferred: Bool { wake == -1 || Double(wake) > Date().timeIntervalSince1970 }
         init(from decoder: Decoder) throws {
             var container = try decoder.unkeyedContainer()
             id = try container.decode(String.self)
@@ -173,8 +177,14 @@ final class Runner: ObservableObject {
             pinned = try container.decode(Bool.self)
             archived = try container.decode(Bool.self)
             messages = try container.decode(Int.self)
+            wake = container.isAtEnd ? 0 : try container.decode(Int64.self)
         }
     }
+    @Published private(set) var filterPreview: FilterPreview?
+    @Published private(set) var filterResult: CommandSummary?
+    func clearFilter() { filterPreview = nil; filterResult = nil; errorText = "" }
+    @Published private(set) var locations: [DesktopFolder] = []
+    @Published private(set) var openedLocation: DesktopFolder?
     @Published var sessions: [SessionItem] = []
     struct Draft {
         let session: String
@@ -418,7 +428,9 @@ final class Runner: ObservableObject {
         let diff: String
         var id: String { "\(step)-\(call_id)" }
     }
+    @Published private(set) var projectExcerpt: ProjectExcerpt?
     struct Activity: Decodable, Identifiable {
+        let command: CommandSummary?
         let step: Int64
         let callID, name, state, detail, diff: String
         let rollback, restored: Bool
@@ -667,6 +679,14 @@ final class Runner: ObservableObject {
             case "tasks":
                 tasks = try decoder.decode([WorkspaceRow].self, from: data)
                 return tasks.isEmpty ? "No tasks in this project." : "Latest \(tasks.count) tasks."
+            case "manual-review":
+                tasks = []
+                let text = try decoder.decode(String.self, from: data)
+                return "Review task #" + args[4] + " · Nothing executed. Open Recent tasks to record the result.\n\n" + text
+            case "reap":
+                tasks = []
+                let count = try decoder.decode(Int.self, from: data)
+                return "Expired reviews marked failed · " + String(count)
             case "schedule":
                 let id = try decoder.decode(Int64.self, from: data)
                 tasks = []
@@ -718,9 +738,9 @@ final class Runner: ObservableObject {
             errorText = "Public discovery accepts no credentials or content."
             return
         }
-        let auxiliary = args.first == "db" && ["timeline", "sessions", "draft-state"].contains(args.dropFirst(3).first ?? "")
         let accountExport = args.first == "db" && args.dropFirst(3).first == "account-export"
         if accountExport { accountPayload = nil }
+        let auxiliary = args.first == "db" && ["timeline", "sessions", "sidebar", "draft-state"].contains(args.dropFirst(3).first ?? "")
         if auxiliary && vaultIssue != nil { return }
         if !auxiliary { errorText = ""; usage = ""; contextEstimate = ""; providerFailure = nil }
         let discovering = args.first == "models"
@@ -746,6 +766,7 @@ final class Runner: ObservableObject {
             }
         }
         let modelIndex = (args.first == "chat" || args.first == "agent") ? 5 : 2
+        let requestSlot = slot.rawValue
         let selectedModel = args.indices.contains(modelIndex) ? args[modelIndex] : ""
         let advertised = protocolV2 ? modelInfo[selectedModel] : nil
         if images.contains(where: { $0.mime == "application/pdf" }),
@@ -775,6 +796,10 @@ final class Runner: ObservableObject {
             mcpPreview = nil
             if operation != "mcp-preview" { mcpCatalog = nil }
         }
+        let filtering = op == "db" && args.count == 9 && args[3] == "desktop-filter"
+        if filtering { clearFilter() }
+        let inspectingProject = op == "db" && args.dropFirst(3).first == "project-context"
+        if inspectingProject { projectExcerpt = nil }
         let streamText = ["chat", "ask", "gguf-stdin", "mlx-stdin"].contains(op)
         showResult = streamText || op == "attachments" || op == "attachment" || (op == "db" && args.dropFirst(3).first == "export")
         let localWorker = op == "gguf-stdin" || op == "mlx-stdin"
@@ -1033,7 +1058,7 @@ final class Runner: ObservableObject {
                     ? ModelRoute.entry(route, selectedModel, slot) : nil
             }
             if stored && process.terminationStatus == 0 { retryVault() }
-            let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || (op == "image" || op == "document") || op == "agent"
+            let structured = filtering || (op == "db" && args.dropFirst(3).first?.hasPrefix("location") == true) || inspectingProject || op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || (op == "image" || op == "document") || op == "agent"
                 || (op == "db" && args.dropFirst(3).first == "find")
             output = structured ? "" : String(decoding: data, as: UTF8.self)
             if accountExport { output = "" }
@@ -1069,6 +1094,32 @@ final class Runner: ObservableObject {
                     errorText = detail.isEmpty ? "The request did not complete." : detail
                     if op == "chat" { chatRevision += 1 }
                 }
+            } else if filtering {
+                do {
+                    if args[8] == "preview" { filterPreview = try JSONDecoder().decode(FilterPreview.self, from: data) }
+                    else { filterResult = try JSONDecoder().decode(CommandSummary.self, from: data) }
+                } catch { errorText = "Invalid command response. Review the file again." }
+            } else if op == "db", args.count == 6, args[3] == "location-open" {
+                guard let item = try? JSONDecoder().decode(DesktopFolder.self, from: data),
+                      item.name == args[4], item.path == args[5] else {
+                    errorText = "Folder response changed. Refresh and try again."
+                    return
+                }
+                openedLocation = item
+            } else if op == "db", ["locations","location-save","location-forget"].contains(args.dropFirst(3).first ?? "") {
+                guard let rows = try? JSONDecoder().decode([DesktopFolder].self, from: data), rows.count <= 16 else {
+                    errorText = "Could not read project folders."
+                    return
+                }
+                locations = rows
+            } else if inspectingProject {
+                guard args.count == 9, let result = try? JSONDecoder().decode(ProjectExcerpt.self, from: data),
+                      result.kind == args[6], result.path == args[7], result.query == args[8],
+                      result.text.utf8.count <= 16384 else {
+                    errorText = "Could not validate project context. Preview again."
+                    return
+                }
+                projectExcerpt = result
             } else if op == "agent" {
                 if let report = try? JSONDecoder().decode(AgentReport.self, from: data) {
                     agent = report
@@ -1146,6 +1197,11 @@ final class Runner: ObservableObject {
                 copies = []
                 stagedImages = []
                 let report = try? JSONDecoder().decode(Counts.self, from: status)
+                if op == "chat" {
+                    let name = args[4] + " · " + selectedModel + " · " + requestSlot
+                    usageBuckets[name, default: UsageBucket()].record(prompt: report?.input, completion: report?.output,
+                        reported: report?.total, read: report?.cache_read, write: report?.cache_write)
+                }
                 usage = report?.usageLabel ?? ""
                 if usage.isEmpty { usage = "Token usage unavailable" }
                 contextEstimate = report?.estimateLabel ?? ""
@@ -1174,7 +1230,7 @@ final class Runner: ObservableObject {
             } else if op == "db", args.dropFirst(3).first == "find" {
                 matches = try? JSONDecoder().decode([WorkspaceRow].self, from: data)
                 if matches == nil { errorText = "Could not read search results." }
-            } else if args.first == "db", args.dropFirst(3).first == "sessions" {
+            } else if args.first == "db", ["sessions","sidebar"].contains(args.dropFirst(3).first ?? "") {
                 if let rows = try? JSONDecoder().decode([SessionItem].self, from: data) {
                     sessions = rows
                 }
@@ -1186,7 +1242,7 @@ final class Runner: ObservableObject {
                 }
                 output = ""
             } else if args.first == "db", args.dropFirst(3).first == "flags"
-                || args.dropFirst(3).first == "rename" {
+                || args.dropFirst(3).first == "rename" || args.dropFirst(3).first == "focus" {
                 if (try? JSONDecoder().decode(Bool.self, from: data)) != true {
                     errorText = "Conversation not updated. Check the title and refresh the list."
                 }

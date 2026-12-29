@@ -108,15 +108,17 @@ fn connect(path: &Path, key: Option<&Key>, write: bool) -> Result<Connection> {
 
 // Validation and copy use the same versioned record layout. During the
 // post-copy digest comparison a newer destination uses the older projection.
-fn layout(version: i64) -> [(i64, &'static str, &'static str, &'static str); 17] {
+fn layout(version: i64) -> [(i64, &'static str, &'static str, &'static str); 19] {
     [
         (1, "project", "id,name", "id=?1"),
+        (8, "project_root", "project_id,name,path,identity", ""),
         (
             1,
             "session",
             "id,project_id,title,pinned,archived",
             "project_id=?1 AND id=?2",
         ),
+        (8, "session_focus", "session_id,wake", "session_id=?2 AND EXISTS(SELECT 1 FROM session WHERE id=?2 AND project_id=?1)"),
         (
             1,
             "message",
@@ -210,7 +212,7 @@ fn layout(version: i64) -> [(i64, &'static str, &'static str, &'static str); 17]
 
 fn validate(db: &Connection) -> Result<i64> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if !(1..=7).contains(&version) {
+    if !(1..=8).contains(&version) {
         return Err("unsupported schema".into());
     }
     // Reject future or foreign tables rather than silently omit user data.
@@ -224,6 +226,7 @@ fn validate(db: &Connection) -> Result<i64> {
             "draft" | "task_event" if version >= 3 => (),
             "agent_run" | "agent_step" | "agent_call" | "policy" | "automation" | "mcp_server"
                 if version >= 5 => {}
+            "project_root" | "session_focus" if version >= 8 => (),
             "automation_rule" | "automation_run" if version >= 7 => (),
             _ => return Err("unknown table".into()),
         }
@@ -273,7 +276,7 @@ fn transfer(
             sql.push_str(filter)
         }
         sql.push_str(match table {
-            "memory" | "policy" => " ORDER BY 1,2",
+            "memory" | "policy" | "project_root" => " ORDER BY 1,2",
             "agent_step" | "agent_call" => " ORDER BY 1,2,3",
             _ => " ORDER BY 1",
         });
@@ -465,7 +468,7 @@ fn write_snapshot(
     db.execute_batch("INSERT INTO search(search,rank) VALUES('integrity-check',1);")?;
     db.close().map_err(|(_, e)| e)?;
     let check = connect(&tmp, Some(key), false)?;
-    if validate(&check)? != 7 {
+    if validate(&check)? != 8 {
         return Err("invalid schema".into());
     }
     if let Some((version, digest)) = expected {
@@ -505,10 +508,10 @@ impl Store {
     fn open_once(path: &Path, key: &Key) -> Result<Self> {
         let db = connect(path, Some(key), true)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if (1..7).contains(&version) {
+        if (1..8).contains(&version) {
             validate(&db)?;
             Self::migrate(&db)?;
-        } else if version != 7 {
+        } else if version != 8 {
             return Err("invalid vault version".into());
         }
         Ok(Self(db))
@@ -544,7 +547,7 @@ fn live_journal_is_private_and_uncommitted_writes_roll_back() {
     store
         .0
         .execute_batch(
-            "DROP TABLE automation_run;
+            "DROP TABLE project_root; DROP TABLE session_focus; DROP TABLE automation_run;
          DROP TABLE automation_rule;
          DROP INDEX task_owner;
          DROP INDEX automation_ready;
@@ -556,13 +559,13 @@ fn live_journal_is_private_and_uncommitted_writes_roll_back() {
         .unwrap();
     drop(store);
     let store = Store::unlock(&path, &key).unwrap();
-    assert_eq!(validate(&store.0).unwrap(), 7);
+    assert_eq!(validate(&store.0).unwrap(), 8);
     assert_eq!(store.automation_due("p", 100).unwrap().len(), 1);
     // Reproduce a v5 vault before first unlock by the new client.
     store
         .0
         .execute_batch(
-            "DROP TABLE automation_run;
+            "DROP TABLE project_root; DROP TABLE session_focus; DROP TABLE automation_run;
         DROP TABLE automation_rule;
         DROP INDEX task_owner;
         DROP INDEX automation_ready;
@@ -577,14 +580,14 @@ fn live_journal_is_private_and_uncommitted_writes_roll_back() {
         .unwrap();
     drop(store);
     let store = Store::unlock(&path, &key).unwrap();
-    assert_eq!(validate(&store.0).unwrap(), 7);
+    assert_eq!(validate(&store.0).unwrap(), 8);
     assert_eq!(store.message("p", 1).unwrap(), marker);
     // Older encrypted development vaults (before agent tables) were
     // validated by backup/restore but rejected by ordinary unlock.
     store
         .0
         .execute_batch(
-            "DROP TABLE automation_run;
+            "DROP TABLE project_root; DROP TABLE session_focus; DROP TABLE automation_run;
          DROP TABLE automation_rule;
          DROP INDEX task_owner;
          DROP TABLE agent_call;
@@ -598,7 +601,7 @@ fn live_journal_is_private_and_uncommitted_writes_roll_back() {
         .unwrap();
     drop(store);
     let mut store = Store::unlock(&path, &key).unwrap();
-    assert_eq!(validate(&store.0).unwrap(), 7);
+    assert_eq!(validate(&store.0).unwrap(), 8);
     assert_eq!(store.message("p", 1).unwrap(), marker);
     {
         let tx = store.0.transaction().unwrap();

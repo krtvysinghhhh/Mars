@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod automation;
+pub mod desktop;
 pub mod vault;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::path::Path;
@@ -52,7 +53,7 @@ impl Store {
     }
     fn migrate(db: &Connection) -> Result<()> {
         let version: i32 = db.query_row("pragma user_version", [], |r| r.get(0))?;
-        if version > 7 {
+        if version > 8 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version == 0 {
@@ -75,6 +76,9 @@ impl Store {
         }
         if version < 7 {
             db.execute_batch(include_str!("007.sql"))?;
+        }
+        if version < 8 {
+            db.execute_batch(include_str!("008.sql"))?;
         }
         Ok(())
     }
@@ -320,7 +324,20 @@ impl Store {
         self.0.query_row("UPDATE task SET state='running', lease_until=?2+300 WHERE id=(SELECT t.id FROM task t WHERE t.project_id=?1 AND t.state='waiting' AND t.due<=?2 AND (t.dependency IS NULL OR EXISTS(SELECT 1 FROM task d WHERE d.id=t.dependency AND d.project_id=t.project_id AND d.state='done')) ORDER BY priority DESC,due,id LIMIT 1) RETURNING id,description",params![p,now],|r|Ok((r.get(0)?,r.get(1)?))).optional()
     }
     pub fn finish(&self, p: &str, id: i64, state: &str, outcome: &str) -> Result<bool> {
-        Ok(self.0.execute("UPDATE task SET state=?1,outcome=?2 WHERE project_id=?3 AND id=?4 AND ((state='running' AND ?1 IN ('done','failed','cancelled')) OR (state='waiting' AND ?1='cancelled'))",params![state,outcome,p,id])?==1)
+        self.finish_at(p, id, state, outcome, 0)
+    }
+    pub fn finish_at(
+        &self,
+        p: &str,
+        id: i64,
+        state: &str,
+        outcome: &str,
+        now: i64,
+    ) -> Result<bool> {
+        Ok(self.0.execute(
+            "UPDATE task SET state=?1,outcome=?2 WHERE project_id=?3 AND id=?4
+             AND ((state='running' AND (?1='cancelled' OR (lease_until>?5 AND ?1 IN ('done','failed'))))
+             OR (state='waiting' AND ?1='cancelled'))",params![state,outcome,p,id,now])?==1)
     }
     pub fn document(&self, p: &str, title: &str, body: &str) -> Result<i64> {
         self.0.query_row(
@@ -636,7 +653,7 @@ impl Store {
                 .map_err(fail)?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(fail)?
         };
-        Ok(json!({"schema": 7, "projects": projects, "sessions": sessions, "memories": memories}))
+        Ok(json!({"schema": 8, "projects": projects, "sessions": sessions, "memories": memories}))
     }
 
     /// Validate a portable conversation document and merge it in one
@@ -672,7 +689,7 @@ impl Store {
             .get("schema")
             .and_then(Value::as_i64)
             .ok_or("Backup schema is missing.")?;
-        if !(1..=7).contains(&schema) {
+        if !(1..=8).contains(&schema) {
             return Err("Backup conversation schema is unsupported.".into());
         }
         fn safe_id(v: &str, max: usize) -> bool {

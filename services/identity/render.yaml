@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: mars-identity
+    runtime: docker
+    branch: fix/mars-composer-account-sharing
+    plan: free
+    rootDir: services/identity
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /v1/auth/providers
+    autoDeployTrigger: off

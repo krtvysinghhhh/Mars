@@ -43,7 +43,8 @@ struct ShareChatSheet: View {
     @ViewState private var busy = false
     @ViewState private var status = ""
     @ViewState private var sourceOpen = false
-    var canPublish: Bool { account.configured && account.token != nil }
+    var canPublish: Bool { sharingEnabled && account.token != nil }
+    var sharingEnabled: Bool { account.configured && account.sharingEnabled }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -98,7 +99,7 @@ struct ShareChatSheet: View {
                     }.buttonStyle(.borderedProminent).disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            if !account.configured {
+            if !sharingEnabled {
                 Label("Public sharing requires a deployed Mars account and sharing service. No URL has been created.", systemImage: "info.circle")
                     .font(.callout).foregroundColor(DesignTokens.secondaryText)
             } else if account.token == nil {

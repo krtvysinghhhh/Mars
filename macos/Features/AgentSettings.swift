@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 struct AgentSettingsView: View {
     @ObservedObject var runner: Runner
     let database: [String]
+    var attachPreview: ((ProjectExcerpt) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @ViewState private var name = ""
     @ViewState private var target = ""
@@ -40,6 +41,17 @@ struct AgentSettingsView: View {
                 }
             }
             if let preview = runner.mcpPreview {
+                if let attachPreview {
+                    let checked = ShareExcerpt.checked(preview.text)
+                    Button("Use as project context") {
+                        guard let checked else { return }
+                        attachPreview(ProjectExcerpt(kind: "MCP", path: "Reviewed server preview", query: "", text: checked, limited: false, head: nil))
+                        dismiss()
+                    }.disabled(checked == nil || preview.text.utf8.count > 16384)
+                    if checked == nil || preview.text.utf8.count > 16384 {
+                        Text("Only nonempty previews up to 16 KiB without detected secrets or local paths can be attached.").font(.callout)
+                    }
+                }
                 Text("Untrusted server content · \(preview.source)").font(.headline)
                 Text(verbatim: preview.key).font(.caption)
                 Text(verbatim: preview.text).font(DesignTokens.mono).textSelection(.enabled)
@@ -119,6 +131,8 @@ struct AgentSettingsView: View {
                             }
                         }
                     }
+                    Text("Blocks take priority. Use * to block an action for the whole project or src/** to block writes below src. Other operations still require their usual approvals.")
+                        .font(.callout).foregroundColor(.secondary)
                     Picker("Action", selection: $action) {
                         Text("Write").tag("write")
                         Text("Command").tag("execute")

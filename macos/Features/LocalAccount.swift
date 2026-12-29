@@ -322,7 +322,7 @@ struct AccountBackup: Codable, Equatable {
 
 extension AccountConversations {
     func validate() throws {
-        guard (1...7).contains(schema) else { throw AccountBackupError.unsupportedSchema(schema) }
+        guard (1...8).contains(schema) else { throw AccountBackupError.unsupportedSchema(schema) }
         guard projects.count <= 1000 else { throw AccountBackupError.limit("more than 1000 projects") }
         guard sessions.count <= 10000 else { throw AccountBackupError.limit("more than 10,000 conversations") }
         guard memories.count <= 10000 else { throw AccountBackupError.limit("more than 10,000 memories") }

@@ -221,3 +221,39 @@ struct ScheduleManager: View {
         }
     }
 }
+
+// Share a per-project preference between its window clock and review sheet.
+// The preferences key contains neither the vault path nor the project name.
+struct ProjectSchedules: View {
+    let database: [String]
+    let clock: Bool
+    @Binding var composer: String
+    @AppStorage private var enabled: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    init(database: [String], clock: Bool, composer: Binding<String>) {
+        self.database = database
+        self.clock = clock
+        _composer = composer
+        let scope = SHA256.hash(data: Data(database.joined(separator: "\0").utf8))
+        _enabled = AppStorage(wrappedValue: false, "mars.review." + Data(scope).base64EncodedString())
+    }
+
+    var body: some View {
+        if clock {
+            ScheduleClock(database: database, enabled: enabled)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Automation").font(.title2.weight(.semibold))
+                    Spacer()
+                    Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+                Text(verbatim: database[2] + " · This Mac · Requires an open window on this project")
+                ScrollView {
+                    ScheduleManager(database: database, composer: $composer, enabled: $enabled)
+                }
+            }.padding(20).frame(width: 620, height: 510)
+        }
+    }
+}

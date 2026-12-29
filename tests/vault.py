@@ -36,6 +36,136 @@ class Vault(unittest.TestCase):
     def db(self, *args, **kwargs):
         return self.invoke("db", self.path, "p", *args, **kwargs)
 
+    def test_review_chain(self):
+        self.invoke("init",self.path)
+        self.db("open-project")
+        first = self.db("schedule","0","0","-",data="Inspect")
+        second = self.db("schedule","0","0",str(first),data="Confirm")
+        self.db("manual-review",str(second),fail=True)
+        self.invoke("db",self.path,"other","manual-review",str(first),fail=True)
+        self.assertEqual(self.db("manual-review",str(first)),"Inspect")
+        self.db("manual-review",str(first),fail=True)
+        self.assertTrue(self.db("finish",str(first),"done",data="Reviewed"))
+        self.assertEqual(self.db("manual-review",str(second)),"Confirm")
+        self.assertTrue(self.db("finish",str(second),"cancelled",data="Cancelled"))
+        self.assertFalse(self.db("finish",str(second),"done",data="Late"))
+        self.assertEqual(self.db("events",str(second)),["waiting","running","cancelled"])
+
+    def test_desktop_upgrade(self):
+        self.legacy(7)
+        self.invoke("migrate", self.old, self.path)
+        self.assertEqual(self.db("history", "s")[0][2], MARK)
+        self.assertEqual(self.db("locations"), [])
+        self.assertEqual(self.db("sidebar")[0][5], 0)
+        self.db("focus", "s", "settle")
+        self.assertEqual(self.db("sidebar")[0][5], -1)
+        self.invoke("verify", self.path)
+
+    def test_desktop_state(self):
+        self.invoke("init", self.path)
+        self.db("create", "coding")
+        root = self.folder / "work"
+        root.mkdir()
+        self.db("location-save", "app", root)
+        self.db("location-save", "app", self.folder, fail=True)
+        self.assertEqual(self.db("location-open", "app", root)["path"], str(root))
+        self.assertEqual(self.invoke("db", self.path, "other", "locations"), [])
+        self.invoke("db", self.path, "other", "focus", "coding", "settle", fail=True)
+        self.db("focus", "coding", "hour")
+        self.assertGreater(self.db("sidebar")[0][5], time.time())
+        self.db("focus", "coding", "settle")
+        dest = self.folder / "backup.mars"
+        self.invoke("backup", self.path, dest)
+        self.assertEqual(self.invoke("db", dest, "p", "sidebar")[0][5], -1)
+        self.assertEqual(self.invoke("db", dest, "p", "locations"), self.db("locations"))
+        single = self.folder / "session.mars"
+        self.db("export", "coding", single)
+        self.assertEqual(self.invoke("db", single, "p", "locations"), [])
+        self.db("focus", "coding", "wake")
+        self.assertEqual(self.db("sidebar")[0][5], 0)
+        root.rename(self.folder / "original")
+        root.mkdir()
+        self.db("location-open", "app", root, fail=True)
+        self.assertEqual(self.db("location-forget", "app", root), [])
+        self.assertTrue(root.is_dir())
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "macOS index reader")
+    def test_index_review(self):
+        self.invoke("init", self.path)
+        root = self.folder / "repo"
+        root.mkdir()
+        for args in (["init", "-q", "--object-format=sha1"], ["add", "file.txt"]):
+            (root / "file.txt").write_text("before\n")
+            subprocess.run(["git", *args], cwd=root, check=True, timeout=5,
+                           env={"PATH":"/usr/bin:/bin","HOME":str(self.folder),"GIT_CONFIG_NOSYSTEM":"1"})
+        (root / "file.txt").write_text("after\n")
+        request = ("project-context","chat", root, "git")
+        self.assertIn("Modified · file.txt", self.db(*request, "", "")["text"])
+        diff = self.db(*request, "file.txt", "")["text"]
+        self.assertIn("-before",diff)
+        self.assertIn("+after",diff)
+        (root / ".gitignore").write_text("file.txt\n")
+        self.db(*request, "file.txt", "", fail=True)
+        (root / ".git/index").write_bytes(b"DIRC")
+        self.db(*request, "", "", fail=True)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "macOS sandbox")
+    def test_filter_review(self):
+        self.invoke("init", self.path)
+        root = self.folder / "work"
+        root.mkdir()
+        file = root / "note.txt"
+        file.write_text("one\n")
+        request = ("desktop-filter","chat",root,"/usr/bin/wc","note.txt")
+        pin = self.db(*request,"preview")["pin"]
+        self.db("desktop-filter","other",root,"/usr/bin/wc","note.txt",pin,fail=True)
+        self.db("desktop-filter","chat",root,"/bin/sh","note.txt","preview",fail=True)
+        file.write_text("two lines\nhere\n")
+        self.db(*request,pin,fail=True)
+        self.db("policy-set","execute","*","deny")
+        self.db(*request,"preview",fail=True)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "macOS sandbox")
+    def test_filter_execution(self):
+        self.invoke("init", self.path)
+        (self.folder / "note.txt").write_text("two lines\nhere\n")
+        request = ("desktop-filter","chat",self.folder,"/usr/bin/wc","note.txt")
+        result = self.db(*request,self.db(*request,"preview")["pin"])
+        self.assertEqual(result["exit"],0,result["stderr"])
+        self.assertEqual(result["stdout"].split()[0],"2")
+
+    def test_skill_snapshot(self):
+        self.invoke("init", self.path)
+        (self.folder / "SKILL.md").write_text("Check types")
+        request = ("project-context","chat",self.folder,"skill")
+        self.assertEqual(self.db(*request,"","")["text"],"SKILL.md")
+        snapshot = self.db(*request,"SKILL.md","")["text"]
+        self.assertIn("SHA-256",snapshot)
+        self.assertTrue(snapshot.endswith("Check types"))
+        (self.folder / "SKILL.md").write_text("x"*16001)
+        self.db(*request,"SKILL.md","",fail=True)
+        self.db(*request,"history.mars","",fail=True)
+
+    def test_project_context(self):
+        self.invoke("init", self.path)
+        self.db("create", "coding")
+        root = self.folder / "work"
+        root.mkdir()
+        (root / "main.rs").write_text("fn main() {}")
+        (root / ".gitignore").write_text("secret.txt\n")
+        (root / "secret.txt").write_text(MARK)
+        preview = self.db("project-context", "coding", root, "file", "main.rs", "")
+        self.assertEqual(preview["text"], "fn main() {}")
+        self.assertFalse(preview["limited"])
+        listing = self.db("project-context", "coding", root, "folder", "", "")
+        self.assertEqual(listing["text"], "main.rs")
+        self.assertEqual(self.db("project-context","coding",root,"glob","","*.rs")["text"], "main.rs")
+        found = self.db("project-context", "coding", root, "search", "", "main")
+        self.assertIn("main.rs:1:", found["text"])
+        self.db("project-context", "coding", root, "file", "secret.txt", "", fail=True)
+        self.invoke("db", self.path, "other", "project-context", "coding", root,
+                    "file", "main.rs", "", fail=True)
+
     def test_marsian_instructions_never_enter_timeline(self):
         self.invoke("init", self.path)
         prefix = MARK + "\n\n"

@@ -800,7 +800,59 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         }
         ["db", path, p, op, rest @ ..] => {
             let mut db = storage(path, private)?;
+            let locations = || db.locations(p).map(|rows|json!(rows.into_iter().map(|(name,path)|json!({"name":name,"path":path})).collect::<Vec<_>>()));
             let result = match (*op, rest) {
+                ("desktop-filter",[session,folder,program,relative,approval]) if private.is_some() => {
+                    use sha2::{Digest,Sha256};
+                    use std::os::unix::fs::MetadataExt;
+                    let stop=agent_cancel_flag(native)?;
+                    if !db.context_scope(p,session).unwrap_or(false)
+                        || !matches!(*program,"/usr/bin/head"|"/usr/bin/tail"|"/usr/bin/wc"|"/bin/cat")
+                        || db.policy_get(p,"execute",program).map_err(|_|"Cannot check command policy.")?.as_deref()==Some("deny")
+                    {return Err("This file command is blocked for the current project.".into());}
+                    let root=mars_core::workspace::canonical_root(folder).map_err(|_|"Choose the project folder again.")?;
+                    if root.to_str()!=Some(*folder){return Err("Choose a canonical project folder.".into());}
+                    let meta=std::fs::symlink_metadata(&root).map_err(|_|"Folder unavailable.")?;
+                    let args=vec![relative.to_string()];
+                    let (review,digest)=mars_core::exec::preview(&root,program,&args,10)?;
+                    let scope=json!([p,session,folder,meta.dev(),meta.ino(),digest]);
+                    let pin=mars_core::policy::hex(&Sha256::digest(scope.to_string().as_bytes()));
+                    if *approval=="preview" {
+                        Ok(json!({"review":review,"pin":pin}))
+                    } else {
+                        if *approval!=pin {return Err("Command or file changed. Review again.".into());}
+                        let result=mars_core::exec::run(&root,program,&args,10,&digest,stop)?;
+                        Ok(json!({"program":program,"args":args,"exit":result.exit_code,"duration":result.duration_ms,"limited":result.truncated,"cancelled":result.cancelled,"timedOut":result.timed_out,"stdout":result.stdout,"stderr":result.stderr}))
+                    }
+                }
+                ("locations", []) if private.is_some() => locations(),
+                ("location-save",[name,folder]) if private.is_some() => {
+                    db.save_location(p,name,folder).map_err(|_|"Choose an accessible, unique folder and a new name (64 bytes maximum). Each project can save 16 folders.")?;
+                    locations()
+                }
+                ("location-forget",[name,folder]) if private.is_some() => {
+                    if !db.forget_location(p,name,folder).unwrap_or(false) {return Err("Folder list changed. Refresh folders.".into());}
+                    locations()
+                }
+                ("location-open",[name,folder]) if private.is_some() => {
+                    if !db.use_location(p,name,folder).unwrap_or(false) {return Err("Folder moved, inaccessible or replaced. Select it again in Finder.".into());}
+                    Ok(json!({"name":name,"path":folder}))
+                }
+                ("sidebar",[])=>db.sidebar(p).map(|rows|json!(rows.into_iter().map(|((id,title,pin,archive,count),wake)|json!([id,title,pin,archive,count,wake])).collect::<Vec<_>>())),
+                ("focus",[session,action])=>{
+                    if !db.focus(p,session,action).map_err(|_|"Cannot change conversation state.")? {return Err("Refresh conversations and finish any pending agent run first.".into());}
+                    Ok(json!(true))
+                }
+                ("project-context", [session, folder, kind, relative, query]) => {
+                    if !db.context_scope(p,session).map_err(|_|"Cannot verify this session.")? {
+                        return Err("The selected session belongs to another project.".into());
+                    }
+                    let root=mars_core::workspace::canonical_root(folder).map_err(|_|"Choose an accessible project folder.")?;
+                    if root.to_str()!=Some(*folder) {return Err("Choose the original project folder again.".into());}
+                    let result=mars_core::workspace::context_preview(&root,kind,relative,query)?;
+                    println!("{result}");
+                    return Ok(());
+                }
                 ("export",[s,destination])=>{
                     let count=db.export(p,s,destination.as_ref()).map_err(|e|format!("Export failed. Use a new file and check for an incomplete transcript. {e}"))?;
                     println!("{count}");
@@ -832,6 +884,10 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 ("discard", [s]) => db.close_turn(p, s, None, false).map(|_| json!(true)),
                 ("open-project", []) => db.ensure_project(p).map(|_|json!(true)),
                 ("projects", []) => db.projects().map(|x|json!(x)),
+                ("manual-review",[id]) => {
+                    let text=db.begin_manual_review(p,number(id)?).map_err(|_|"Check the due date, prerequisite and task state. Open scheduled prompts in Automation.")?;
+                    Ok(json!(text))
+                }
                 ("tasks", []) => db.recent_tasks(p).map(|x|json!(x)),
                 ("memories", []) => db.memories(p, now()?).map(|x| json!(x)),
                 ("schedule", [due, priority, dep]) => db
@@ -851,7 +907,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 ("events", [id]) => db.events(p, number(id)?).map(|x| json!(x)),
                 ("reap", []) => db.recover(p, now()?).map(|x| json!(x)),
                 ("finish", [id, state]) => db
-                    .finish(p, number(id)?, state, &input()?)
+                    .finish_at(p, number(id)?, state, &input()?, now()?)
                     .map(|x| json!(x)),
 
                 ("sessions", []) => db.sessions(p).map(|x| json!(x)),

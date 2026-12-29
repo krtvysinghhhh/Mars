@@ -32,7 +32,7 @@ self-verifying form.
   "profile": { "version": 1, "id": "…", "name": "Local Account", "createdAt": 1798459200 },
   "preferences": { "mars.textSize": "Large", "mars.theme.v1": { … } },
   "conversations": {
-    "schema": 7,
+    "schema": 8,
     "projects": [ { "id": "personal", "name": "personal" } ],
     "sessions": [
       {
@@ -50,7 +50,7 @@ self-verifying form.
 ```
 
 - `conversations.schema` is the vault schema version that produced the
-  snapshot (currently 7). Import accepts schemas 1–7 and inserts through the
+  snapshot (currently 8). Import accepts schemas 1–8 and inserts through the
   current tables, which keeps older snapshots restorable through the normal
   vault migrations.
 - `message.id` is metadata recorded at export time; imported messages keep
@@ -64,7 +64,10 @@ self-verifying form.
 ## Included data
 
 Conversations (projects, sessions with pinned/archived flags, messages,
-message metadata) and project memories from the active vault, the local
+message metadata) and project memories from the active vault. Desktop
+workspace metadata added in vault schema 8 (saved folders, terminal and
+review state) is not part of the portable account backup; it remains in the
+encrypted vault on this Mac. the local
 profile (id, name, created time), and the whitelisted preferences:
 
 - `mars.textSize`, `mars.theme.v1`

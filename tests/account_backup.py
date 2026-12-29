@@ -47,7 +47,7 @@ class AccountBackup(unittest.TestCase):
         self.seed(self.path)
         self.db(self.path, "create", "existing", data="keep")
         exported = json.loads(self.db(self.path, "account-export").stdout)
-        self.assertEqual(exported["schema"], 7)
+        self.assertEqual(exported["schema"], 8)
         self.assertEqual([p["id"] for p in exported["projects"]], ["p"])
         by_id = {s["id"]: s for s in exported["sessions"]}
         self.assertEqual(set(by_id), {"s", "existing"})
@@ -91,7 +91,7 @@ class AccountBackup(unittest.TestCase):
             b"[]",
             json.dumps({}).encode(),
             json.dumps({**exported, "schema": 0}).encode(),
-            json.dumps({**exported, "schema": 8}).encode(),
+            json.dumps({**exported, "schema": 9}).encode(),
             json.dumps({**exported, "projects": "p"}).encode(),
             json.dumps({**exported, "projects": [{"id": "a/b", "name": "bad"}]}).encode(),
             json.dumps({**exported, "projects": [{"id": "..", "name": "bad"}]}).encode(),
