@@ -790,6 +790,14 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             serde_json::json!(mars_core::policy::preview(root.as_ref(), file.as_ref())
                 .map_err(|e| e.to_string())?)
         ),
+        ["db", path, _p, "account-export", ..] => {
+            let db = storage(path, private)?;
+            println!("{}", db.account_export()?);
+        }
+        ["db", path, _p, "account-import", source] => {
+            let mut db = storage(path, private)?;
+            println!("{}", db.account_import(source.as_ref())?);
+        }
         ["db", path, p, op, rest @ ..] => {
             let mut db = storage(path, private)?;
             let result = match (*op, rest) {

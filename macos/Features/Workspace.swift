@@ -10,6 +10,8 @@ import UniformTypeIdentifiers
 
 struct Workspace: View {
     @StateObject var runner = Runner()
+    @ObservedObject private var textSettings = TextSettings.shared
+    @ObservedObject private var profile = LocalProfileStore.shared
     let home: URL
     @SceneStorage("mars.provider") var provider = UserDefaults.standard.string(forKey: "lastProvider") ?? "local"
     @ViewState var model = UserDefaults.standard.string(forKey: "lastModel").flatMap {
@@ -61,6 +63,7 @@ struct Workspace: View {
     @StateObject var hubRunner = Runner()
     @StateObject var downloadRunner = Runner()
     @ViewState var marsianInput = ""
+    @FocusState var marsianFocused: Bool
     @ViewState var marsianInstructions = ""
     @ViewState var showMarsianControls = false
     @ViewState var showMarsianPermissions = false
@@ -206,6 +209,7 @@ struct Workspace: View {
         .modifier(HiddenWindowTitle())
         .foregroundColor(theme.text)
         .preferredColorScheme(theme.scheme)
+        .dynamicTypeSize(textSettings.size.dynamicTypeSize)
         .confirmationDialog("Remove \(pendingRemovalSession) from \(project)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
             Button("Save a copy and remove…", role: .destructive) { exportSession(pendingRemovalSession, removing: true) }
         } message: {
@@ -533,7 +537,7 @@ struct Workspace: View {
         return VStack(alignment: .leading, spacing: 6 * theme.spacing) {
             if compact {
                 Text("Mars").font(.system(.caption, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
-                    .lineLimit(1).frame(maxWidth: .infinity).padding(.bottom, 4)
+                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .center).padding(.bottom, 4)
             } else {
                 HStack(spacing: 8) {
                     Text("Mars").font(.system(.body, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
@@ -550,7 +554,7 @@ struct Workspace: View {
                 }
             }
             if !compact {
-                Text("Library").font(.caption2.weight(.semibold)).foregroundColor(.secondary)
+                Text("Library").font(.caption.weight(.semibold)).foregroundColor(.secondary)
                     .padding(.top, 2)
                 Divider()
             }
@@ -560,16 +564,11 @@ struct Workspace: View {
                 }
             }
             if compact {
-                Button { commitWidth(260) } label: {
-                    Image(systemName: "magnifyingglass").font(.system(.body)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
-                }
-                .buttonStyle(.plain).help("Search conversations").accessibilityLabel("Search conversations")
+                SidebarCompactButton(title: "Search conversations", symbol: "magnifyingglass") { expandSearch() }
             } else {
-                TextField("Search conversations", text: $searchTerm)
-                    .font(.system(.callout))
-                    .focused($searchFocused)
-                    .accessibilityLabel("Search conversations in the current project")
-                    .onSubmit { runSearch() }
+                SidebarSearchField(text: $searchTerm, focused: $searchFocused,
+                                   onSubmit: { runSearch() },
+                                   onClear: { searchTerm = ""; runner.matches = nil })
                 HStack(spacing: 6) {
                     Text(project).font(.system(.subheadline, weight: .medium)).lineLimit(1)
                     Spacer()
@@ -619,10 +618,17 @@ struct Workspace: View {
                     .padding(.top, 6)
             }
             Spacer()
+            profileAccess(compact: compact)
             settingsAccess(compact: compact).padding(compact ? 2 : 6)
         }
         .padding(compact ? 4 : 8)
         .background(theme.sidebar.ignoresSafeArea())
+    }
+    func profileAccess(compact: Bool) -> some View {
+        LocalProfileSidebarRow(profile: profile.profile, compact: compact) {
+            if compactSplit { showInspector = false }
+            section = "Settings"
+        }
     }
     static func width(_ requested: CGFloat, available: CGFloat) -> CGFloat {
         let preferred: CGFloat = requested == 0 ? 260 : min(max(requested, 60), 420)
@@ -677,18 +683,19 @@ struct Workspace: View {
     }
     @ViewBuilder func settingsAccess(compact: Bool) -> some View {
         if compact {
-            Button { section = "Settings" } label: {
-                Image(systemName: "gearshape").font(.system(.body)).frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeight)
-            }
-            .buttonStyle(.plain).help("Settings").accessibilityLabel("Settings")
+            SidebarCompactButton(title: "Settings", symbol: "gearshape") { section = "Settings" }
         } else if #available(macOS 14.0, *) {
-            SettingsLink { Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading) }
+            SettingsLink { SidebarHoverRowLabel(title: "Settings", symbol: "gearshape") }
                 .buttonStyle(.plain)
+                .help("Settings")
+                .accessibilityLabel("Settings")
         } else {
             Button { section = "Settings" } label: {
-                Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading)
+                SidebarHoverRowLabel(title: "Settings", symbol: "gearshape")
             }
             .buttonStyle(.plain)
+            .help("Settings")
+            .accessibilityLabel("Settings")
         }
     }
     func conversationList(compact: Bool = false) -> some View {
@@ -1381,7 +1388,8 @@ struct Workspace: View {
             ChatComposer(text: $input, isActive: runner.active, canSend: Self.exactAction(input).map { available($0) } ?? canSend, focused: $composerFocused,
                          onSend: sendFromComposer, onStop: { runner.stop() },
                          onAttach: attachText, onImage: chooseImage,
-                         selectedModel: model.isEmpty ? "" : ModelRoute.display(provider) + " · " + model,
+                         selectedModel: model,
+                         selectedProvider: ModelRoute.display(provider),
                          showModels: $showModelPopover, verified: runner.verifiedSelection(provider, model),
                          listed: runner.canUseCatalog(provider) && runner.models.contains(model),
                          connection: { modelPopover }, tools: { toolsMenuContent })
@@ -1635,6 +1643,7 @@ struct Workspace: View {
         Button("Load timeline") { loadTimeline() }
     }
     func sendFromComposer() {
+        guard !runner.active else { return }
         if let action = Self.exactAction(input) {
             complete(action)
             return
@@ -1737,6 +1746,8 @@ struct Workspace: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Settings").font(DesignTokens.heading)
+                LocalAccountView(runner: runner, home: home, vault: vault)
+                Divider()
                 VaultControlsView(runner: runner, home: home)
                 Divider()
                 Text("Project").font(.headline)
@@ -1794,9 +1805,15 @@ struct Workspace: View {
         let all = sections.map { $0.name } + legacySections + ["New conversation", "Toggle sidebar", "Toggle inspector", "Find conversations", "Choose model", "Focus message"]
         return all.filter { commandSearch.isEmpty || $0.localizedCaseInsensitiveContains(commandSearch) }
     }
+    func expandSearch() {
+        commitWidth(SidebarMetrics.expandWidth)
+        DispatchQueue.main.async { searchFocused = true }
+    }
     func revealSearch() {
         if compactSplit { showInspector = false }
         collapsed = false
+        let current = liveWidth ?? CGFloat(windowWidth > 0 ? windowWidth : storedSidebarWidth)
+        if current < 120 { commitWidth(SidebarMetrics.expandWidth) }
         DispatchQueue.main.async { searchFocused = true }
     }
     func performCommand(_ command: String) {

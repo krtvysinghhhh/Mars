@@ -3,6 +3,12 @@ import Darwin
 import SwiftUI
 import AppKit
 
+func throwsBackup<T>(_ body: () throws -> T) -> AccountBackupError? {
+    do { _ = try body(); return nil }
+    catch let error as AccountBackupError { return error }
+    catch { return nil }
+}
+
 // The default suite uses only a disposable database and loopback.
 @main
 struct RunnerCheck {
@@ -158,6 +164,198 @@ struct RunnerCheck {
         for n in 1...4 { precondition(Runner.prefixEnd(Data(unicode.prefix(n)), from: 0) == 1) }
         precondition(Runner.prefixEnd(unicode, from: 1) == 5)
         precondition(Runner.prefixEnd(Data([255, 65]), from: 0) == 2)
+        // Text size preference persistence and invalid-value fallback.
+        let textSuite = "dev.mars.test.text." + UUID().uuidString
+        let textPrefs = UserDefaults(suiteName: textSuite)!
+        defer { textPrefs.removePersistentDomain(forName: textSuite) }
+        let textSettings = TextSettings(prefs: textPrefs)
+        precondition(textSettings.size == .medium)
+        precondition(TextSize.medium.dynamicTypeSize == .large)
+        precondition(TextSize.small.dynamicTypeSize == .medium)
+        precondition(TextSize.extraLarge.dynamicTypeSize == .xxLarge)
+        textSettings.size = .extraLarge
+        precondition(textPrefs.string(forKey: TextSize.defaultsKey) == "Extra Large")
+        precondition(TextSettings(prefs: textPrefs).size == .extraLarge)
+        textPrefs.set("Gigantic", forKey: TextSize.defaultsKey)
+        precondition(TextSettings(prefs: textPrefs).size == .medium)
+        textSettings.reload()
+        precondition(textSettings.size == .medium)
+
+        // Return sends; Shift+Return inserts a newline; empty or in-flight
+        // Return is consumed without sending.
+        precondition(ComposerKey.action(keyCode: 36, modifiers: [], canSend: true) == .send)
+        precondition(ComposerKey.action(keyCode: 76, modifiers: [], canSend: true) == .send)
+        precondition(ComposerKey.action(keyCode: 36, modifiers: [], canSend: false) == .ignore)
+        precondition(ComposerKey.action(keyCode: 36, modifiers: .shift, canSend: true) == .newline)
+        precondition(ComposerKey.action(keyCode: 36, modifiers: .shift, canSend: false) == .newline)
+        precondition(ComposerKey.action(keyCode: 36, modifiers: .command, canSend: true) == .pass)
+        precondition(ComposerKey.action(keyCode: 36, modifiers: .option, canSend: true) == .pass)
+        precondition(ComposerKey.action(keyCode: 51, modifiers: [], canSend: true) == .pass)
+
+        // Model display is uppercase presentation only.
+        precondition(ChatComposer<EmptyView, EmptyView>.displayModel("gpt-4o_mini") == "GPT-4O_MINI")
+        precondition(ChatComposer<EmptyView, EmptyView>.displayModel("  model:tag ") == "MODEL:TAG")
+        precondition(ChatComposer<EmptyView, EmptyView>.displayModel("   ").isEmpty)
+
+        // Shared compact sidebar geometry keeps every icon on one axis.
+        let compactFrame = SidebarMetrics.compactIconFrame(containerWidth: 44)
+        precondition(compactFrame.midX == 22 && compactFrame.midY == SidebarMetrics.rowHeight / 2)
+        precondition(compactFrame.width == SidebarMetrics.iconColumn &&
+                     compactFrame.height == SidebarMetrics.iconColumn)
+        precondition(SidebarMetrics.compactIconFrame(containerWidth: 0).width == 0)
+        precondition(SidebarMetrics.expandWidth == 260)
+
+        // Local profile validation and persistence.
+        let profileSuite = "dev.mars.test.profile." + UUID().uuidString
+        let profilePrefs = UserDefaults(suiteName: profileSuite)!
+        defer { profilePrefs.removePersistentDomain(forName: profileSuite) }
+        let profileStore = LocalProfileStore(prefs: profilePrefs)
+        precondition(profileStore.profile.isValid && profileStore.profile.name == "Local Account")
+        let originalID = profileStore.profile.id
+        profileStore.rename("  padded  ")
+        precondition(profileStore.profile.name == "Local Account")
+        profileStore.rename("Work Laptop")
+        precondition(profileStore.profile.name == "Work Laptop" && profileStore.profile.id == originalID)
+        precondition(LocalProfileStore(prefs: profilePrefs).profile.name == "Work Laptop")
+        profilePrefs.removeObject(forKey: LocalProfileStore.defaultsKey)
+        let migrated = LocalProfileStore(prefs: profilePrefs)
+        precondition(migrated.profile.isValid && migrated.profile.id != originalID)
+
+        // Portable backup validation, integrity and atomic writes.
+        let sampleProfile = LocalProfile(id: "local-profile-1", name: "Local Account", createdAt: 1_798_459_200)
+        let sampleConversations = AccountConversations(
+            schema: 7,
+            projects: [.init(id: "personal", name: "personal")],
+            sessions: [.init(id: "session-1", project: "personal", title: "Backup check", pinned: false, archived: false,
+                             messages: [.init(id: 1, role: "user", body: "unique-payload-9271"),
+                                        .init(id: 2, role: "assistant", body: "reply")])],
+            memories: [.init(project: "personal", name: "editor", value: "monospace", source: "manual", expires: nil)])
+        let samplePreferences: [String: JSONValue] = [
+            "mars.textSize": .string("Large"), "mars.follow": .bool(false), "sidebarWidth": .number(230),
+        ]
+        let sampleBackup = AccountBackup.make(profile: sampleProfile, preferences: samplePreferences,
+                                              conversations: sampleConversations)
+        precondition(sampleBackup.checksum?.count == 64 && sampleBackup.checksum == sampleBackup.canonicalChecksum)
+        let sealedData = try sampleBackup.encoded(includeChecksum: true)
+        let decoded = try AccountBackup.decode(sealedData, fileExtension: "marsbackup")
+        precondition(decoded == sampleBackup)
+        precondition(decoded.conversations.messageCount == 2)
+        let plainData = try sampleBackup.encoded(includeChecksum: false)
+        let plain = try AccountBackup.decode(plainData, fileExtension: "json")
+        precondition(plain.checksum == nil && plain.conversations == sampleConversations)
+        precondition(throwsBackup { _ = try AccountBackup.decode(plainData, fileExtension: "marsbackup") } == .missingField("checksum"))
+        precondition(throwsBackup { _ = try AccountBackup.decode(sealedData, fileExtension: "txt") } == .unsupportedExtension("txt"))
+        precondition(throwsBackup { _ = try AccountBackup.decode(Data("{}".utf8), fileExtension: "json") } == .missingField("format"))
+        precondition(throwsBackup { _ = try AccountBackup.decode(Data("nope".utf8), fileExtension: "json") } == .invalidJSON)
+        var tampered = String(decoding: sealedData, as: UTF8.self)
+        tampered = tampered.replacingOccurrences(of: "unique-payload-9271", with: "changed-payload-9271")
+        precondition(throwsBackup { _ = try AccountBackup.decode(Data(tampered.utf8), fileExtension: "marsbackup") } == .invalidChecksum)
+        var object = try JSONSerialization.jsonObject(with: sealedData) as! [String: Any]
+        object["version"] = 2
+        let futureData = try JSONSerialization.data(withJSONObject: object)
+        precondition(throwsBackup { _ = try AccountBackup.decode(futureData, fileExtension: "json") } == .unsupportedVersion(2))
+        object["version"] = 1
+        object["format"] = "other.backup"
+        let foreignData = try JSONSerialization.data(withJSONObject: object)
+        precondition(throwsBackup { _ = try AccountBackup.decode(foreignData, fileExtension: "json") } == .unsupportedFormat)
+        var missing = object
+        missing.removeValue(forKey: "format")
+        missing.removeValue(forKey: "checksum")
+        let missingData = try JSONSerialization.data(withJSONObject: missing)
+        precondition(throwsBackup { _ = try AccountBackup.decode(missingData, fileExtension: "json") } == .missingField("format"))
+
+        // Conversation safety limits and path/control-character checks.
+        func rejects(_ conversations: AccountConversations) -> Bool {
+            do {
+                var backup = sampleBackup
+                backup.conversations = conversations
+                backup.seal()
+                _ = try AccountBackup.decode(try backup.encoded(includeChecksum: true), fileExtension: "marsbackup")
+                return false
+            } catch { return true }
+        }
+        var bad = sampleConversations
+        bad.schema = 8
+        precondition(rejects(bad))
+        bad = sampleConversations
+        bad.projects = [.init(id: "../escape", name: "bad")]
+        precondition(rejects(bad))
+        bad = sampleConversations
+        bad.sessions = [.init(id: "s", project: "missing", title: "t", pinned: false, archived: false, messages: [])]
+        precondition(rejects(bad))
+        bad = sampleConversations
+        bad.sessions = [.init(id: "s", project: "personal", title: "t", pinned: false, archived: false,
+                              messages: [.init(id: 1, role: "root", body: "x")])]
+        precondition(rejects(bad))
+        bad = sampleConversations
+        bad.sessions = [.init(id: "s", project: "personal", title: "t", pinned: false, archived: false, messages: []),
+                        .init(id: "s", project: "personal", title: "u", pinned: false, archived: false, messages: [])]
+        precondition(rejects(bad))
+        bad = sampleConversations
+        bad.memories = [.init(project: "personal", name: "k", value: "v\u{0}", source: "s", expires: nil)]
+        precondition(rejects(bad))
+
+        // Preference capture/apply uses a strict whitelist and never touches
+        // credential secrets.
+        precondition(throwsBackup { try AccountPreferences.validate(["openai_api_key": .string("secret")]) } ==
+                     .unsupportedPreference("openai_api_key"))
+        precondition(throwsBackup { try AccountPreferences.validate(["mars.textSize": .string("Huge")]) } ==
+                     .invalidField("preferences.mars.textSize"))
+        precondition(throwsBackup { try AccountPreferences.validate(["sidebarWidth": .number(10)]) } ==
+                     .invalidField("preferences.sidebarWidth"))
+        let applySuite = "dev.mars.test.apply." + UUID().uuidString
+        let applyPrefs = UserDefaults(suiteName: applySuite)!
+        defer { applyPrefs.removePersistentDomain(forName: applySuite) }
+        let applied = try AccountPreferences.apply(samplePreferences, to: applyPrefs)
+        precondition(applied == 3)
+        precondition(applyPrefs.string(forKey: "mars.textSize") == "Large" &&
+                     applyPrefs.bool(forKey: "mars.follow") == false &&
+                     applyPrefs.double(forKey: "sidebarWidth") == 230)
+        let captured = AccountPreferences.capture(from: applyPrefs)
+        precondition(captured["mars.textSize"] == .string("Large") &&
+                     captured["mars.follow"] == .bool(false) &&
+                     captured["sidebarWidth"] == .number(230))
+        let restoredText = TextSettings(prefs: applyPrefs)
+        precondition(restoredText.size == .large)
+        precondition(!Set(captured.keys).contains { $0.lowercased().contains("key") || $0.lowercased().contains("token") })
+        let themeSourceSuite = "dev.mars.test.theme." + UUID().uuidString
+        let themeSourcePrefs = UserDefaults(suiteName: themeSourceSuite)!
+        defer { themeSourcePrefs.removePersistentDomain(forName: themeSourceSuite) }
+        let sourceTheme = MarsTheme(prefs: themeSourcePrefs)
+        sourceTheme.state.style = .custom
+        sourceTheme.palette.glow = 0x112233
+        let themeCapture = AccountPreferences.capture(from: themeSourcePrefs)
+        precondition(themeCapture["mars.theme.v1"] != nil)
+        let themeDestSuite = "dev.mars.test.theme.dest." + UUID().uuidString
+        let themeDestPrefs = UserDefaults(suiteName: themeDestSuite)!
+        defer { themeDestPrefs.removePersistentDomain(forName: themeDestSuite) }
+        _ = try AccountPreferences.apply(themeCapture, to: themeDestPrefs)
+        let restoredTheme = MarsTheme(prefs: themeDestPrefs)
+        restoredTheme.reload()
+        precondition(restoredTheme.palette.glow == 0x112233)
+
+        // Atomic file export: owner-only permissions, supported extension
+        // only, and readback of the complete document.
+        let backupFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: backupFolder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: backupFolder) }
+        let backupURL = backupFolder.appendingPathComponent("account.marsbackup")
+        try sampleBackup.write(to: backupURL, includeChecksum: true)
+        let permissions = try FileManager.default.attributesOfItem(atPath: backupURL.path)[.posixPermissions] as? NSNumber
+        precondition(permissions?.intValue == 0o600)
+        let loaded = try AccountBackup.load(from: backupURL)
+        precondition(loaded == sampleBackup)
+        var second = sampleBackup
+        second.conversations.sessions[0].title = "Replaced"
+        second.seal()
+        try second.write(to: backupURL, includeChecksum: true)
+        let replaced = try AccountBackup.load(from: backupURL)
+        precondition(replaced.conversations.sessions[0].title == "Replaced")
+        precondition(throwsBackup { try sampleBackup.write(to: backupFolder.appendingPathComponent("x.txt"), includeChecksum: true) } ==
+                     .unsupportedExtension("txt"))
+        let exportedNames = try FileManager.default.contentsOfDirectory(atPath: backupFolder.path)
+        precondition(exportedNames == ["account.marsbackup"])
+
         if CommandLine.arguments.dropFirst() == ["--offline"] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

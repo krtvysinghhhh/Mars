@@ -188,23 +188,29 @@ struct MessageRow: View {
     var body: some View {
         Group {
             if message.role == "user" {
-                HStack {
-                    Spacer(minLength: 60)
-                    VStack(alignment: .trailing, spacing: 2) {
-                        MessageContent(source: message.body).equatable().font(DesignTokens.prose).lineSpacing(4)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .obsidianPanel(border: DesignTokens.hairline)
-                        actions
-                    }
+                // Clean, right-aligned text block with no bubble or border.
+                // The eyebrow and alignment distinguish the user's turn while
+                // long prompts stay left-aligned inside their reading measure.
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("You")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(DesignTokens.secondaryText)
+                    MessageContent(source: message.body).equatable().font(DesignTokens.prose).lineSpacing(5)
+                        .multilineTextAlignment(.leading)
+                        .textSelection(.enabled)
+                        .padding(.leading, 48)
+                    actions
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.top, 2)
             } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    MessageContent(source: message.body).equatable().font(DesignTokens.prose).lineSpacing(4)
+                VStack(alignment: .leading, spacing: 4) {
+                    MessageContent(source: message.body).equatable().font(DesignTokens.prose).lineSpacing(5)
+                        .multilineTextAlignment(.leading)
                         .textSelection(.enabled)
                     actions
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .onHover { hovering = $0 }

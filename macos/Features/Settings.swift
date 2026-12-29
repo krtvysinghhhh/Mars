@@ -40,7 +40,8 @@ struct SettingsView: View {
     @AppStorage("mars.agent.localReadGrant") private var savedReadGrant = ""
     @AppStorage("mars.favoriteModels") private var favorites = ""
     @ObservedObject private var theme = MarsTheme.shared
-    private let pages = ["General", "Appearance", "Providers & Accounts", "Models", "Local Inference",
+    @ObservedObject private var textSettings = TextSettings.shared
+    private let pages = ["General", "Local Account", "Appearance", "Providers & Accounts", "Models", "Local Inference",
                          "Agent & Tools", "MCP", "Memory", "Privacy & Data", "Shortcuts", "Diagnostics", "About"]
     private var database: [String] {
         let name = Workspace.validVault(vaultName) ? vaultName : "history.mars"
@@ -70,6 +71,8 @@ struct SettingsView: View {
         }
         .frame(width: 820, height: 550).background(theme.main)
         .preferredColorScheme(theme.scheme)
+        .foregroundColor(theme.text)
+        .dynamicTypeSize(textSettings.size.dynamicTypeSize)
         .onChange(of: page) { _ in runner.output = ""; runner.preferences = [] }
         .onChange(of: vaultName) { _ in runner.resetScope() }
         .sheet(isPresented: $showPermissions) { AgentSettingsView(runner: runner, database: database) }
@@ -77,6 +80,7 @@ struct SettingsView: View {
     @ViewBuilder private var settingsContent: some View {
         switch page {
         case "Privacy & Data": VaultControlsView(runner: runner, home: home)
+        case "Local Account": LocalAccountView(runner: runner, home: home, vault: database[1])
         case "General": GeneralPreferences()
         case "Appearance": ThemeEditor()
         case "Providers & Accounts": ProviderEditor(runner: runner, provider: $settingsProvider)
@@ -153,7 +157,8 @@ struct SettingsView: View {
                 shortcutRow("Tasks", "⌘4")
                 shortcutRow("Toggle sidebar", "⌘/")
                 shortcutRow("Toggle inspector", "⌘\\")
-                shortcutRow("Send message", "⌘↩")
+                shortcutRow("Send message", "Return")
+                shortcutRow("New line in message", "⇧Return")
                 shortcutRow("Stop generating", "⌘. / Esc")
                 Spacer()
             }

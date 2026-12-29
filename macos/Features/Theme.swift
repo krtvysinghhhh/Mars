@@ -8,6 +8,43 @@ import Network
 import CryptoKit
 import UniformTypeIdentifiers
 
+enum TextSize: String, CaseIterable, Codable {
+    case small = "Small", medium = "Medium", large = "Large", extraLarge = "Extra Large"
+    static let defaultsKey = "mars.textSize"
+    static let defaultValue = TextSize.medium
+    static func load(from prefs: UserDefaults) -> TextSize {
+        guard let raw = prefs.string(forKey: defaultsKey), let value = TextSize(rawValue: raw) else { return .medium }
+        return value
+    }
+    /// Native accessibility-scalable text styles. Medium is the default app size.
+    var dynamicTypeSize: DynamicTypeSize {
+        switch self {
+        case .small: return .medium
+        case .medium: return .large
+        case .large: return .xLarge
+        case .extraLarge: return .xxLarge
+        }
+    }
+    var id: String { rawValue }
+}
+
+final class TextSettings: ObservableObject {
+    static let shared = TextSettings()
+    @Published var size: TextSize {
+        didSet { if oldValue != size { prefs.set(size.rawValue, forKey: TextSize.defaultsKey) } }
+    }
+    private let prefs: UserDefaults
+    init(prefs: UserDefaults = .standard) {
+        self.prefs = prefs
+        self.size = TextSize.load(from: prefs)
+    }
+    /// Re-read after a backup restore replaces stored preferences.
+    func reload() {
+        let stored = TextSize.load(from: prefs)
+        if size != stored { size = stored }
+    }
+}
+
 final class MarsTheme: ObservableObject {
     static let shared = MarsTheme()
     enum Style: String, Codable, CaseIterable {
@@ -69,6 +106,12 @@ final class MarsTheme: ObservableObject {
     var scheme: ColorScheme? {
         palette.mode == "light" ? .light : (palette.mode == "dark" ? .dark : nil)
     }
+    /// Reload persisted theme state after a local account backup restore.
+    func reload() {
+        guard let data = prefs.data(forKey: "mars.theme.v1"), data.count < 32768,
+              let saved = try? JSONDecoder().decode(State.self, from: data) else { return }
+        state = saved
+    }
     static func luminance(_ rgb: UInt32) -> Double {
         func linear(_ shift: Int) -> Double {
             let component = Double((rgb >> shift) & 255) / 255
@@ -101,6 +144,7 @@ final class MarsTheme: ObservableObject {
 
 struct ThemeEditor: View {
     @ObservedObject private var theme = MarsTheme.shared
+    @ObservedObject private var text = TextSettings.shared
     private func color(_ key: WritableKeyPath<MarsTheme.Palette, UInt32>) -> Binding<Color> {
         Binding(get: {
             let rgb = theme.palette[keyPath: key]
@@ -122,6 +166,12 @@ struct ThemeEditor: View {
                 Text("Light").tag("light")
                 Text("Dark").tag("dark")
             }.pickerStyle(.segmented)
+            Picker("Text size", selection: $text.size) {
+                ForEach(TextSize.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            Text("Applies to messages, sidebar, composer and settings. Medium is the default; larger sizes use the system’s scalable text styles.")
+                .font(.caption).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 ColorPicker("Accent", selection: color(\.accent), supportsOpacity: false)
                 ColorPicker("Glow", selection: color(\.glow), supportsOpacity: false)
@@ -182,11 +232,13 @@ enum DesignTokens {
     static let error = adaptive(light: 0xBA1A1A, dark: 0xFFB4AB)
     static let readingColumn: CGFloat = 720
     static let composerWidth: CGFloat = 680
-    static let prose = Font.callout
-    static let mono = Font.system(.subheadline, design: .monospaced)
+    /// Body size is the default for conversation, composer and sidebar text.
+    static let prose = Font.body
+    static let mono = Font.system(.callout, design: .monospaced)
     static let heading = Font.title2.weight(.semibold)
     static let display = Font.system(.largeTitle, weight: .medium)
-    static let rowHeight: CGFloat = 28
+    static let rowHeight: CGFloat = 32
+    static let compactIconColumn: CGFloat = 28
     static let rowRadius: CGFloat = 6
 }
 

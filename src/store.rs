@@ -548,5 +548,381 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Secret-free conversation snapshot for a local account backup.
+    /// Mirrored by `macos/Features/LocalAccount.swift` and BACKUP_FORMAT.md.
+    pub fn account_export(&self) -> Result<serde_json::Value, String> {
+        use serde_json::{json, Map, Value};
+        let fail = |_| "Could not read conversations for backup.".to_string();
+        let projects = {
+            let mut q = self
+                .0
+                .prepare("SELECT id,name FROM project ORDER BY id")
+                .map_err(fail)?;
+            let rows = q
+                .query_map([], |r| {
+                    let mut m = Map::new();
+                    m.insert("id".into(), Value::String(r.get(0)?));
+                    m.insert("name".into(), Value::String(r.get(1)?));
+                    Ok(Value::Object(m))
+                })
+                .map_err(fail)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(fail)?
+        };
+        let mut sessions = Vec::new();
+        {
+            let mut q = self.0.prepare(
+                "SELECT id,project_id,title,pinned,archived FROM session ORDER BY project_id,id",
+            ).map_err(fail)?;
+            let rows = q
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)? != 0,
+                        r.get::<_, i64>(4)? != 0,
+                    ))
+                })
+                .map_err(fail)?;
+            let mut list = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(fail)?;
+            let mut mq = self
+                .0
+                .prepare(
+                    "SELECT id,role,body FROM message WHERE session_id=?1 ORDER BY id LIMIT 200001",
+                )
+                .map_err(fail)?;
+            for (id, project, title, pinned, archived) in list.drain(..) {
+                let messages = mq
+                    .query_map([&id], |r| {
+                        let mut m = Map::new();
+                        m.insert("id".into(), Value::Number(r.get::<_, i64>(0)?.into()));
+                        m.insert("role".into(), Value::String(r.get(1)?));
+                        m.insert("body".into(), Value::String(r.get(2)?));
+                        Ok(Value::Object(m))
+                    })
+                    .map_err(fail)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(fail)?;
+                if messages.len() > 200000 {
+                    return Err("Too many messages to export.".into());
+                }
+                sessions.push(json!({
+                    "id": id, "project": project, "title": title,
+                    "pinned": pinned, "archived": archived, "messages": messages
+                }));
+            }
+        }
+        let memories = {
+            let mut q = self.0.prepare(
+                "SELECT project_id,name,value,source,expires FROM memory ORDER BY project_id,name",
+            ).map_err(fail)?;
+            let rows = q
+                .query_map([], |r| {
+                    let mut m = Map::new();
+                    m.insert("project".into(), Value::String(r.get(0)?));
+                    m.insert("name".into(), Value::String(r.get(1)?));
+                    m.insert("value".into(), Value::String(r.get(2)?));
+                    m.insert("source".into(), Value::String(r.get(3)?));
+                    m.insert(
+                        "expires".into(),
+                        match r.get::<_, Option<i64>>(4)? {
+                            Some(v) => Value::Number(v.into()),
+                            None => Value::Null,
+                        },
+                    );
+                    Ok(Value::Object(m))
+                })
+                .map_err(fail)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(fail)?
+        };
+        Ok(json!({"schema": 7, "projects": projects, "sessions": sessions, "memories": memories}))
+    }
+
+    /// Validate a portable conversation document and merge it in one
+    /// transaction. Existing sessions, projects and memories are preserved.
+    pub fn account_import(&mut self, path: &Path) -> Result<serde_json::Value, String> {
+        use serde_json::Value;
+        const MAX: u64 = 64 * 1024 * 1024;
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|_| "Backup data file is unavailable.".to_string())?;
+        if !meta.file_type().is_file() || meta.len() > MAX {
+            return Err("Backup data must be a regular file under 64 MiB.".into());
+        }
+        let file = std::fs::File::open(path)
+            .map_err(|_| "Backup data could not be opened.".to_string())?;
+        let opened = file
+            .metadata()
+            .map_err(|_| "Backup data could not be read.".to_string())?;
+        if !opened.file_type().is_file() || opened.len() > MAX {
+            return Err("Backup data must be a regular file under 64 MiB.".into());
+        }
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        file.take(MAX + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Backup data could not be read.".to_string())?;
+        if bytes.len() as u64 > MAX {
+            return Err("Backup data exceeds 64 MiB.".into());
+        }
+        let doc: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "Backup data is not valid JSON.".to_string())?;
+        let obj = doc.as_object().ok_or("Backup data must be an object.")?;
+        let schema = obj
+            .get("schema")
+            .and_then(Value::as_i64)
+            .ok_or("Backup schema is missing.")?;
+        if !(1..=7).contains(&schema) {
+            return Err("Backup conversation schema is unsupported.".into());
+        }
+        fn safe_id(v: &str, max: usize) -> bool {
+            !v.is_empty()
+                && v.chars().count() <= max
+                && v != "."
+                && v != ".."
+                && !v.chars().any(char::is_control)
+                && !v.contains('/')
+                && !v.contains('\\')
+        }
+        let clean_text = |v: &Value, max: usize| -> Result<String, String> {
+            let s = v.as_str().ok_or("Expected a text field in backup.")?;
+            if s.contains('\0')
+                || s.len() > max
+                || s.chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+            {
+                return Err("Backup text field is too large or invalid.".into());
+            }
+            Ok(s.to_string())
+        };
+        let projects = obj
+            .get("projects")
+            .and_then(Value::as_array)
+            .ok_or("Backup projects are missing.")?;
+        if projects.len() > 1000 {
+            return Err("Backup contains too many projects.".into());
+        }
+        let mut p_rows = Vec::new();
+        let mut p_ids = std::collections::HashSet::new();
+        for p in projects {
+            let p = p.as_object().ok_or("Invalid project in backup.")?;
+            let id = p
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("Project id is missing.")?;
+            if !safe_id(id, 200) {
+                return Err("Project id is unsafe or too long.".into());
+            }
+            let name = clean_text(p.get("name").ok_or("Project name is missing.")?, 200)?;
+            if name.trim().is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+                return Err("Project name is invalid.".into());
+            }
+            if !p_ids.insert(id.to_string()) {
+                return Err("Duplicate project id in backup.".into());
+            }
+            p_rows.push((id.to_string(), name));
+        }
+        let sessions = obj
+            .get("sessions")
+            .and_then(Value::as_array)
+            .ok_or("Backup sessions are missing.")?;
+        if sessions.len() > 10000 {
+            return Err("Backup contains too many conversations.".into());
+        }
+        struct Msg {
+            role: String,
+            body: String,
+        }
+        struct Ses {
+            id: String,
+            project: String,
+            title: String,
+            pinned: bool,
+            archived: bool,
+            msgs: Vec<Msg>,
+        }
+        let mut s_rows = Vec::new();
+        let mut s_ids = std::collections::HashSet::new();
+        let mut total_messages = 0usize;
+        for s in sessions {
+            let s = s.as_object().ok_or("Invalid conversation in backup.")?;
+            let id = s
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("Conversation id is missing.")?;
+            if !safe_id(id, 200) {
+                return Err("Conversation id is unsafe or too long.".into());
+            }
+            if !s_ids.insert(id.to_string()) {
+                return Err("Duplicate conversation id in backup.".into());
+            }
+            let project = s
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or("Conversation project is missing.")?;
+            if !p_ids.contains(project) {
+                return Err("Conversation refers to an unknown project.".into());
+            }
+            let title = clean_text(
+                s.get("title").ok_or("Conversation title is missing.")?,
+                262144,
+            )?;
+            let pinned = s
+                .get("pinned")
+                .and_then(Value::as_bool)
+                .ok_or("Conversation pinned flag is invalid.")?;
+            let archived = s
+                .get("archived")
+                .and_then(Value::as_bool)
+                .ok_or("Conversation archived flag is invalid.")?;
+            let messages = s
+                .get("messages")
+                .and_then(Value::as_array)
+                .ok_or("Conversation messages are missing.")?;
+            total_messages = total_messages
+                .checked_add(messages.len())
+                .ok_or("Too many messages in backup.")?;
+            if total_messages > 200000 {
+                return Err("Backup contains too many messages.".into());
+            }
+            let mut msgs = Vec::with_capacity(messages.len());
+            for m in messages {
+                let m = m.as_object().ok_or("Invalid message in backup.")?;
+                let role = m
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .ok_or("Message role is missing.")?;
+                if !matches!(role, "user" | "assistant" | "tool" | "system") {
+                    return Err("Message role is unsupported.".into());
+                }
+                let body = clean_text(
+                    m.get("body").ok_or("Message body is missing.")?,
+                    4 * 1024 * 1024,
+                )?;
+                msgs.push(Msg {
+                    role: role.to_string(),
+                    body,
+                });
+            }
+            s_rows.push(Ses {
+                id: id.to_string(),
+                project: project.to_string(),
+                title,
+                pinned,
+                archived,
+                msgs,
+            });
+        }
+        let memories = obj
+            .get("memories")
+            .and_then(Value::as_array)
+            .ok_or("Backup memories are missing.")?;
+        if memories.len() > 10000 {
+            return Err("Backup contains too many memories.".into());
+        }
+        struct Mem {
+            project: String,
+            name: String,
+            value: String,
+            source: String,
+            expires: Option<i64>,
+        }
+        let mut m_rows = Vec::new();
+        for m in memories {
+            let m = m.as_object().ok_or("Invalid memory in backup.")?;
+            let project = m
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or("Memory project is missing.")?;
+            if !p_ids.contains(project) {
+                return Err("Memory refers to an unknown project.".into());
+            }
+            let name = clean_text(m.get("name").ok_or("Memory name is missing.")?, 800)?;
+            let value = clean_text(m.get("value").ok_or("Memory value is missing.")?, 16384)?;
+            if !(1..=200).contains(&name.chars().count())
+                || !(1..=4096).contains(&value.chars().count())
+            {
+                return Err("Memory field length is invalid.".into());
+            }
+            let source = clean_text(m.get("source").ok_or("Memory source is missing.")?, 1024)?;
+            let expires = match m.get("expires") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_i64().ok_or("Memory expiry is invalid.")?),
+            };
+            m_rows.push(Mem {
+                project: project.to_string(),
+                name,
+                value,
+                source,
+                expires,
+            });
+        }
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| "Existing conversations are busy. Try again.".to_string())?;
+        let fail = |_| "Restore failed. Existing conversations were not changed.".to_string();
+        let mut inserted_projects = 0u64;
+        for (id, name) in &p_rows {
+            let changed = tx
+                .execute(
+                    "INSERT INTO project(id,name) VALUES(?1,?2) ON CONFLICT(id) DO NOTHING",
+                    params![id, name],
+                )
+                .map_err(fail)?;
+            if changed == 1 {
+                inserted_projects += 1;
+            }
+        }
+        let mut inserted_sessions = 0u64;
+        let mut skipped_sessions = 0u64;
+        let mut inserted_messages = 0u64;
+        for s in &s_rows {
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM session WHERE id=?1)",
+                    [&s.id],
+                    |r| r.get(0),
+                )
+                .map_err(fail)?;
+            if exists {
+                skipped_sessions += 1;
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO session(id,project_id,title,pinned,archived) VALUES(?1,?2,?3,?4,?5)",
+                params![s.id, s.project, s.title, s.pinned, s.archived],
+            )
+            .map_err(fail)?;
+            inserted_sessions += 1;
+            for m in &s.msgs {
+                tx.execute(
+                    "INSERT INTO message(session_id,role,body) VALUES(?1,?2,?3)",
+                    params![s.id, m.role, m.body],
+                )
+                .map_err(fail)?;
+                inserted_messages += 1;
+            }
+        }
+        let mut inserted_memories = 0u64;
+        for m in &m_rows {
+            let changed = tx.execute(
+                "INSERT INTO memory(project_id,name,value,source,expires) VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(project_id,name) DO NOTHING",
+                params![m.project, m.name, m.value, m.source, m.expires],
+            ).map_err(fail)?;
+            if changed == 1 {
+                inserted_memories += 1;
+            }
+        }
+        tx.commit().map_err(fail)?;
+        Ok(serde_json::json!({
+            "projects": inserted_projects, "sessions": inserted_sessions,
+            "messages": inserted_messages, "memories": inserted_memories,
+            "skipped_sessions": skipped_sessions
+        }))
+    }
+}
+
 #[cfg(all(test, unix))]
 mod profile;

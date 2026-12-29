@@ -123,8 +123,9 @@ extension Workspace {
     }
     var marsianComposer: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            TextEditor(text: $marsianInput)
-                .font(DesignTokens.prose).scrollContentBackground(.hidden).background(Color.clear)
+            ComposerTextEditor(text: $marsianInput, focused: $marsianFocused,
+                               canSend: vaultExists && !assistant.active && !marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                               onSubmit: { sendMarsian() })
                 .frame(height: 54).accessibilityLabel("Message Marsian")
             if assistant.active {
                 Button { assistant.stop() } label: {
@@ -138,9 +139,8 @@ extension Workspace {
                         .foregroundColor(DesignTokens.onInk)
                         .background(DesignTokens.ink, in: Circle())
                 }.buttonStyle(.plain)
-                .disabled(!vaultExists || marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityLabel("Send to Marsian").help("Send message (⌘Return)")
+                .disabled(!vaultExists || assistant.active || marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel("Send to Marsian").help("Send message (Return) · Shift+Return for a new line")
             }
         }
         .padding(14 * theme.spacing).frame(maxWidth: DesignTokens.composerWidth)

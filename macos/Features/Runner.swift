@@ -12,6 +12,15 @@ import UniformTypeIdentifiers
 final class Runner: ObservableObject {
     @Published var vaultRevision = 0
     @Published var output = ""
+    /// Raw conversation snapshot from `db … account-export`, consumed by the
+    /// local account backup UI instead of being shown in the transcript.
+    var accountPayload: String?
+    /// Pending local-account backup operation, owned by the runner so it
+    /// survives Settings page switches that destroy the presenting view.
+    var accountExportURL: URL?
+    var accountExportChecksum = true
+    var accountImportTemp: URL?
+    var accountImportBackup: AccountBackup?
     @Published var codePreview: String?
     @Published var usage = ""
     @Published var contextEstimate = ""
@@ -624,6 +633,8 @@ final class Runner: ObservableObject {
             return
         }
         let auxiliary = args.first == "db" && ["timeline", "sessions", "draft-state"].contains(args.dropFirst(3).first ?? "")
+        let accountExport = args.first == "db" && args.dropFirst(3).first == "account-export"
+        if accountExport { accountPayload = nil }
         if !auxiliary { errorText = ""; usage = ""; contextEstimate = ""; providerFailure = nil }
         let discovering = args.first == "models"
         let protocolV2 = ["chat", "ask", "agent"].contains(args.first ?? "")
@@ -868,9 +879,10 @@ final class Runner: ObservableObject {
                 var decoded = 0
                 var last = Date.distantPast
                 // Read chunks off the UI thread. Await each refresh to bound queued work.
-                let limit = args.first == "db" ? 6 * 1048576 + 1024 :
+                let limit = accountExport ? 64 * 1048576 + 4096 :
+                    (args.first == "db" ? 6 * 1048576 + 1024 :
                     (["image","document"].contains(args.first ?? "") ? 12 * 1048576 + 4096 :
-                    (args.first == "agent" ? 8 * 1048576 + 4096 : 1048576 + 1))
+                    (args.first == "agent" ? 8 * 1048576 + 4096 : 1048576 + 1)))
                 while true {
                     let chunk = reader.availableData
                     if chunk.isEmpty { break }
@@ -912,6 +924,16 @@ final class Runner: ObservableObject {
                 active = false
                 runSerial += 1
             }
+            if accountExport {
+                // Assign before the scope guard so a mid-export scope change
+                // cannot silently drop the payload; surface it as an error.
+                if scopeRevision != scope {
+                    accountPayload = nil
+                    errorText = "The vault scope changed during backup. Nothing was written; try again."
+                } else if process.terminationStatus == 0 {
+                    accountPayload = String(decoding: data, as: UTF8.self)
+                }
+            }
             guard scopeRevision == scope else { return }
             if op == "chat" || op == "ask" {
                 let route = args[op == "chat" ? 4 : 1]
@@ -921,6 +943,7 @@ final class Runner: ObservableObject {
             let structured = op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || (op == "image" || op == "document") || op == "agent"
                 || (op == "db" && args.dropFirst(3).first == "find")
             output = structured ? "" : String(decoding: data, as: UTF8.self)
+            if accountExport { output = "" }
             if selecting && process.terminationStatus != 0 {
                 output = "Selection stopped or no compatible variants fit. Check the files or choose one GGUF."
             } else if process.terminationStatus != 0 {
