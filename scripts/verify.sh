@@ -9,6 +9,7 @@ python3 tests/account_backup.py
 python3 tests/storage.py
 python3 tests/cli.py
 python3 tests/vault.py
+python3 -B tests/library.py
 cargo build --release --locked
 PROFILE=release python3 tests/cli.py
 PROFILE=release python3 tests/vault.py

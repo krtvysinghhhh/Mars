@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod automation;
 pub mod desktop;
+pub mod library;
 pub mod vault;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::path::Path;
@@ -507,7 +508,7 @@ impl Store {
         tx.commit()
     }
     pub fn memories(&self, p: &str, now: i64) -> Result<Vec<(String, String, String)>> {
-        let mut q=self.0.prepare("SELECT name,value,substr(source,1,256) FROM memory WHERE project_id=? AND (expires IS NULL OR expires>?) ORDER BY name LIMIT 100")?;
+        let mut q=self.0.prepare("SELECT name,value,substr(source,1,256) FROM memory WHERE project_id=? AND NOT (name GLOB 'library.*' AND source GLOB 'library:*') AND (expires IS NULL OR expires>?) ORDER BY name LIMIT 100")?;
         let rows = q.query_map(params![p, now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect()
     }

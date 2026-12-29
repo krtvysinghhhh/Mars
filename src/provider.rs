@@ -57,10 +57,10 @@ impl Error {
                 "Model or endpoint not found. Refresh the model list or check the model ID.".into()
             }
             Error::Http(429, retry) => match retry {
-                Some(after) if !after.is_empty() => {
-                    format!("Rate limited. Retry after {after}; the request was not resent automatically.")
+                Some(after) if !after.is_empty() && after.len() <= 9 && after.bytes().all(|b| b.is_ascii_digit()) => {
+                    format!("Rate limited. Try again in {after} seconds.")
                 }
-                _ => "Rate limited. Wait before retrying; the request was not resent automatically.".into(),
+                _ => "Rate limited. Wait before retrying.".into(),
             },
             Error::Http(503, _) => "The model is temporarily unavailable.".into(),
             Error::Http(code, _) if *code >= 500 => {
@@ -102,32 +102,60 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<String> {
     Some(seconds.to_owned())
 }
 
-// Only inspect small, known error codes. Never forward upstream messages,
-// account IDs, authorization metadata or JSON bodies to the caller.
-async fn checked(mut response: reqwest::Response) -> Result<reqwest::Response, Error> {
+// Provider messages can contain credentials or the entire prompt. Only
+// recognize exact codes and return diagnostics written by Mars.
+fn provider_error(error: &Value) -> Error {
+    for key in ["code", "type"] {
+        match error[key].as_str() {
+            Some("insufficient_quota" | "billing_hard_limit_reached" | "credits_exhausted") => {
+                return Error::Quota
+            }
+            Some("context_length_exceeded" | "context_window_exceeded") => {
+                return Error::ContextOverflow
+            }
+            Some("invalid_api_key" | "authentication_error") => return Error::Http(401, None),
+            Some("model_not_found") => return Error::Http(404, None),
+            Some("rate_limit_exceeded" | "rate_limit_error") => return Error::Http(429, None),
+            _ => {}
+        }
+    }
+    Error::Provider
+}
+
+async fn error_detail(mut response: reqwest::Response) -> Option<Error> {
+    let mut data = zeroize::Zeroizing::new(Vec::new());
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > 8192 - data.len() {
+            return None;
+        }
+        data.extend_from_slice(&chunk);
+    }
+    if data.is_empty() {
+        return Some(Error::Provider);
+    }
+    let body = serde_json::from_slice::<Value>(&data).ok()?;
+    Some(provider_error(&body["error"]))
+}
+
+async fn checked(response: reqwest::Response) -> Result<reqwest::Response, Error> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
     let retry = retry_after(response.headers());
-    if status.as_u16() == 429 {
-        let mut data = zeroize::Zeroizing::new(Vec::new());
-        while let Ok(Some(chunk)) = response.chunk().await {
-            if chunk.len() > 8192 - data.len() {
-                break;
-            }
-            data.extend_from_slice(&chunk);
+    if matches!(status.as_u16(), 400 | 422 | 429)
+        && response.content_length().is_none_or(|n| n <= 8192)
+    {
+        match tokio::time::timeout(Duration::from_secs(1), error_detail(response)).await {
+            Ok(Some(Error::Provider | Error::Http(429, _))) => {}
+            Ok(Some(error)) => return Err(error),
+            // Don't resend a 429 if the body was lost or couldn't be
+            // inspected. The server may have reported exhausted quota.
+            _ if status.as_u16() == 429 => return Err(Error::Http(429, None)),
+            _ => {}
         }
-        if let Ok(body) = serde_json::from_slice::<Value>(&data) {
-            if ["code", "type"].iter().any(|field| {
-                matches!(
-                    body["error"][*field].as_str(),
-                    Some("insufficient_quota" | "billing_hard_limit_reached" | "credits_exhausted")
-                )
-            }) {
-                return Err(Error::Quota);
-            }
-        }
+    } else if status.as_u16() == 429 {
+        return Err(Error::Http(429, None));
     }
     Err(Error::Http(status.as_u16(), retry))
 }
@@ -500,6 +528,50 @@ impl Endpoint {
     ) -> Result<AgentTurn, Error> {
         Self::runtime()?.block_on(self.send_agent(model, key, content, cancel))
     }
+    /// Serialize once and share reqwest's immutable body across attempts. A
+    /// successful response always leaves this loop, even if its stream later
+    /// stalls or ends without a terminal event.
+    async fn open_stream(
+        &self,
+        key: &str,
+        body: Value,
+        cancel: &AtomicBool,
+    ) -> Result<reqwest::Response, Error> {
+        let request = self
+            .authenticate(client()?.post(&self.url), key)?
+            .json(&body);
+        drop(body);
+        let mut used = 0;
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(Error::Cancelled);
+            }
+            let attempt = request.try_clone().ok_or(Error::Invalid)?;
+            let error = match attempt.send().await {
+                Ok(response) => {
+                    // Unsupported dates or a malformed retry delay must not
+                    // cause a shorter automatic wait than the server asked for.
+                    let unknown_delay = response
+                        .headers()
+                        .contains_key(reqwest::header::RETRY_AFTER)
+                        && retry_after(response.headers()).is_none();
+                    match checked(response).await {
+                        Ok(stream) => return Ok(stream),
+                        Err(error) if unknown_delay => return Err(error),
+                        Err(error) => error,
+                    }
+                }
+                Err(error) => network(error),
+            };
+            let Some(delay) = send_retry_delay(&error, used) else {
+                return Err(error);
+            };
+            used += 1;
+            // The outer select covers connect, backoff and all stream reads.
+            tokio::time::sleep(delay).await;
+        }
+    }
+
     async fn send_agent(
         &self,
         model: &str,
@@ -514,7 +586,6 @@ impl Endpoint {
             return Err(Error::UnsupportedModality);
         }
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
-        let req = self.authenticate(client()?.post(&self.url), key)?;
         let (mut body, plan) = payload_agent(
             self.format,
             model,
@@ -524,10 +595,8 @@ impl Endpoint {
             self.limits.as_ref(),
         )?;
         self.configure(&mut body, true);
-        let req = req.json(&body);
-        drop(body);
         let transfer = async {
-            let mut res = checked(req.send().await.map_err(network)?).await?;
+            let mut res = self.open_stream(key, body, cancel).await?;
             let mut parser = Parser::tooled();
             let mut text = String::new();
             let overflow = std::cell::Cell::new(false);
@@ -568,6 +637,7 @@ impl Endpoint {
         tokio::select! {
           biased;
           _=cancelled(cancel)=>Err(Error::Cancelled),
+          _=tokio::time::sleep(STREAM_DEADLINE)=>Err(Error::Timeout),
           r=transfer=>r
         }
     }
@@ -621,32 +691,7 @@ impl Endpoint {
         )?;
         self.configure(&mut body, true);
         let transfer = async {
-            // Pre-stream phase only: connect + HTTP status. Transient
-            // failures (incl. provider 503) retry with bounded backoff
-            // here, before any bytes are emitted, so a retry can never
-            // duplicate streamed output or tool side effects. Once headers
-            // succeed we never replay.
-            let mut attempt: u8 = 0;
-            let mut res = loop {
-                let req = self
-                    .authenticate(client()?.post(&self.url), key)?
-                    .json(&body);
-                match checked(req.send().await.map_err(network)?).await {
-                    Ok(res) => break res,
-                    Err(e) => {
-                        let Some(delay) = send_retry_delay(&e, attempt) else {
-                            return Err(e);
-                        };
-                        attempt += 1;
-                        tokio::select! {
-                            biased;
-                            _ = cancelled(cancel) => return Err(Error::Cancelled),
-                            _ = tokio::time::sleep(delay) => {}
-                        }
-                    }
-                }
-            };
-            drop(body);
+            let mut res = self.open_stream(key, body, cancel).await?;
             let mut parser = Parser::default();
             let mut visible = false;
             let mut forward = |text: &str| {
@@ -664,6 +709,7 @@ impl Endpoint {
         tokio::select! {
           biased;
           _=cancelled(cancel)=>Err(Error::Cancelled),
+          _=tokio::time::sleep(STREAM_DEADLINE)=>Err(Error::Timeout),
           r=transfer=>r
         }
     }
@@ -673,11 +719,11 @@ pub(crate) async fn cancelled(flag: &AtomicBool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
-/// Bounded retry eligibility for failures that occur BEFORE any response
-/// bytes are streamed (so replay cannot duplicate output or billable work
-/// that already produced visible content). Respects Retry-After (<= 30 s),
-/// exponential backoff 300ms/600ms with deterministic jitter from the
-/// attempt count. Never retries auth/quota/tool/protocol failures.
+const STREAM_DEADLINE: Duration = Duration::from_secs(90);
+
+/// A lost response, gateway timeout or reset can mean a POST was already
+/// accepted. Only retry connect failures and explicit service refusals.
+/// Catalog reads have a separate policy for idempotent GET requests.
 pub(crate) fn send_retry_delay(error: &Error, used: u8) -> Option<Duration> {
     if used >= 2 {
         return None;
@@ -685,12 +731,12 @@ pub(crate) fn send_retry_delay(error: &Error, used: u8) -> Option<Duration> {
     let backoff = Duration::from_millis(300 << used);
     let jitter = Duration::from_millis(((used as u64) * 37 + 11) % 120);
     match error {
-        Error::Connect | Error::Timeout | Error::Network => Some(backoff + jitter),
-        Error::Http(429 | 502..=504, Some(value)) => {
+        Error::Connect => Some(backoff + jitter),
+        Error::Http(429 | 503, Some(value)) => {
             let seconds = value.parse::<u64>().ok()?;
             (seconds <= 30).then(|| backoff.max(Duration::from_secs(seconds)))
         }
-        Error::Http(502..=504, None) => Some(backoff + jitter),
+        Error::Http(503, None) => Some(backoff + jitter),
         _ => None,
     }
 }
@@ -735,12 +781,13 @@ pub struct Usage {
 impl Usage {
     fn observe(&mut self, format: Format, event: &Value) {
         let (usage, input, output, total) = match format {
-            Format::Chat => (
-                &event["usage"],
-                "prompt_tokens",
-                "completion_tokens",
-                "total_tokens",
-            ),
+            Format::Chat => {
+                let Some(u) = event.get("usage") else { return };
+                self.cache_read = u["prompt_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .or(self.cache_read);
+                (u, "prompt_tokens", "completion_tokens", "total_tokens")
+            }
             Format::Responses => {
                 let u = &event["response"]["usage"];
                 self.cache_read = u["input_tokens_details"]["cached_tokens"]
@@ -748,12 +795,18 @@ impl Usage {
                     .or(self.cache_read);
                 (u, "input_tokens", "output_tokens", "total_tokens")
             }
-            Format::Gemini => (
-                &event["usageMetadata"],
-                "promptTokenCount",
-                "candidatesTokenCount",
-                "totalTokenCount",
-            ),
+            Format::Gemini => {
+                let Some(u) = event.get("usageMetadata") else {
+                    return;
+                };
+                self.cache_read = u["cachedContentTokenCount"].as_u64().or(self.cache_read);
+                (
+                    u,
+                    "promptTokenCount",
+                    "candidatesTokenCount",
+                    "totalTokenCount",
+                )
+            }
             Format::Claude => {
                 let u = event.pointer("/message/usage").unwrap_or(&event["usage"]);
                 self.cache_read = u["cache_read_input_tokens"].as_u64().or(self.cache_read);
@@ -794,33 +847,78 @@ impl Parser {
         cancel: &AtomicBool,
         emit: &mut impl FnMut(&str),
     ) -> Result<bool, Error> {
-        for &byte in bytes {
-            self.total += 1;
-            if self.total > 8 * 1024 * 1024 {
+        let mut remaining = bytes;
+        while !remaining.is_empty() {
+            if cancel.load(Ordering::Acquire) {
+                return Err(Error::Cancelled);
+            }
+            if self.cr {
+                self.cr = false;
+                if remaining[0] == b'\n' {
+                    self.total += 1;
+                    if self.total > 8 * 1024 * 1024 {
+                        return Err(Error::Oversize);
+                    }
+                    remaining = &remaining[1..];
+                    continue;
+                }
+            }
+            let n = remaining
+                .iter()
+                .position(|b| matches!(b, b'\r' | b'\n'))
+                .unwrap_or(remaining.len());
+            let complete = n < remaining.len();
+            self.total += n + usize::from(complete);
+            if self.total > 8 * 1024 * 1024 || self.line.len() + n > 65536 {
                 return Err(Error::Oversize);
             }
-            if self.cr && byte == 10 {
-                self.cr = false;
-                continue;
+            self.line.extend_from_slice(&remaining[..n]);
+            if !complete {
+                break;
             }
-            self.cr = byte == 13;
-            if byte == 10 || byte == 13 {
-                if cancel.load(Ordering::Acquire) {
-                    return Err(Error::Cancelled);
-                }
-                if self.line(format, emit)? {
-                    return Ok(true);
-                }
-            } else {
-                if self.line.len() >= 65536 {
-                    return Err(Error::Oversize);
-                }
-                self.line.push(byte);
+            self.cr = remaining[n] == b'\r';
+            remaining = &remaining[n + 1..];
+            if self.line(format, cancel, emit)? {
+                return Ok(true);
             }
         }
         Ok(false)
     }
-    fn line(&mut self, format: Format, emit: &mut impl FnMut(&str)) -> Result<bool, Error> {
+    fn dispatch_pending(
+        &mut self,
+        format: Format,
+        cancel: &AtomicBool,
+        emit: &mut impl FnMut(&str),
+    ) -> Result<bool, Error> {
+        let data = self.data.trim();
+        let done = !data.is_empty()
+            && dispatch_with(
+                format,
+                data,
+                &mut |delta| {
+                    // Several text parts can arrive in one event. The caller can
+                    // cancel during any of them, including the final callback.
+                    if !cancel.load(Ordering::Acquire) {
+                        emit(delta)
+                    }
+                },
+                &mut self.usage,
+                self.allow_tools,
+                &mut self.tools,
+            )?;
+        self.data.clear();
+        if cancel.load(Ordering::Acquire) {
+            Err(Error::Cancelled)
+        } else {
+            Ok(done)
+        }
+    }
+    fn line(
+        &mut self,
+        format: Format,
+        cancel: &AtomicBool,
+        emit: &mut impl FnMut(&str),
+    ) -> Result<bool, Error> {
         let mut line = std::str::from_utf8(&self.line).map_err(|_| Error::Protocol)?;
         if !self.started {
             line = line
@@ -829,16 +927,8 @@ impl Parser {
             self.started = true
         }
         if line.is_empty() && !self.data.is_empty() {
-            let done = dispatch_with(
-                format,
-                self.data.trim(),
-                emit,
-                &mut self.usage,
-                self.allow_tools,
-                &mut self.tools,
-            )?;
-            self.data.clear();
-            return Ok(done);
+            self.line.clear();
+            return self.dispatch_pending(format, cancel, emit);
         }
         let (field, value) = line.split_once(':').unwrap_or((line, ""));
         if field == "data" {
@@ -860,18 +950,8 @@ impl Parser {
         if cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
-        if !self.line.is_empty() {
-            self.line(format, emit)?;
-        }
-        if !self.data.is_empty()
-            && dispatch_with(
-                format,
-                self.data.trim(),
-                emit,
-                &mut self.usage,
-                self.allow_tools,
-                &mut self.tools,
-            )?
+        if (!self.line.is_empty() && self.line(format, cancel, emit)?)
+            || self.dispatch_pending(format, cancel, emit)?
         {
             Ok(())
         } else {
@@ -1103,9 +1183,15 @@ fn dispatch_with(
     }
     let v: Value = serde_json::from_str(data).map_err(|_| Error::Protocol)?;
     if !v["error"].is_null() {
-        return Err(Error::Provider);
+        return Err(provider_error(&v["error"]));
+    }
+    if v["type"] == "error" {
+        return Err(provider_error(&v));
     }
     if format == Format::Responses {
+        if v["type"] == "response.failed" {
+            return Err(provider_error(&v["response"]["error"]));
+        }
         usage.observe(format, &v);
         return responses::event(&v, emit, calls, allow_tools);
     }
@@ -1115,6 +1201,9 @@ fn dispatch_with(
     match format {
         Format::Chat => {
             let delta = &v["choices"][0]["delta"];
+            if !delta["refusal"].is_null() {
+                return Err(Error::Provider);
+            }
             let has_tool_delta = !delta["function_call"].is_null()
                 || delta["tool_calls"]
                     .as_array()
@@ -1208,9 +1297,9 @@ fn dispatch_with(
     }
     usage.observe(format, &v);
     let text = match format {
-        Format::Chat => v.pointer("/choices/0/delta/content"),
+        Format::Chat => v["choices"][0]["delta"].get("content"),
         Format::Claude if v["type"] == "message_stop" => return Ok(true),
-        Format::Claude => v.pointer("/delta/text"),
+        Format::Claude => v["delta"].get("text"),
         Format::Gemini => {
             if let Some(parts) = v
                 .pointer("/candidates/0/content/parts")
@@ -1244,8 +1333,8 @@ fn dispatch_with(
     // An end marker after a truncated or tool-only result must not turn a
     // partial answer into a completed history entry.
     let reason = match format {
-        Format::Chat => v.pointer("/choices/0/finish_reason"),
-        Format::Claude => v.pointer("/delta/stop_reason"),
+        Format::Chat => v["choices"][0].get("finish_reason"),
+        Format::Claude => v["delta"].get("stop_reason"),
         Format::Gemini | Format::Responses => None,
     };
     match reason.and_then(Value::as_str) {
@@ -2052,8 +2141,15 @@ fn error_descriptions_are_actionable_and_secret_free() {
         reqwest::header::HeaderValue::from_static("<script>alert(1)</script>"),
     );
     assert_eq!(retry_after(&headers), None);
-    // Bounded pre-stream retry: 503/502/504/429 + connect/timeout eligible,
-    // auth/quota/cancelled/protocol never, cap at 2 retries.
+    assert!(send_retry_delay(&Error::Connect, 0).is_some());
+    for ambiguous in [
+        Error::Network,
+        Error::Timeout,
+        Error::Http(502, None),
+        Error::Http(504, None),
+    ] {
+        assert!(send_retry_delay(&ambiguous, 0).is_none());
+    }
     assert!(send_retry_delay(&Error::Http(503, None), 0).is_some());
     assert!(send_retry_delay(&Error::Http(503, None), 2).is_none());
     assert_eq!(
@@ -2112,6 +2208,17 @@ fn reported_usage_is_cumulative_and_separate_from_text() {
         &json!({"usage":{"prompt_tokens":"999","completion_tokens":-1}}),
     );
     assert_eq!(chat, Usage::default());
+    chat.observe(
+        Format::Chat,
+        &json!({"usage":{"prompt_tokens_details":{"cached_tokens":9}}}),
+    );
+    chat.observe(Format::Chat, &json!({"choices":[]}));
+    assert_eq!(chat.cache_read, Some(9));
+    gemini.observe(
+        Format::Gemini,
+        &json!({"usageMetadata":{"cachedContentTokenCount":7}}),
+    );
+    assert_eq!(gemini.cache_read, Some(7));
     chat.observe(
         Format::Chat,
         &json!({"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14},"choices":[]}),

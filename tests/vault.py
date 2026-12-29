@@ -109,6 +109,164 @@ class Vault(unittest.TestCase):
         (root / ".git/index").write_bytes(b"DIRC")
         self.db(*request, "", "", fail=True)
 
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "macOS worktree index reader")
+    def test_worktree_index_review(self):
+        self.invoke("init", self.path)
+        root = self.folder / "repo"
+        root.mkdir()
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.folder), "GIT_CONFIG_NOSYSTEM": "1"}
+        (root / "file.txt").write_text("before\n")
+        for args in (["init", "-q", "--object-format=sha1"], ["add", "file.txt"],
+                     ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "one"]):
+            subprocess.run(["git", *args], cwd=root, check=True, timeout=15, env=env)
+        linked = self.folder / "linked"
+        subprocess.run(["git", "worktree", "add", "-q", str(linked)], cwd=root, check=True, timeout=15, env=env)
+        self.assertTrue((linked / ".git").is_file())
+        (linked / "file.txt").write_text("after\n")
+        request = ("project-context", "chat", linked, "git")
+        self.assertIn("Modified \u00b7 file.txt", self.db(*request, "", "")["text"])
+        diff = self.db(*request, "file.txt", "")["text"]
+        self.assertIn("-before", diff)
+        self.assertIn("+after", diff)
+
+        self.assertEqual(self.db(*request, "", "")["head"], "Git branch: linked")
+        # Each checkout has its own index, even though the objects are shared.
+        subprocess.run(["git", "add", "file.txt"], cwd=linked, check=True, timeout=15, env=env)
+        self.assertIn("Staged change · file.txt", self.db(*request, "", "")["text"])
+        self.assertIn("+after", self.db(*request, "file.txt", "staged")["text"])
+        self.assertNotIn("file.txt", self.db("project-context", "chat", root, "git", "", "")["text"])
+        # A forged .git file alone cannot authorize a sibling's object reads.
+        forged = self.folder / "forged"
+        forged.mkdir()
+        (forged / ".git").write_bytes((linked / ".git").read_bytes())
+        self.db("project-context", "chat", forged, "git", "", "", fail=True)
+        self.assertIsNone(self.db("project-context", "chat", forged, "folder", "", "")["head"])
+        # Relative pointers are also emitted by Git when worktree.useRelativePaths is on.
+        admin = root / ".git/worktrees/linked"
+        (linked / ".git").write_text("gitdir: " + os.path.relpath(admin, linked) + "\n")
+        (admin / "gitdir").write_text(os.path.relpath(linked / ".git", admin) + "\n")
+        self.assertIn("+after", self.db(*request, "file.txt", "staged")["text"])
+        (admin / "commondir").write_text(str(self.folder) + "\n")
+        self.db(*request, "", "", fail=True)
+        (admin / "commondir").write_text("../..\n")
+        (admin / "gitdir").unlink()
+        (admin / "gitdir").symlink_to(root / ".git/HEAD")
+        self.db(*request, "", "", fail=True)
+
+    def git(self, root, *args, conflict=False):
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.folder), "GIT_CONFIG_NOSYSTEM": "1"}
+        result = subprocess.run(["git", "-c", "user.name=Mars", "-c", "user.email=git@test.local", *args],
+                                cwd=root, env=env, timeout=10, capture_output=True)
+        self.assertEqual(result.returncode, int(conflict), result.stderr)
+        return result.stdout
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "macOS index reader")
+    def test_git_layers(self):
+        self.invoke("init", self.path)
+        root = self.folder / "git layers"
+        root.mkdir()
+        request = ("project-context", "review", root, "git")
+        self.git(root, "init", "-q", "--object-format=sha1", "-b", "main")
+        path = "readme · notes.txt"
+        (root / path).write_text("one\n")
+        self.assertIn("Untracked · " + path, self.db(*request, "", "")["text"])
+        self.assertIn("+one", self.db(*request, path, "working")["text"])
+        self.git(root, "add", path)
+        self.assertIn("Staged addition · " + path, self.db(*request, "", "")["text"])
+        (root / "dir").mkdir()
+        (root / "dir/data.txt").write_text("to delete\n")
+        self.git(root, "add", "dir")
+        self.git(root, "commit", "-qm", "first")
+        self.git(root, "pack-refs", "--all")
+        self.git(root, "repack", "-ad", "--window=0")
+        self.assertTrue(list((root / ".git/objects/pack").glob("*.idx")))
+        (root / path).write_text("two\n")
+        self.git(root, "add", path)
+        (root / path).write_text("three\n")
+        (root / "dir/data.txt").unlink()
+        (root / "dir").rmdir()
+        (root / "new.txt").write_text("untracked\n")
+        (root / "ignore.txt").write_text("excluded\n")
+        (root / ".gitignore").write_text("ignore.txt\n")
+        (root / ".env").write_text("secret\n")
+        rows = self.db(*request, "", "")["text"].splitlines()
+        for label in ("Staged change · " + path, "Modified · " + path, "Deleted · dir/data.txt", "Untracked · new.txt"):
+            self.assertIn(label, rows)
+        self.assertNotIn("Untracked · ignore.txt", rows)
+        self.assertNotIn("Untracked · .env", rows)
+        staged = self.db(*request, path, "staged")["text"]
+        working = self.db(*request, path, "working")["text"]
+        self.assertIn("-one\n+two", staged)
+        self.assertNotIn("+three", staged)
+        self.assertIn("-two\n+three", working)
+        self.assertIn("-to delete", self.db(*request, "dir/data.txt", "working")["text"])
+        self.git(root, "add", "-u", "dir/data.txt")
+        self.assertIn("Staged deletion · dir/data.txt", self.db(*request, "", "")["text"])
+        self.assertIn("-to delete", self.db(*request, "dir/data.txt", "staged")["text"])
+        (root / path).write_text("sk-" + "p" * 30)
+        self.db(*request, path, "working", fail=True)
+        self.git(root, "add", path)
+        (root / path).write_text("ok")
+        self.db(*request, path, "staged", fail=True)
+        self.db(*request, path, "working", fail=True)
+        (root / ".git/index").write_bytes(b"")
+        self.db(*request, "", "", fail=True)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "macOS index reader")
+    def test_git_packed_delta_and_corruption(self):
+        self.invoke("init", self.path)
+        root = self.folder / "packed"
+        root.mkdir()
+        request = ("project-context", "review", root, "git")
+        self.git(root, "init", "-q", "--object-format=sha1", "-b", "main")
+        for i in range(5):
+            (root / f"{i}.txt").write_text("".join(f"line {n:04d}\n" for n in range(1200)) + f"end {i}\n")
+        self.git(root, "add", ".")
+        self.git(root, "commit", "-qm", "original")
+        self.git(root, "repack", "-ad", "--window=10")
+        idx = next((root / ".git/objects/pack").glob("*.idx"))
+        entries = [line.split() for line in self.git(root, "verify-pack", "-v", idx).decode().splitlines()]
+        entry = next(row for row in entries if len(row) == 7 and row[1] == "blob")
+        name = next(f"{i}.txt" for i in range(5)
+                    if self.git(root, "rev-parse", f"HEAD:{i}.txt").decode().strip() == entry[0])
+        with (root / name).open("a") as f:
+            f.write("changed\n")
+        self.assertIn("+changed", self.db(*request, name, "working")["text"])
+        pack = idx.with_suffix(".pack")
+        body = bytearray(pack.read_bytes())
+        body[int(entry[4])] = 0
+        pack.chmod(0o600)
+        pack.write_bytes(body)
+        self.db(*request, name, "working", fail=True)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "macOS index reader")
+    def test_git_conflict_and_detached(self):
+        self.invoke("init", self.path)
+        root = self.folder / "conflict"
+        root.mkdir()
+        request = ("project-context", "review", root, "git")
+        self.git(root, "init", "-q", "--object-format=sha1", "-b", "main")
+        for branch in ("base", "topic", "main"):
+            if branch == "topic":
+                self.git(root, "checkout", "-qb", "topic")
+            elif branch == "main":
+                self.git(root, "checkout", "-q", "main")
+            (root / "message.txt").write_text(branch + "\n")
+            self.git(root, "add", "message.txt")
+            self.git(root, "commit", "-qm", branch)
+        self.git(root, "merge", "topic", conflict=True)
+        before = (root / ".git/index").read_bytes()
+        self.assertIn("Conflict · message.txt", self.db(*request, "", "")["text"])
+        diff = self.db(*request, "message.txt", "working")["text"]
+        self.assertIn("Ours → working tree", diff)
+        self.assertIn("Theirs → working tree", diff)
+        self.db(*request, "message.txt", "staged", fail=True)
+        self.assertEqual((root / ".git/index").read_bytes(), before)
+        self.git(root, "merge", "--abort")
+        self.git(root, "checkout", "--detach", "HEAD")
+        head = self.git(root, "rev-parse", "HEAD").decode().strip()
+        self.assertEqual(self.db(*request, "", "")["head"], "Git HEAD: " + head)
+
     @unittest.skipUnless(os.uname().sysname == "Darwin", "macOS sandbox")
     def test_filter_review(self):
         self.invoke("init", self.path)

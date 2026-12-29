@@ -903,6 +903,14 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                     Ok(json!(text))
                 }
                 ("tasks", []) => db.recent_tasks(p).map(|x|json!(x)),
+                ("library" | "library-change", []) if private.is_some() => {
+                    if *op == "library-change" {
+                        let change = serde_json::from_str(&input()?).map_err(|_|"Check the library item.")?;
+                        db.ensure_project(p).map_err(|_|"Check the project.")?;
+                        db.edit_library(p,change)?;
+                    }
+                    db.library(p).map(|rows|json!(rows))
+                }
                 ("memories", []) => db.memories(p, now()?).map(|x| json!(x)),
                 ("schedule", [due, priority, dep]) => db
                     .enqueue(

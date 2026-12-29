@@ -54,7 +54,7 @@ impl Endpoint {
 
 fn text(format: Format, body: &Value) -> Result<String, Error> {
     if !body["error"].is_null() {
-        return Err(Error::Provider);
+        return Err(super::provider_error(&body["error"]));
     }
     let mut output = String::new();
     let mut append = |value: &Value| -> Result<(), Error> {

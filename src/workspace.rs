@@ -257,7 +257,7 @@ pub fn context_preview(
 ) -> Result<serde_json::Value, String> {
     let (mut text, limited) = match (kind, query) {
         #[cfg(target_os = "macos")]
-        ("git", "") => index::compare(root, path)?,
+        ("git", "" | "staged" | "working") => index::compare(root, path, query)?,
         ("file", "") => (read_file(root, path)?, false),
         ("skill", "") if path.is_empty() => {
             let (names, limited) = search_bounded(root, "", "SKILL.md", 40, true)?;
@@ -293,6 +293,10 @@ pub fn context_preview(
         end -= 1;
     }
     let clipped = end < text.len();
+    // A clipped status row could otherwise identify a different file.
+    if clipped && kind == "git" && path.is_empty() {
+        end = text[..end].rfind('\n').unwrap_or(0);
+    }
     text.truncate(end);
     Ok(
         serde_json::json!({"kind":kind,"path":path,"query":query,"text":text,
@@ -369,17 +373,65 @@ pub fn read_file(root: &Path, relative: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// Inspect only a local repository's HEAD. Never run Git, follow gitdir
-/// indirections, load hooks, or follow a ref out of the pinned repository.
+// Only accept a standard linked worktree whose administrative directory
+// points back to this exact checkout. A .git file alone cannot authorize
+// reading another repository's branch, index or object database.
+fn git_layout(root: &Path) -> Option<(File, File)> {
+    use std::path::Component;
+    const FILE: i32 = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    const DIR: i32 = FILE | libc::O_DIRECTORY;
+    fn pointer(parent: &File, name: &str, base: &Path, prefix: &str) -> Option<PathBuf> {
+        let raw = read_open(open_child(parent, name, FILE, 0).ok()?, 4096).ok()?;
+        let line = std::str::from_utf8(&raw)
+            .ok()?
+            .trim_end_matches(['\r', '\n']);
+        let value = line.strip_prefix(prefix)?;
+        if value.is_empty() || value.chars().any(unsafe_display) {
+            return None;
+        }
+        // Git can write relative pointers. Only leading parent steps are
+        // meaningful here. Never collapse a possibly symlinked component.
+        let mut result = base.to_path_buf();
+        let mut descending = false;
+        for component in Path::new(value).components() {
+            match component {
+                Component::RootDir => result = PathBuf::from("/"),
+                Component::CurDir => (),
+                Component::ParentDir if !descending && result.pop() => (),
+                Component::Normal(name) => {
+                    descending = true;
+                    result.push(name);
+                }
+                _ => return None,
+            }
+        }
+        Some(result)
+    }
+
+    let root_dir = open_root_path(root).ok()?;
+    if let Ok(git) = open_child(&root_dir, ".git", DIR, 0) {
+        return Some((git.try_clone().ok()?, git));
+    }
+    let admin_path = pointer(&root_dir, ".git", root, "gitdir: ")?;
+    let common_path = admin_path.parent()?.parent()?;
+    if admin_path.parent()?.file_name()? != "worktrees" || common_path.file_name()? != ".git" {
+        return None;
+    }
+    let common = open_root_path(common_path).ok()?;
+    let worktrees = open_child(&common, "worktrees", DIR, 0).ok()?;
+    let admin = open_child(&worktrees, admin_path.file_name()?.to_str()?, DIR, 0).ok()?;
+    if pointer(&admin, "gitdir", &admin_path, "")? != root.join(".git")
+        || pointer(&admin, "commondir", &admin_path, "")? != common_path
+    {
+        return None;
+    }
+    Some((admin, common))
+}
+
+/// Read a local branch label or detached HEAD without running hooks or loading config.
 pub fn git_head(root: &Path) -> Option<String> {
     let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let git = open_child(
-        &open_root_path(root).ok()?,
-        ".git",
-        flags | libc::O_DIRECTORY,
-        0,
-    )
-    .ok()?;
+    let (git, _objects) = git_layout(root)?;
     let head = read_open(open_child(&git, "HEAD", flags, 0).ok()?, 512).ok()?;
     let head = std::str::from_utf8(&head).ok()?.trim();
     if let Some(branch) = head.strip_prefix("ref: refs/heads/") {
@@ -732,6 +784,14 @@ pub fn preview_write(root: &Path, relative: &str, content: &str) -> Result<Write
 }
 
 fn line_diff(path: &str, old: &str, new: &str) -> Result<String, String> {
+    diff_with_header(
+        format!("--- {path} (current)\n+++ {path} (proposed)\n"),
+        old,
+        new,
+    )
+}
+
+fn diff_with_header(mut out: String, old: &str, new: &str) -> Result<String, String> {
     let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
     let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
     // Index matching lines once. Prefer the nearest forward alignment
@@ -787,7 +847,6 @@ fn line_diff(path: &str, old: &str, new: &str) -> Result<String, String> {
             hunks.push(range)
         }
     }
-    let mut out = format!("--- {path} (current)\n+++ {path} (proposed)\n");
     for range in hunks {
         let group = &rows[range];
         let (_, _, x, y) = group[0];
