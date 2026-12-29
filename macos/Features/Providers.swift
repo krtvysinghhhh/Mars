@@ -41,7 +41,12 @@ enum KeyServices {
         }
     }
 
+    /// Sanitized diagnostic: count of secret-material Keychain reads this
+    /// session (never secret content). Shown in Settings > Diagnostics.
+    static var secretReadCount = 0
+
     static func read(_ item: [String: Any], interactive: Bool = false) -> (OSStatus, Data?) {
+        secretReadCount += 1
         var query = interactive ? item : quiet(item)
         query[kSecReturnData as String] = true
         var result: CFTypeRef?

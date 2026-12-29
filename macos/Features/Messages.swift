@@ -192,9 +192,6 @@ struct MessageRow: View {
                 // The eyebrow and alignment distinguish the user's turn while
                 // long prompts stay left-aligned inside their reading measure.
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text("You")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(DesignTokens.secondaryText)
                     MessageContent(source: message.body).equatable().font(DesignTokens.prose).lineSpacing(5)
                         .multilineTextAlignment(.leading)
                         .textSelection(.enabled)

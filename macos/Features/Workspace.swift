@@ -666,16 +666,6 @@ struct Workspace: View {
                     section = marsian.name
                 }
             }
-            if !compact {
-                Text("Library").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                    .padding(.top, 2)
-                Divider()
-            }
-            ForEach(sections.dropFirst(), id: \.name) { item in
-                SidebarRow(title: item.name, symbol: item.symbol, selected: section == item.name, compact: compact, prominent: false) {
-                    section = item.name
-                }
-            }
             if compact {
                 SidebarCompactButton(title: "Search conversations", symbol: "magnifyingglass") { expandSearch() }
             } else {
@@ -694,6 +684,16 @@ struct Workspace: View {
                         Button("List projects") { runner.run(db + ["projects"]) }
                         Button("New project…") { section = "Projects" }
                     }.menuStyle(.borderlessButton).controlSize(.small)
+                }
+            }
+            if !compact {
+                Text("Library").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                    .padding(.top, 2)
+                Divider()
+            }
+            ForEach(sections.dropFirst(), id: \.name) { item in
+                SidebarRow(title: item.name, symbol: item.symbol, selected: section == item.name, compact: compact, prominent: false) {
+                    section = item.name
                 }
             }
             if let matches = runner.matches {
@@ -731,8 +731,15 @@ struct Workspace: View {
                     .padding(.top, 6)
             }
             Spacer()
-            profileAccess(compact: compact)
-            settingsAccess(compact: compact).padding(compact ? 2 : 6)
+            if compact {
+                profileAccess(compact: true)
+                settingsAccess(compact: true).padding(2)
+            } else {
+                HStack(alignment: .center, spacing: 6) {
+                    profileAccess(compact: false)
+                    SidebarCompactButton(title: "Settings", symbol: "gearshape") { section = "Settings" }
+                }
+            }
         }
         .padding(compact ? 4 : 8)
         .background(theme.sidebar.ignoresSafeArea())
@@ -961,8 +968,6 @@ struct Workspace: View {
         WorkspaceToolbar {
             Button { toggleSidebar() } label: { Image(systemName: "sidebar.left") }
                 .buttonStyle(.plain).accessibilityLabel("Toggle sidebar")
-            Text(project).foregroundColor(DesignTokens.secondaryText).lineLimit(1)
-            Text("/").foregroundColor(DesignTokens.secondaryText)
             Text(runner.sessions.first(where: { $0.id == session })?.title ?? "New conversation")
                 .font(.system(.callout, weight: .semibold)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
@@ -1418,7 +1423,6 @@ struct Workspace: View {
                     if let pending = runner.pendingUserText,
                        runner.timeline.last?.role != "user" || runner.timeline.last?.body != pending {
                         VStack(alignment: .trailing, spacing: 4) {
-                            Text("You").font(.caption.weight(.semibold)).foregroundColor(DesignTokens.secondaryText)
                             Text(verbatim: pending).font(DesignTokens.prose).lineSpacing(5)
                                 .textSelection(.enabled).padding(.leading, 48)
                         }

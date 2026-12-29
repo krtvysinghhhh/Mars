@@ -502,6 +502,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                     Button("Add files for text review…", action: onAttach)
                         .keyboardShortcut("o", modifiers: [.command, .shift])
                     Button("Add original image or supported PDF…", action: onImage)
+                    Menu("Tools") { tools() }
                 } label: {
                     Image(systemName: "paperclip").font(.system(.title3, weight: .medium))
                         .frame(width: 28, height: 32)
@@ -510,16 +511,6 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 .disabled(isActive)
                 .help("Add files, screenshots, or documents")
                 .accessibilityLabel("Attach files")
-                Menu {
-                    tools()
-                } label: {
-                    Image(systemName: "wrench.and.screwdriver").font(.system(.body, weight: .medium))
-                }
-                .menuStyle(.borderlessButton)
-                .disabled(isActive)
-                .help("Tools")
-                .accessibilityLabel("Tools")
-                .frame(width: 32, height: 32)
                 Button { showModels = true } label: {
                     if selectedModel.isEmpty {
                         HStack(spacing: 6) {
@@ -533,10 +524,12 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                         .contentShape(Capsule())
                     } else {
                         HStack(spacing: 6) {
-                            Circle()
-                                .fill(verified ? Color.green : (listed ? Color.orange : Color.secondary))
-                                .frame(width: 8, height: 8)
-                                .accessibilityHidden(true)
+                            if verified || listed {
+                                Circle()
+                                    .fill(verified ? Color.green : Color.orange)
+                                    .frame(width: 8, height: 8)
+                                    .accessibilityHidden(true)
+                            }
                             Text(verbatim: modelLabel)
                                 .font(.system(.callout, weight: .medium))
                                 .tracking(0.4)
@@ -561,12 +554,10 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 Spacer(minLength: 0)
                 if isActive {
                     Button(action: onStop) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "stop.fill")
-                            Text("Stop").font(.body.weight(.semibold))
-                        }.padding(.horizontal, 12).frame(height: 34)
+                        Image(systemName: "stop.fill").font(.system(.body, weight: .semibold))
+                            .frame(width: 32, height: 32)
                             .foregroundColor(DesignTokens.onInk)
-                            .background(DesignTokens.ink, in: Capsule())
+                            .background(DesignTokens.ink, in: Circle())
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.cancelAction)
@@ -575,15 +566,11 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                     .help("Stop generating (Esc)")
                 } else {
                     Button(action: onSend) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up").font(.system(.body, weight: .semibold))
-                            if canSend { Text("Send").font(.callout.weight(.semibold)) }
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 34)
-                        .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText.opacity(0.55))
-                        .background(canSend ? DesignTokens.ink : DesignTokens.hover, in: Capsule())
-                        .contentShape(Capsule())
+                        Image(systemName: "arrow.up").font(.system(.body, weight: .semibold))
+                            .frame(width: 32, height: 32)
+                            .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText.opacity(0.55))
+                            .background(canSend ? DesignTokens.ink : DesignTokens.hover, in: Circle())
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSend)
@@ -627,7 +614,7 @@ struct EmptyConversationView<ComposerContent: View>: View {
         GeometryReader { geometry in
             VStack(spacing: 12) {
                 Spacer(minLength: 8)
-                Text("Welcome, \(profile.profile.name).")
+                Text("How can I help, \(profile.profile.name)?")
                     .font(.system(.largeTitle, weight: .medium))
                     .tracking(-0.8)
                     .foregroundStyle(Color.primary.opacity(0.85))

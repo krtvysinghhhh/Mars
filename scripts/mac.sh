@@ -55,6 +55,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>CFBundleVersion</key><string>200</string>
+<key>MarsSourceCommit</key><string>__MARS_SOURCE_COMMIT__</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>dev.mars.workspace.auth</string></array></dict></array>
 </dict></plist>
@@ -64,6 +65,8 @@ if [ -n "${MARS_ACCOUNT_ORIGIN:-}" ]; then
     plutil -insert MarsAccountOrigin -string "$MARS_ACCOUNT_ORIGIN" "$app/Contents/Info.plist"
 fi
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/Mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
+source_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+sed -i '' "s/__MARS_SOURCE_COMMIT__/$source_commit/" "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 identity=${MARS_SIGN_IDENTITY:--}
 codesign --force --sign "$identity" "$app/Contents/MacOS/mars-core"

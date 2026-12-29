@@ -182,6 +182,7 @@ struct SettingsView: View {
                 LabeledContent("Logical processors", value: String(ProcessInfo.processInfo.activeProcessorCount))
                 LabeledContent("Architecture", value: Self.architecture)
                 Divider()
+                LabeledContent("Keychain secret reads this session", value: String(KeyServices.secretReadCount))
                 Text("Application data").font(.headline)
                 Text(home.path).textSelection(.enabled)
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([home]) }
@@ -192,6 +193,8 @@ struct SettingsView: View {
                 BrandMark(width: 48)
                 Text("Mars").font(.title3.weight(.semibold))
                 Text("Version 0.2.0").foregroundColor(.secondary)
+                Text("Build \(Bundle.main.object(forInfoDictionaryKey: "MarsSourceCommit") as? String ?? "unknown")")
+                    .font(.caption).foregroundColor(.secondary).textSelection(.enabled)
                 Text("Native SwiftUI client · Rust helper").foregroundColor(.secondary)
                 Spacer()
             }
