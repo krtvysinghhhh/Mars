@@ -265,6 +265,9 @@ struct RunnerCheck {
         let digest = String(repeating: "a", count: 64)
         let metadata = HubSidecar(url: "https://huggingface.co/a/b/resolve/main/model.gguf", sha256: digest,
                                   size: 128, repo: "a/b", file: "model.gguf")
+        let sampleHub = try JSONDecoder().decode(HubDetail.self, from: Data(#"{"id":"a/b","files":[{"name":"x-00001-of-00002.gguf","size":240,"sha256":"\#(digest)"},{"name":"x-Q4_K_M.gguf","size":3200000000,"sha256":"\#(digest)"},{"name":"x-Q8.gguf","size":9000000000,"sha256":"\#(digest)"}]}"#.utf8))
+        precondition(sampleHub.files?.first?.downloadable == false)
+        precondition(sampleHub.suggested(memory: 8_000_000_000, disk: 30_000_000_000)?.name == "x-Q4_K_M.gguf")
         precondition(metadata.matches(digest) && !metadata.matches(String(repeating: "b", count: 64)))
         precondition(!HubSidecar.digest("../file") && !HubSidecar.digest(String(repeating: "x", count: 64)))
         let preview = MarsianReview(scope: ["A"], destination: ["test"], prompt: "é", instructions: "",

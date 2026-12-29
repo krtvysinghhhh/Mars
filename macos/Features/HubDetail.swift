@@ -88,6 +88,41 @@ struct HubFit {
     }
 }
 
+struct HubChoice: Identifiable {
+    let detail: HubDetail
+    let file: HubFile
+    var id: String { file.sha256 ?? file.name }
+}
+
+extension HubFile {
+    var standalone: Bool {
+        let lower = name.lowercased()
+        return lower.hasSuffix(".gguf") && !lower.contains("mmproj") &&
+            lower.range(of: #"-[0-9]+-of-[0-9]+\.gguf$"#, options: .regularExpression) == nil
+    }
+    var downloadable: Bool {
+        standalone && (size ?? 0) >= 24 && HubSidecar.digest(sha256?.lowercased() ?? "")
+    }
+}
+
+extension HubDetail {
+    func suggested(memory: UInt64, disk: UInt64?) -> HubFile? {
+        let candidates = (files ?? []).filter(\.downloadable).sorted { ($0.size ?? 0) < ($1.size ?? 0) }
+        let fits = candidates.filter { HubFit.assess(size: $0.size, memory: memory, disk: disk).symbol == "checkmark.circle" }
+        return fits.first { $0.name.uppercased().contains("Q4_K_M") } ?? fits.last ?? candidates.first
+    }
+}
+
+struct FitBadge: View {
+    let fit: HubFit
+    var body: some View {
+        Label(fit.label, systemImage: fit.symbol).font(.caption.weight(.medium))
+            .foregroundColor(fit.estimate == nil || fit.symbol == "questionmark.circle" ? .secondary :
+                                fit.symbol == "checkmark.circle" ? .green : .red)
+            .help("Estimated at 4,096 tokens with a runtime reserve. Actual memory use varies.")
+    }
+}
+
 struct HubDetailView: View {
     let detail: HubDetail
     let memory: UInt64
@@ -108,7 +143,7 @@ struct HubDetailView: View {
                     Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                 } else { Text("Size unknown") }
                 Spacer()
-                Label(fit.label, systemImage: fit.symbol)
+                FitBadge(fit: fit)
             }.font(.caption).foregroundColor(DesignTokens.secondaryText)
             HStack {
                 if let estimated {
@@ -116,8 +151,8 @@ struct HubDetailView: View {
                 }
                 Spacer()
                 Button("Download") { pendingFile = file }
-                    .disabled(busy || file.sha256 == nil || (file.size ?? 0) <= 0)
-                    .help(file.sha256 == nil ? "Verified SHA-256 unavailable" : "Download and verify this file")
+                    .disabled(busy || !file.downloadable || fit.label == "Not enough disk")
+                    .help(!file.standalone ? "Requires multiple files or a companion model" : file.sha256 == nil ? "Verified SHA-256 unavailable" : "Download and verify this file")
             }
         }.padding(.vertical, 5)
     }

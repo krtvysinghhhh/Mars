@@ -230,7 +230,7 @@ extension Workspace {
             Button { showMarsianCommands = true } label: { Image(systemName: "command") }
                 .help("Marsian commands (⌘K)").accessibilityLabel("Marsian commands")
             Button { showMarsianModels = true } label: {
-                Label(route.model.isEmpty ? "Choose model" : route.model, systemImage: "cpu")
+                Label(route.model.isEmpty ? "Choose model" : ChatComposer<EmptyView, EmptyView>.displayModel(route.model), systemImage: "cpu")
                     .font(.caption).lineLimit(1).truncationMode(.middle)
             }.help(route.route + " · " + route.slot.rawValue).disabled(assistant.active)
             Spacer()

@@ -63,7 +63,7 @@ pub fn search(query: &str) -> Result<String, String> {
     let mut url = reqwest::Url::parse(API).map_err(|_| "invalid endpoint".to_string())?;
     url.query_pairs_mut()
         .append_pair("search", query)
-        .append_pair("pipeline_tag", "text-generation")
+        .append_pair("filter", "gguf")
         .append_pair("sort", "downloads")
         .append_pair("direction", "-1")
         .append_pair("limit", "30");

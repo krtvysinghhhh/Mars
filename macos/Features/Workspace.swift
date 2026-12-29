@@ -111,6 +111,9 @@ struct Workspace: View {
     @ViewState var pluginRunResult = ""
     @ViewState var pluginUpdatePrompt = ""
     @ViewState var hubQuery = ""
+    @ViewState var variants: [String: HubDetail] = [:]
+    @ViewState var failedVariants = Set<String>()
+    @ViewState var chosenDownload: HubChoice?
     @ViewState var hubResults: [HubSummary] = []
     @ViewState var hubDetail: HubDetail?
     @ViewState var hubCompatText = ""

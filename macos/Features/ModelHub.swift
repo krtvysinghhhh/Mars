@@ -32,6 +32,7 @@ extension Workspace {
                     from: Data(hubRunner.output.utf8))) ?? []
             case "detail":
                 hubDetail = try? JSONDecoder().decode(HubDetail.self, from: Data(hubRunner.output.utf8))
+                if let id = hubDetail?.id { variants[id] = hubDetail }
             case "compat":
                 hubCompatText = hubRunner.output
             default: break
@@ -58,30 +59,27 @@ extension Workspace {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(hubResults) { model in
-                            Button { loadHubModel(model.id) } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(model.id).lineLimit(1)
-                                        Text(model.pipeline ?? "").font(.caption).foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                    if let downloads = model.downloads {
-                                        Text("\(downloads.formatted()) downloads").font(.caption).foregroundColor(.secondary)
-                                    }
-                                }.padding(.horizontal, 10).frame(minHeight: 40)
-                                .background(hubDetail?.id == model.id ? DesignTokens.selected : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 8))
-                                .contentShape(Rectangle())
-                            }.buttonStyle(.plain)
+                            searchRow(model)
                         }
                         if hubResults.isEmpty && !hubRunner.active {
                             Text("Search for a model to see published metadata.").foregroundColor(.secondary)
                         }
                     }
                 }.frame(maxWidth: .infinity)
+                .task(id: hubResults.map(\.id)) { await fetchVariants(hubResults) }
+                .confirmationDialog("Download this GGUF file?", isPresented: Binding(
+                    get: { chosenDownload != nil }, set: { if !$0 { chosenDownload = nil } }),
+                    titleVisibility: .visible, presenting: chosenDownload) { choice in
+                    Button("Download") { startDownload(choice.file, detail: choice.detail) }
+                    Button("Cancel", role: .cancel) {}
+                } message: { choice in
+                    Text([choice.detail.id ?? "", choice.file.name,
+                          ByteCountFormatter.string(fromByteCount: choice.file.size ?? 0, countStyle: .file),
+                          choice.detail.license ?? "License unknown"].joined(separator: " · "))
+                }
                 if let detail = hubDetail {
                     HubDetailView(detail: detail, memory: ProcessInfo.processInfo.physicalMemory,
-                                  disk: ((try? FileManager.default.attributesOfFileSystem(forPath: home.path))?[.systemFreeSize] as? NSNumber)?.uint64Value,
+                                  disk: hubFreeSpace,
                                   busy: downloadRunner.active,
                                   onDownload: { file in startDownload(file, detail: detail) })
                     .frame(width: 360)
@@ -90,12 +88,67 @@ extension Workspace {
         }
     }
 
+    private var hubFreeSpace: UInt64? {
+        let path = FileManager.default.fileExists(atPath: modelsDirectory.path) ? modelsDirectory : FileManager.default.homeDirectoryForCurrentUser
+        return ((try? FileManager.default.attributesOfFileSystem(forPath: path.path))?[.systemFreeSize] as? NSNumber)?.uint64Value
+    }
+
+    @MainActor private func fetchVariants(_ results: [HubSummary]) async {
+        let reader = Runner()
+        defer { reader.stop() }
+        for model in results {
+            guard !Task.isCancelled else { return }
+            if variants[model.id] != nil { continue }
+            reader.run(["hub-model", model.id])
+            while reader.active {
+                do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            if let detail = try? JSONDecoder().decode(HubDetail.self, from: Data(reader.output.utf8)), detail.id == model.id {
+                variants[model.id] = detail
+            } else { failedVariants.insert(model.id) }
+        }
+    }
+
+    private func searchRow(_ model: HubSummary) -> some View {
+        let memory = ProcessInfo.processInfo.physicalMemory
+        let disk = hubFreeSpace
+        return VStack(alignment: .leading, spacing: 6) {
+            Button { loadHubModel(model.id) } label: {
+                HStack {
+                    Text(verbatim: model.id).font(.headline).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(hubRunner.active).help("Show variants for " + model.id)
+            if let detail = variants[model.id] {
+                if let file = detail.suggested(memory: memory, disk: disk) {
+                    let fit = HubFit.assess(size: file.size, memory: memory, disk: disk)
+                    Text(verbatim: file.name).lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(.secondary).help(file.name)
+                    HStack {
+                        FitBadge(fit: fit)
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount: file.size ?? 0, countStyle: .file)).font(.caption)
+                        Button("Download") { chosenDownload = HubChoice(detail: detail, file: file) }
+                            .disabled(downloadRunner.active || fit.label == "Not enough disk")
+                    }
+                } else { Text("No verified single-file GGUF").font(.caption).foregroundStyle(.secondary) }
+            } else if failedVariants.contains(model.id) {
+                Button("Retry file details") { loadHubModel(model.id) }.disabled(hubRunner.active)
+            } else { Text("Checking available files…").font(.caption).foregroundStyle(.secondary) }
+        }.padding(10).background(hubDetail?.id == model.id ? DesignTokens.selected : DesignTokens.sidebar,
+                                  in: RoundedRectangle(cornerRadius: 10))
+    }
+
     func searchHub() {
+        guard !hubRunner.active else { return }
+        hubResults = []; variants = [:]; failedVariants = []; hubDetail = nil
         hubPending = "search"
         hubRunner.run(["hub-search", hubQuery])
     }
 
     func loadHubModel(_ id: String) {
+        if let cached = variants[id] { hubDetail = hubDetail?.id == id ? nil : cached; return }
         hubPending = "detail"
         hubDetail = nil
         hubCompatText = ""
