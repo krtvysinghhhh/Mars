@@ -125,6 +125,9 @@ final class Runner: ObservableObject {
     func resetScope() {
         preferences = []
         codePreview = nil
+        projectFile = nil
+        projectExcerpt = nil
+        pendingUserText = nil
         scopeRevision += 1
         usageBuckets = [:]
         matches = nil
@@ -428,6 +431,7 @@ final class Runner: ObservableObject {
         let diff: String
         var id: String { "\(step)-\(call_id)" }
     }
+    @Published private(set) var projectFile: ProjectFileResult?
     @Published private(set) var projectExcerpt: ProjectExcerpt?
     struct Activity: Decodable, Identifiable {
         let command: CommandSummary?
@@ -820,6 +824,8 @@ final class Runner: ObservableObject {
         if filtering { clearFilter() }
         let inspectingProject = op == "db" && args.dropFirst(3).first == "project-context"
         if inspectingProject { projectExcerpt = nil }
+        let editingFile = op == "db" && args.count == 9 && args[3] == "project-file"
+        if editingFile { projectFile = nil }
         let streamText = ["chat", "ask", "gguf-stdin", "mlx-stdin"].contains(op)
         showResult = streamText || op == "attachments" || op == "attachment" || (op == "db" && args.dropFirst(3).first == "export")
         let localWorker = op == "gguf-stdin" || op == "mlx-stdin"
@@ -1089,7 +1095,7 @@ final class Runner: ObservableObject {
                     ? ModelRoute.entry(route, selectedModel, slot) : nil
             }
             if stored && process.terminationStatus == 0 { retryVault() }
-            let structured = filtering || (op == "db" && args.dropFirst(3).first?.hasPrefix("location") == true) || inspectingProject || op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || (op == "image" || op == "document") || op == "agent"
+            let structured = editingFile || filtering || (op == "db" && args.dropFirst(3).first?.hasPrefix("location") == true) || inspectingProject || op == "local-catalog" || auxiliary || discovering || selecting || planning || op == "attachments" || op == "attachment" || (op == "image" || op == "document") || op == "agent"
                 || (op == "db" && args.dropFirst(3).first == "find")
             output = structured ? "" : String(decoding: data, as: UTF8.self)
             if accountExport { output = "" }
@@ -1143,6 +1149,14 @@ final class Runner: ObservableObject {
                     return
                 }
                 locations = rows
+            } else if editingFile {
+                guard let file = try? JSONDecoder().decode(ProjectFileResult.self, from: data),
+                      file.path.utf8.elementsEqual(args[6].utf8),
+                      file.revision.count == 64 else {
+                    errorText = "Could not verify file result. Reopen the file."
+                    return
+                }
+                projectFile = file
             } else if inspectingProject {
                 guard args.count == 9, let result = try? JSONDecoder().decode(ProjectExcerpt.self, from: data),
                       result.kind == args[6], result.path == args[7], result.query == args[8],

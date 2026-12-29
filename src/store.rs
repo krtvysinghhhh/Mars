@@ -431,7 +431,7 @@ impl Store {
             })
             .take(64)
             .collect();
-        let title = if s.starts_with("chat-") && !title.is_empty() {
+        let title = if (s.starts_with("chat-") || p == "marsian") && !title.is_empty() {
             title.as_str()
         } else {
             s

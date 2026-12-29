@@ -414,6 +414,22 @@ struct RunnerCheck {
         precondition(exportedNames == ["account.marsbackup"])
 
         if CommandLine.arguments.dropFirst() == ["--offline"] {
+            let pool = MarsianThreads()
+            let unsent = MarsianThreads.Draft(input: "Review this", folder: "/tmp/test", agent: true)
+            let blank = pool.select("marsian-second", saving: unsent)
+            precondition(blank?.input == "" && pool.pending == ["marsian-main"])
+            let restoredDraft = pool.select("marsian-main", saving: .init())
+            precondition(restoredDraft?.input == unsent.input && restoredDraft?.folder == unsent.folder)
+            precondition(restoredDraft?.agent == true && pool.pending.isEmpty)
+            pool.reset()
+            precondition(pool.id == "marsian-main" && pool.pending.isEmpty)
+            var document = MarsianDocument(path: "test", revision: "0", original: "é", buffer: "e\u{301}")
+            precondition(document.dirty)
+            for n in 1...10 {
+                document.buffer = String(n)
+                document.commit(revision: String(n))
+            }
+            precondition(!document.dirty && document.checkpoints == (2...9).map(String.init))
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -538,6 +554,29 @@ struct RunnerCheck {
         runner.run(db + ["create", "session"])
         try await finish(runner)
         precondition(runner.output.trimmingCharacters(in: .whitespacesAndNewlines) == "true")
+        let projectRoot = (file as NSString).deletingLastPathComponent
+        let edit = db + ["project-file", "session", projectRoot, "editor-probe.swift"]
+        runner.run(edit + ["-", "new"])
+        try await finish(runner)
+        guard let revision = runner.projectFile?.revision, runner.projectFile?.text == "" else {
+            fatalError("Create draft failed. " + runner.errorText)
+        }
+        let sampleSource = "let moon = \"🌙\"\n"
+        runner.run(edit + [revision, "review"], input: sampleSource)
+        try await finish(runner)
+        guard let pin = runner.projectFile?.pin, runner.projectFile?.diff?.contains("🌙") == true else {
+            fatalError("Review failed. " + runner.errorText)
+        }
+        precondition(!FileManager.default.fileExists(atPath: projectRoot + "/editor-probe.swift"))
+        runner.run(edit + [revision, pin], input: sampleSource)
+        try await finish(runner)
+        precondition(runner.projectFile?.saved == true)
+        runner.run(edit + ["-", "open"])
+        try await finish(runner)
+        precondition(runner.projectFile?.text == sampleSource && runner.projectFile?.revision != revision)
+        runner.run(edit + [revision, pin], input: sampleSource + "changed")
+        try await finish(runner)
+        precondition(runner.projectFile == nil && !runner.errorText.isEmpty)
         runner.run(["models", provider])
         try await finish(runner)
         precondition(runner.models == ["fixture"])

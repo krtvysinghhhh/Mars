@@ -9,6 +9,9 @@ import CryptoKit
 import UniformTypeIdentifiers
 
 struct Workspace: View {
+    @ViewState var marsianAgent = false
+    @ViewState var marsianReadOnly = true
+    @ViewState var marsianFolder = ""
     @StateObject var runner = Runner()
     @ObservedObject private var textSettings = TextSettings.shared
     @ObservedObject private var profile = LocalProfileStore.shared
@@ -60,7 +63,27 @@ struct Workspace: View {
     @ViewState var refreshingLocal = false
     @ViewState var localRefreshTask: Task<Void, Never>?
     @StateObject var authorization = RouterAuthorization()
-    @StateObject var assistant = Runner()
+    @StateObject var threads = MarsianThreads()
+    var assistant: Runner { threads.current }
+    var marsianSession: String { threads.id }
+    @ViewState var showMarsianFiles = false
+    @ViewState var showMarsianSessions = false
+    @ViewState var showMarsianContext = false
+    @ViewState var showMarsianFolders = false
+    @ViewState var marsianHistory = false
+    @ViewState var marsianError = ""
+    @ViewState var marsianBefore = Int64.max
+    @ViewState var marsianEarlier: [Int64] = []
+    @ViewState var marsianFileSection = "folder"
+    @ViewState var showMarsianModels = false
+    @ViewState var showMarsianCommands = false
+    @ViewState var showMarsianFilters = false
+    @ViewState var marsianGuidance = false
+    @ViewState var marsianContext: [ProjectExcerpt] = []
+    @ViewState var marsianRestore: Runner.Activity?
+    @ViewState var marsianDraftPending = false
+    @ViewState var marsianBranchText: String?
+    @ViewState var marsianActivity = false
     @StateObject var pluginRunner = Runner()
     @StateObject var generator = Runner()
     @StateObject var hubRunner = Runner()
@@ -427,6 +450,12 @@ struct Workspace: View {
             session = "chat-" + UUID().uuidString
         }
         .onChange(of: activeVault) { _ in
+            threads.reset()
+            marsianAgent = false; marsianReadOnly = true; marsianFolder = ""
+            marsianInput = ""; marsianInstructions = ""; marsianContext = []
+            marsianError = ""; marsianEarlier = []; marsianBefore = Int64.max
+            marsianHistory = false; marsianGuidance = false; marsianReload = false
+            marsianDraftPending = false; marsianMemoriesPending = false
             agentFolder = ""; agentMode = false; readOnlyAgent = true; projectExcerpt = nil
             didAutoSelect = false
             searchTerm = ""
@@ -942,7 +971,7 @@ struct Workspace: View {
                     Button("Abort") { runner.stop() }.keyboardShortcut(".", modifiers: .command)
                         .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
                 }
-                if section != "Chat" {
+                if section != "Chat" && section != "Marsian" {
                     HStack {
                         Button { toggleSidebar() } label: { Image(systemName: "sidebar.left") }.accessibilityLabel("Toggle sidebar")
                         Button { section = "Chat" } label: { Label("Chat", systemImage: "chevron.left") }.disabled(runner.active)
@@ -1801,7 +1830,7 @@ struct Workspace: View {
     }
     func agentLimits(marsian: Bool = false) -> String {
         let review = marsian || !approvedLocalReads
-        return #"{"steps":\#(agentSteps),"calls":\#(agentCalls),"readOnly":\#(readOnlyAgent),"reviewReads":\#(review)}"#
+        return #"{"steps":\#(agentSteps),"calls":\#(agentCalls),"readOnly":\#(marsian ? marsianReadOnly : readOnlyAgent),"reviewReads":\#(review)}"#
     }
     var agentSafety: some View {
         HStack {
@@ -1965,8 +1994,8 @@ struct Workspace: View {
         .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
         .frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
     }
-    func chooseAgentFolder() {
-        guard !runner.active else { return }
+    func chooseAgentFolder(marsian: Bool = false) {
+        guard marsian ? !assistant.active : !runner.active else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -1976,6 +2005,7 @@ struct Workspace: View {
               let resolved = Darwin.realpath(url.path, nil) else { return }
         defer { free(resolved) }
         guard let path = String(validatingUTF8: resolved), path != "/" else { return }
+        if marsian { useMarsianFolder(path); return }
         agentFolder = path
         consent = nil
     }
@@ -2381,12 +2411,12 @@ struct Workspace: View {
             Group {
                 Button("") { adjacentConversation(-1) }.keyboardShortcut(.upArrow, modifiers: .option)
                 Button("") { adjacentConversation(1) }.keyboardShortcut(.downArrow, modifiers: .option)
-                Button("") { performCommand("Choose model") }.keyboardShortcut("m", modifiers: [.command, .shift])
-                Button("") { newSession() }.keyboardShortcut("n", modifiers: .command)
+                Button("") { if section == "Marsian" { showMarsianModels = true } else { performCommand("Choose model") } }.keyboardShortcut("m", modifiers: [.command, .shift])
+                Button("") { if section == "Marsian" { newMarsian() } else { newSession() } }.keyboardShortcut("n", modifiers: .command)
                 Button("") { toggleSidebar() }.keyboardShortcut("/", modifiers: .command)
                 Button("") { toggleInspector() }.keyboardShortcut("\\", modifiers: .command)
             }
-            Button("") { showPalette = true }.keyboardShortcut("k", modifiers: .command)
+            Button("") { if section == "Marsian" { showMarsianCommands = true } else { showPalette = true } }.keyboardShortcut("k", modifiers: .command)
             Button("") { section = "Chat" }.keyboardShortcut("1", modifiers: .command)
             Button("") { section = "Code" }.keyboardShortcut("2", modifiers: .command)
             Button("") { section = "Research" }.keyboardShortcut("3", modifiers: .command)

@@ -166,6 +166,49 @@ class Vault(unittest.TestCase):
         self.invoke("db", self.path, "other", "project-context", "coding", root,
                     "file", "main.rs", "", fail=True)
 
+    def test_project_file_review_and_restore(self):
+        self.invoke("init", self.path)
+        self.db("create","desk")
+        root = self.folder / "code"
+        root.mkdir()
+        f = root / "main.swift"
+        f.write_text("first\n")
+        args = ["project-file","desk",root,f.name]
+        doc = self.db(*args, "-", "open")
+        self.assertEqual(doc["text"], "first\n")
+        rev = doc["revision"]
+        candidate = "second 🪐\n"
+        review = self.db(*args, rev, "review", data=candidate)
+        self.assertIn("second", review["diff"])
+        self.assertEqual(f.read_text(), "first\n")
+        pin = review["pin"]
+        self.db(*args, rev, pin, data="changed", fail=True)
+        self.db("project-file","elsewhere",root,f.name,rev,pin,data=candidate,fail=True)
+        self.invoke("db",self.path,"elsewhere",*args,rev,pin,data=candidate,fail=True)
+        f.write_text("external")
+        self.db(*args, rev, pin, data=candidate, fail=True)
+        self.assertEqual(f.read_text(), "external")
+        f.write_text(doc["text"])
+        saved = self.db(*args, rev, pin, data=candidate)
+        self.assertEqual(f.read_text(),candidate)
+        self.db(*args, rev, pin, data=candidate, fail=True)
+        undo = self.db(*args,saved["revision"],"review",data=doc["text"])
+        self.db(*args,saved["revision"],undo["pin"],data=doc["text"])
+        self.assertEqual(f.read_text(),doc["text"])
+        self.db(*args,"-","new",fail=True)
+        (root/"alias").symlink_to(f)
+        for name in ("alias","../outside",".env"):
+            self.db("project-file","desk",root,name,"-","open",fail=True)
+            self.db("project-file","desk",root,name,"-","new",fail=True)
+        args[-1] = "extra.txt"
+        new = self.db(*args,"-","new")
+        result = self.db(*args,new["revision"],"review",data=candidate)
+        self.db(*args,new["revision"],result["pin"],data=candidate)
+        self.assertEqual((root/"extra.txt").read_text(),candidate)
+        self.db("policy-set","write","*","deny")
+        args[-1] = f.name
+        self.db(*args,rev,pin,data=candidate,fail=True)
+
     def test_marsian_instructions_never_enter_timeline(self):
         self.invoke("init", self.path)
         prefix = MARK + "\n\n"

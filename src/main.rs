@@ -414,7 +414,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         }
         ["chat", path, p, s, provider, model]
         | ["chat", path, p, s, provider, model, "--history"]
-        | ["chat", path, p @ "marsian", s @ "marsian-main", provider, model, "--marsian-prefix", _] => {
+        | ["chat", path, p @ "marsian", s, provider, model, "--marsian-prefix" | "--marsian-history", _] => {
             let endpoint = Endpoint::named(provider, model)
                 .and_then(|ep| ep.with_effort(effort.as_deref()))
                 .map_err(|_| "Unknown destination or reasoning option")?
@@ -429,12 +429,12 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             let mut db = storage(path, private)?;
             // The full prompt stays on stdin. Only the user-authored suffix
             // may become a message, draft parent or session title.
-            let transcript = if let [_,_,_,_,_,_,"--marsian-prefix", size] = args {
+            let transcript = if let [_,_,_,_,_,_,"--marsian-prefix" | "--marsian-history", size] = args {
                 let offset = size.parse::<usize>().map_err(|_| "Invalid instruction length")?;
                 request.get(offset..).filter(|text| !text.trim().is_empty()).ok_or("Invalid message boundary")?
             } else { &request };
             let (turn, history) = db
-                .start_chat(p, s, transcript, args.last() == Some(&"--history"))
+                .start_chat(p, s, transcript, args.last() == Some(&"--history") || args.get(6) == Some(&"--marsian-history"))
                 .map_err(|_| "Cannot start turn. Check session or recover existing draft.")?;
             let cancel = AtomicBool::new(false);
             let mut answer = String::new();
@@ -842,6 +842,20 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 ("focus",[session,action])=>{
                     if !db.focus(p,session,action).map_err(|_|"Cannot change conversation state.")? {return Err("Refresh conversations and finish any pending agent run first.".into());}
                     Ok(json!(true))
+                }
+                ("project-file", [session,folder,relative,revision,approval]) if private.is_some() => {
+                    if !db.context_scope(p,session).unwrap_or(false) {
+                        return Err("Check the workspace session.".into());
+                    }
+                    let root=mars_core::workspace::canonical_root(folder).map_err(|_|"Choose a trusted folder again.")?;
+                    if root.to_str()!=Some(*folder) {return Err("Choose the original folder.".into());}
+                    let text=if matches!(*approval,"open"|"new"){None}else{
+                        if db.policy_get(p,"write",relative).map_err(|_|"Cannot check write permission.")?.as_deref()==Some("deny"){
+                            return Err("Project policy blocks this edit.".into());
+                        }
+                        Some(input()?)
+                    };
+                    Ok(mars_core::workspace::editor::edit(&root,p,session,relative,revision,approval,text.as_deref())?)
                 }
                 ("project-context", [session, folder, kind, relative, query]) => {
                     if !db.context_scope(p,session).map_err(|_|"Cannot verify this session.")? {

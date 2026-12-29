@@ -1,6 +1,7 @@
 //! Workspace-scoped filesystem tools. Every operation is rooted at an
 //! explicitly canonicalized directory and pins parents with openat chains so
 //! links cannot redirect it outside that directory.
+pub mod editor;
 #[cfg(target_os = "macos")]
 mod index;
 use sha2::{Digest, Sha256};

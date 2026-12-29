@@ -11,6 +11,12 @@ struct FileCommands: View {
     @ViewState private var path = ""
     let database: [String]
     let session, folder: String
+    init(database: [String], session: String, folder: String, path: String = "") {
+        self.database = database
+        self.session = session
+        self.folder = folder
+        _path = ViewState(initialValue: path)
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {

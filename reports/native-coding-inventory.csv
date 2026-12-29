@@ -1,0 +1,544 @@
+Surface,Reference identifier,Scope or input,Reference evidence
+Desktop feature,annotations,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/annotations
+Desktop feature,automations,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/automations
+Desktop feature,browser,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/browser
+Desktop feature,cold-pack,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/cold-pack
+Desktop feature,composer-input,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/composer-input
+Desktop feature,connect,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/connect
+Desktop feature,diag,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/diag
+Desktop feature,dictation,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/dictation
+Desktop feature,egg,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/egg
+Desktop feature,export-logs,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/export-logs
+Desktop feature,files,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/files
+Desktop feature,find,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/find
+Desktop feature,history,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/history
+Desktop feature,inbox,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/inbox
+Desktop feature,mcp-apps,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/mcp-apps
+Desktop feature,mcp,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/mcp
+Desktop feature,mentions,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/mentions
+Desktop feature,narrow,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/narrow
+Desktop feature,notifications,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/notifications
+Desktop feature,office,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/office
+Desktop feature,open-in,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/open-in
+Desktop feature,panels,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/panels
+Desktop feature,plugin-boot,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/plugin-boot
+Desktop feature,plugin-dormancy,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/plugin-dormancy
+Desktop feature,projects,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/projects
+Desktop feature,restore,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/restore
+Desktop feature,review,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/review
+Desktop feature,session-menu,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/session-menu
+Desktop feature,settings,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings
+Desktop feature,subagents,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/subagents
+Desktop feature,switcher,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/switcher
+Desktop feature,tab-preview,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/tab-preview
+Desktop feature,terminal-surface,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/terminal-surface
+Desktop feature,tick-cadence,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/tick-cadence
+Desktop feature,timeline-extras,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/timeline-extras
+Desktop feature,tips,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/tips
+Desktop feature,updater,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/updater
+Desktop feature,windows,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/windows
+Desktop feature,workspace-tools,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/workspace-tools
+Desktop plugin,browser,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/browser
+Desktop plugin,btw,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/btw
+Desktop plugin,context,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/context
+Desktop plugin,debug,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/debug
+Desktop plugin,details,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/details
+Desktop plugin,file,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/file
+Desktop plugin,goal,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/goal
+Desktop plugin,media,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/media
+Desktop plugin,microsoft-office,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/microsoft-office
+Desktop plugin,pairing,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/pairing
+Desktop plugin,review,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/review
+Desktop plugin,rune-ui,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/rune-ui
+Desktop plugin,sources,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/sources
+Desktop plugin,ssh,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/ssh
+Desktop plugin,terminal,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/terminal
+Desktop plugin,types,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/types
+Desktop plugin,updater,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/updater
+Desktop plugin,usage,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/usage
+Desktop plugin,wsl,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/plugins/wsl
+Settings module,about,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/about.rs
+Settings module,appearance,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/appearance.rs
+Settings module,console_link,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/console_link.rs
+Settings module,experimental,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/experimental.rs
+Settings module,extensions,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/extensions.rs
+Settings module,general,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/general.rs
+Settings module,go_usage,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/go_usage.rs
+Settings module,models,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/models.rs
+Settings module,notifications,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/notifications.rs
+Settings module,plugin_update,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/plugin_update.rs
+Settings module,project,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/project.rs
+Settings module,project_extensions,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/project_extensions.rs
+Settings module,projects,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/projects.rs
+Settings module,providers,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/providers.rs
+Settings module,roles,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/roles.rs
+Settings module,route,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/route.rs
+Settings module,servers,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/servers.rs
+Settings module,shortcuts,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/shortcuts.rs
+Settings module,sidebar_nav,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/sidebar_nav.rs
+Settings module,theme_picker,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/theme_picker.rs
+Settings module,timeline,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/timeline.rs
+Settings module,worktrees,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/features/settings/src/pages/worktrees.rs
+CLI handler,acp,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/acp.ts
+CLI handler,api,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/api.ts
+CLI handler,auth,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/auth
+CLI handler,debug,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/debug
+CLI handler,default,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/default.ts
+CLI handler,machine,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/machine
+CLI handler,mcp,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/mcp
+CLI handler,mini,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/mini.ts
+CLI handler,models,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/models.ts
+CLI handler,pair,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/pair.ts
+CLI handler,plugin,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/plugin
+CLI handler,reload,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/reload.ts
+CLI handler,run,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/run.ts
+CLI handler,serve,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/serve.ts
+CLI handler,service,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/service
+CLI handler,session,tree,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/session
+CLI handler,stats,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/stats.ts
+CLI handler,uninstall,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/uninstall.ts
+CLI handler,upgrade,blob,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/cli/src/commands/handlers/upgrade.ts
+Desktop action,command.palette,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,commands.search,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,sessions.search,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,quick.open,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,settings.open,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,settings.openWindow,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,home.toggle,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,sidebar.toggle,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,review.toggle,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,project.open,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,project.none,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,project.select,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,view.zoomIn,unlisted,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,view.zoomOut,unlisted,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,view.resetZoom,unlisted,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,permissions.autoaccept,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,input.focus,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.new,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.close,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.closeSession,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.reopenClosed,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.closedSearch,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.prev,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.next,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.previous,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.next,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.previous.unseen,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.next.unseen,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.jumpToMessage,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,message.previous,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,message.next,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.1,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.2,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.3,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.4,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.5,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.6,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.7,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.8,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,tab.9,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,common.goBack,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,common.goForward,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.search,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.find.next,unlisted,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.find.previous,unlisted,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.background,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.rename,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.archive,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,model.choose,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,agent.cycle,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,agent.cycle.reverse,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,model.variant.cycle,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,file.attach,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,prompt.dictate,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,prompt.submit,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,prompt.newline,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,prompt.submit.alternate,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,prompt.submit.first,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,prompt.submit.inPlace,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,edit.pastePlain,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,question.submit,unlisted,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,prompt.stop,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,file.open,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,bottom.toggle,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,file.tab.new,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,file.tab.prev,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,file.tab.next,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,fileTree.toggle,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,edit.copy,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,terminal.copy,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,terminal.paste,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,terminal.selectAll,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,terminal.killLine,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,dev.knobs,unlisted,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,dev.rewind,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,dev.demo.replay,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,dev.demo.pause,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,window.new,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,window.close,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,window.toggleFullScreen,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,app.quit,unlisted,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,mcp.toggle,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.branch.choose,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.location.select,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.location.cycle,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,context.addSelection,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,session.question.back,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,settings.search.focus,scoped,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,prompt.mode.toggle,row,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+Desktop action,sidebar.sections.new,hidden,https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/desktop/crates/opencode-ui/src/keymap/mod.rs#L259
+API operation,GET /api/info,server.info · ,2.6.7 OpenAPI · paths
+API operation,POST /api/pair,server.pair · ,2.6.7 OpenAPI · paths
+API operation,GET /auth/connect/{code},server.connect · code,2.6.7 OpenAPI · paths
+API operation,GET /api/location,location.get · location,2.6.7 OpenAPI · paths
+API operation,POST /api/location/reload,location.reload · ,2.6.7 OpenAPI · paths
+API operation,GET /api/agent,agent.list · location,2.6.7 OpenAPI · paths
+API operation,GET /api/agent/{agentID},"agent.get · agentID, location",2.6.7 OpenAPI · paths
+API operation,GET /api/plugin,plugin.list · location,2.6.7 OpenAPI · paths
+API operation,GET /api/plugin/gui,"plugin.gui · location, id, include, revision",2.6.7 OpenAPI · paths
+API operation,POST /api/plugin/check,plugin.check · location · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/plugin/update,plugin.update · location · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/session,"session.list · limit, order, search, parentID, archived, directory, project, subpath, cursor",2.6.7 OpenAPI · paths
+API operation,POST /api/session,session.create ·  · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/session/stats,"experimental.session.stats · from, to, project, timezone, tools",2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/session/import,experimental.session.import ·  · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/session/{sessionID}/export,"experimental.session.export · sessionID, sanitize",2.6.7 OpenAPI · paths
+API operation,GET /api/session/active,session.active · ,2.6.7 OpenAPI · paths
+API operation,GET /api/session/{sessionID},session.get · sessionID,2.6.7 OpenAPI · paths
+API operation,DELETE /api/session/{sessionID},session.remove · sessionID,2.6.7 OpenAPI · paths
+API operation,PATCH /api/session/{sessionID},session.update · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/fork,session.fork · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/agent,session.switchAgent · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/model,session.switchModel · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/move,session.move · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/prompt,session.prompt · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/command,session.command · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/session/{sessionID}/skill,experimental.session.skill · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/synthetic,session.synthetic · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/shell,session.shell · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/compact,session.compact · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/session/{sessionID}/wait,experimental.session.wait · sessionID,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/revert/stage,session.revert.stage · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,DELETE /api/session/{sessionID}/revert,session.revert.clear · sessionID,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/revert/commit,session.revert.commit · sessionID,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/session/{sessionID}/context/usage,"experimental.session.contextUsage · sessionID, topItems, includeText",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/session/{sessionID}/context/raw,"experimental.session.contextRaw · sessionID, includePrompt",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/session/{sessionID}/asset,"experimental.session.asset · sessionID, type, order, counts, source, messageID, distinct, limit, cursor",2.6.7 OpenAPI · paths
+API operation,GET /api/session/{sessionID}/context,session.context · sessionID,2.6.7 OpenAPI · paths
+API operation,GET /api/session/{sessionID}/diff,"session.diff · sessionID, from, to, context",2.6.7 OpenAPI · paths
+API operation,GET /api/session/{sessionID}/inbox,session.inbox.list · sessionID,2.6.7 OpenAPI · paths
+API operation,DELETE /api/session/{sessionID}/inbox/{inboxID},"session.inbox.cancel · sessionID, inboxID",2.6.7 OpenAPI · paths
+API operation,PATCH /api/session/{sessionID}/inbox/{inboxID},"session.inbox.update · sessionID, inboxID · application/json",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/session/{sessionID}/instructions/entries,experimental.session.instructions.entry.list · sessionID,2.6.7 OpenAPI · paths
+API operation,PUT /api/experimental/session/{sessionID}/instructions/entries/{key},"experimental.session.instructions.entry.put · sessionID, key · application/json",2.6.7 OpenAPI · paths
+API operation,DELETE /api/experimental/session/{sessionID}/instructions/entries/{key},"experimental.session.instructions.entry.remove · sessionID, key",2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/generate,session.generate · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/session/{sessionID}/log,"experimental.session.log · sessionID, after, follow",2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/interrupt,"session.interrupt · sessionID, resume",2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/background,session.background · sessionID,2.6.7 OpenAPI · paths
+API operation,GET /api/session/{sessionID}/message/{messageID},"session.message.get · sessionID, messageID",2.6.7 OpenAPI · paths
+API operation,GET /api/session/{sessionID}/form,session.form.list · sessionID,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/form,session.form.create · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/session/{sessionID}/form/{formID},"session.form.get · sessionID, formID",2.6.7 OpenAPI · paths
+API operation,DELETE /api/session/{sessionID}/form/{formID},"session.form.cancel · sessionID, formID, message",2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/form/{formID}/reply,"session.form.reply · sessionID, formID · application/json",2.6.7 OpenAPI · paths
+API operation,PUT /api/session/{sessionID}/environment,session.environment · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/view,session.view · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/session/{sessionID}/message,"session.message.list · sessionID, limit, order, cursor, type",2.6.7 OpenAPI · paths
+API operation,GET /api/model,"model.list · location, types",2.6.7 OpenAPI · paths
+API operation,GET /api/model/default,model.default · location,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/generate/text,experimental.generate.text ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/generate,experimental.generate.textLegacy ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/generate/image,experimental.generate.image ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/generate/speech,experimental.generate.speech ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/generate/transcription,experimental.generate.transcription ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/generate/video,experimental.generate.video.create ·  · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/generate/video/{id},experimental.generate.video.get · id,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/generate/decisions,experimental.generate.decisions ·  · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/voice/models,experimental.voice.models · ,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/voice/session,experimental.voice.session ·  · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/provider,provider.list · location,2.6.7 OpenAPI · paths
+API operation,GET /api/provider/{providerID},"provider.get · providerID, location",2.6.7 OpenAPI · paths
+API operation,GET /api/integration,integration.list · location,2.6.7 OpenAPI · paths
+API operation,GET /api/integration/{integrationID},"integration.get · integrationID, location",2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/integration/wellknown,experimental.integration.wellknown.add · location · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/integration/{integrationID}/connect/key,"integration.connect.key · integrationID, location · application/json",2.6.7 OpenAPI · paths
+API operation,POST /api/integration/{integrationID}/connect/external,"integration.connect.external · integrationID, location · application/json",2.6.7 OpenAPI · paths
+API operation,POST /api/integration/{integrationID}/connect/oauth,"integration.oauth.connect · integrationID, location · application/json",2.6.7 OpenAPI · paths
+API operation,GET /api/integration/{integrationID}/connect/oauth/{attemptID},"integration.oauth.status · integrationID, attemptID, location",2.6.7 OpenAPI · paths
+API operation,DELETE /api/integration/{integrationID}/connect/oauth/{attemptID},"integration.oauth.cancel · integrationID, attemptID, location",2.6.7 OpenAPI · paths
+API operation,POST /api/integration/{integrationID}/connect/oauth/{attemptID}/complete,"integration.oauth.complete · integrationID, attemptID, location · application/json",2.6.7 OpenAPI · paths
+API operation,POST /api/integration/{integrationID}/connect/command,"integration.command.connect · integrationID, location · application/json",2.6.7 OpenAPI · paths
+API operation,GET /api/integration/{integrationID}/connect/command/{attemptID},"integration.command.status · integrationID, attemptID, location",2.6.7 OpenAPI · paths
+API operation,DELETE /api/integration/{integrationID}/connect/command/{attemptID},"integration.command.cancel · integrationID, attemptID, location",2.6.7 OpenAPI · paths
+API operation,GET /api/mcp,mcp.list · location,2.6.7 OpenAPI · paths
+API operation,PUT /api/experimental/mcp/{server},"experimental.mcp.add · server, location · application/json",2.6.7 OpenAPI · paths
+API operation,DELETE /api/experimental/mcp/{server},"experimental.mcp.remove · server, location",2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/mcp/{server}/connect,"experimental.mcp.connect · server, location",2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/mcp/{server}/disconnect,"experimental.mcp.disconnect · server, location",2.6.7 OpenAPI · paths
+API operation,GET /api/mcp/resource,mcp.resource.catalog · location,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/mcp/{server}/app/resource,"experimental.mcp.app.resource · server, location · application/json",2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/mcp/{server}/app/call,"experimental.mcp.app.call · server, location · application/json",2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/client-mcp/token,"experimental.mcp.client.token · x-opencode-ticket, location, name",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/client-mcp,"experimental.mcp.client · location, name, ticket",2.6.7 OpenAPI · paths
+API operation,GET /api/credential,credential.list · ,2.6.7 OpenAPI · paths
+API operation,POST /api/credential,credential.create ·  · application/json,2.6.7 OpenAPI · paths
+API operation,PATCH /api/credential/{credentialID},credential.update · credentialID · application/json,2.6.7 OpenAPI · paths
+API operation,DELETE /api/credential/{credentialID},credential.remove · credentialID,2.6.7 OpenAPI · paths
+API operation,POST /api/credential/{credentialID}/activate,credential.activate · credentialID,2.6.7 OpenAPI · paths
+API operation,GET /api/project,project.list · archived,2.6.7 OpenAPI · paths
+API operation,PATCH /api/project/{projectID},project.update · projectID · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/form,form.list · location,2.6.7 OpenAPI · paths
+API operation,GET /api/permission/request,permission.request.list · location,2.6.7 OpenAPI · paths
+API operation,GET /api/permission/saved,permission.saved.list · projectID,2.6.7 OpenAPI · paths
+API operation,PATCH /api/permission/saved/{id},permission.saved.update · id · application/json,2.6.7 OpenAPI · paths
+API operation,DELETE /api/permission/saved/{id},permission.saved.remove · id,2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/permission,session.permission.create · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/session/{sessionID}/permission,session.permission.list · sessionID,2.6.7 OpenAPI · paths
+API operation,GET /api/session/{sessionID}/permission/{requestID},"session.permission.get · sessionID, requestID",2.6.7 OpenAPI · paths
+API operation,POST /api/session/{sessionID}/permission/{requestID}/reply,"session.permission.reply · sessionID, requestID · application/json",2.6.7 OpenAPI · paths
+API operation,GET /api/fs/read/*,fs.read · location,2.6.7 OpenAPI · paths
+API operation,GET /api/fs/list,"fs.list · location, path",2.6.7 OpenAPI · paths
+API operation,GET /api/fs/find,"fs.find · location, query, type, limit",2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/fs/write,"experimental.fs.write · location, path · application/octet-stream",2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/fs/watch,experimental.fs.watch · location · application/json,2.6.7 OpenAPI · paths
+API operation,DELETE /api/experimental/fs/watch,experimental.fs.unwatch · location · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/command,command.list · location,2.6.7 OpenAPI · paths
+API operation,GET /api/skill,skill.list · location,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/skill/{skillID}/file/*,"experimental.skill.file · skillID, location",2.6.7 OpenAPI · paths
+API operation,POST /api/rpc/{rpcID}/{method},"rpc.call · rpcID, method, location · application/json",2.6.7 OpenAPI · paths
+API operation,GET /api/event,event.subscribe · types,2.6.7 OpenAPI · paths
+API operation,GET /api/pty,pty.list · location,2.6.7 OpenAPI · paths
+API operation,POST /api/pty,pty.create · location · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/pty/{ptyID},"pty.get · ptyID, location",2.6.7 OpenAPI · paths
+API operation,PUT /api/pty/{ptyID},"pty.update · ptyID, location · application/json",2.6.7 OpenAPI · paths
+API operation,DELETE /api/pty/{ptyID},"pty.remove · ptyID, location",2.6.7 OpenAPI · paths
+API operation,POST /api/pty/{ptyID}/connect-token,"pty.connect.token · ptyID, x-opencode-ticket, location",2.6.7 OpenAPI · paths
+API operation,GET /api/pty/{ptyID}/connect,"pty.connect · ptyID, location[directory], cursor, ticket",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/session/{sessionID}/terminal/read,"experimental.persistentPty.read · sessionID, lines",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/session/{sessionID}/terminal,experimental.persistentPty.list · sessionID,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/session/{sessionID}/terminal,experimental.persistentPty.create · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/persistent-pty/shutdown,experimental.persistentPty.shutdown · ,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/persistent-pty/handoff,experimental.persistentPty.handoff · ,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/persistent-pty/{ptyID},experimental.persistentPty.get · ptyID,2.6.7 OpenAPI · paths
+API operation,PUT /api/experimental/persistent-pty/{ptyID},experimental.persistentPty.update · ptyID · application/json,2.6.7 OpenAPI · paths
+API operation,DELETE /api/experimental/persistent-pty/{ptyID},experimental.persistentPty.remove · ptyID,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/persistent-pty/{ptyID}/snapshot,experimental.persistentPty.snapshot · ptyID,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/persistent-pty/{ptyID}/connect-token,"experimental.persistentPty.connectToken · ptyID, x-opencode-ticket",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/persistent-pty/{ptyID}/connect,"experimental.persistentPty.connect · ptyID, attachment_id, cursor, role, takeover, input_protocol, ticket",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/media/{hash},experimental.media.get · hash,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/blob,"experimental.blob.list · sessionID, mime, limit, cursor",2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/blob,"experimental.blob.create · name, sessionID · application/octet-stream",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/blob/{blobID},experimental.blob.get · blobID,2.6.7 OpenAPI · paths
+API operation,PATCH /api/experimental/blob/{blobID},experimental.blob.update · blobID · application/json,2.6.7 OpenAPI · paths
+API operation,DELETE /api/experimental/blob/{blobID},experimental.blob.remove · blobID,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/blob/{blobID}/content,experimental.blob.content · blobID,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/browser/tunnel,experimental.browser.tunnel · ,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/automation,experimental.automation.create ·  · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/automation,"experimental.automation.list · sessionID, directory",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/automation/{automationID},experimental.automation.get · automationID,2.6.7 OpenAPI · paths
+API operation,PATCH /api/experimental/automation/{automationID},experimental.automation.update · automationID · application/json,2.6.7 OpenAPI · paths
+API operation,DELETE /api/experimental/automation/{automationID},experimental.automation.delete · automationID,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/automation/{automationID}/pause,experimental.automation.pause · automationID,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/automation/{automationID}/resume,experimental.automation.resume · automationID,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/automation/{automationID}/run,experimental.automation.run · automationID,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/artifacts/providers,experimental.artifacts.providers · location,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/artifacts,"experimental.artifacts.list · location, sessionID, provider",2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/artifacts,experimental.artifacts.create · location · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/artifacts/{artifactID},"experimental.artifacts.get · artifactID, location",2.6.7 OpenAPI · paths
+API operation,PATCH /api/experimental/artifacts/{artifactID},"experimental.artifacts.update · artifactID, location · application/json",2.6.7 OpenAPI · paths
+API operation,DELETE /api/experimental/artifacts/{artifactID},"experimental.artifacts.delete · artifactID, location",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/artifacts/{artifactID}/view/*,"experimental.artifacts.view · artifactID, location",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/job,"experimental.job.list · sessionID, kind, status, descendants",2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/job/{id}/cancel,"experimental.job.cancel · id, quiet",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/machine/link,experimental.machine.link · ,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/machine,experimental.machine.list · ,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/machine,experimental.machine.add ·  · application/json,2.6.7 OpenAPI · paths
+API operation,DELETE /api/experimental/machine/{name},experimental.machine.remove · name,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/machine/{name}/update,experimental.machine.update · name · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/machine/file/ticket,experimental.machine.file.ticket · path,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/machine/file/read,"experimental.machine.file.read · path, ticket",2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/machine/file/list,experimental.machine.file.list · path,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/push,experimental.push.get · ,2.6.7 OpenAPI · paths
+API operation,PUT /api/experimental/push/device/{deviceID},experimental.push.device.register · deviceID · application/json,2.6.7 OpenAPI · paths
+API operation,DELETE /api/experimental/push/device/{deviceID},experimental.push.device.remove · deviceID,2.6.7 OpenAPI · paths
+API operation,PATCH /api/experimental/push/device/{deviceID},experimental.push.device.update · deviceID · application/json,2.6.7 OpenAPI · paths
+API operation,PUT /api/experimental/push/device/{deviceID}/session/{sessionID},"experimental.push.device.session.set · deviceID, sessionID · application/json",2.6.7 OpenAPI · paths
+API operation,DELETE /api/experimental/push/device/{deviceID}/session/{sessionID},"experimental.push.device.session.remove · deviceID, sessionID",2.6.7 OpenAPI · paths
+API operation,PUT /api/experimental/push/session/{sessionID},experimental.push.session.set · sessionID · application/json,2.6.7 OpenAPI · paths
+API operation,DELETE /api/experimental/push/session/{sessionID},experimental.push.session.remove · sessionID,2.6.7 OpenAPI · paths
+API operation,PUT /api/experimental/push/settings,experimental.push.settings.set ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/space/write,experimental.space.write ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/space/sync,experimental.space.sync ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/space/subscribe,experimental.space.subscribe ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/space/unsubscribe,experimental.space.unsubscribe ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/space/reset,experimental.space.reset · ,2.6.7 OpenAPI · paths
+API operation,POST /api/experimental/location/scratch,experimental.location.scratch · ,2.6.7 OpenAPI · paths
+API operation,GET /api/shell,shell.list · location,2.6.7 OpenAPI · paths
+API operation,POST /api/shell,shell.create · location · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/shell/{id},"shell.get · id, location",2.6.7 OpenAPI · paths
+API operation,DELETE /api/shell/{id},"shell.remove · id, location",2.6.7 OpenAPI · paths
+API operation,GET /api/shell/{id}/output,"shell.output · id, location, cursor, limit",2.6.7 OpenAPI · paths
+API operation,GET /api/reference,reference.list · location,2.6.7 OpenAPI · paths
+API operation,GET /api/worktree,worktree.list · projectID,2.6.7 OpenAPI · paths
+API operation,POST /api/worktree,worktree.create ·  · application/json,2.6.7 OpenAPI · paths
+API operation,DELETE /api/worktree,worktree.remove ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/worktree/refresh,worktree.refresh ·  · application/json,2.6.7 OpenAPI · paths
+API operation,POST /api/vcs/init,"vcs.init · location, provider",2.6.7 OpenAPI · paths
+API operation,GET /api/vcs,vcs.get · location,2.6.7 OpenAPI · paths
+API operation,GET /api/vcs/base,vcs.base · location,2.6.7 OpenAPI · paths
+API operation,GET /api/vcs/status,vcs.status · location,2.6.7 OpenAPI · paths
+API operation,GET /api/vcs/branch,"vcs.branch.list · location, search, limit",2.6.7 OpenAPI · paths
+API operation,GET /api/vcs/diff,"vcs.diff · location, mode, base, context, untracked",2.6.7 OpenAPI · paths
+API operation,POST /api/debug/heap-dump,debug.heapDump · directory,2.6.7 OpenAPI · paths
+API operation,GET /api/debug/location,debug.location.list · ,2.6.7 OpenAPI · paths
+API operation,DELETE /api/debug/location,debug.location.evict · location,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/migration/v1,experimental.migration.v1.status · ,2.6.7 OpenAPI · paths
+API operation,GET /api/websearch/provider,websearch.providers · location,2.6.7 OpenAPI · paths
+API operation,POST /api/websearch,websearch.query · location · application/json,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/usage/limits,experimental.usage.limits · location,2.6.7 OpenAPI · paths
+API operation,GET /api/experimental/flag,experimental.flag.get · location,2.6.7 OpenAPI · paths
+API operation,GET /api/config,config.get · location,2.6.7 OpenAPI · paths
+API operation,GET /api/config/shell,config.shells · ,2.6.7 OpenAPI · paths
+API operation,PATCH /api/experimental/config,experimental.config.update ·  · application/json,2.6.7 OpenAPI · paths
+Configuration field,Config.Patch.shell,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Patch.agents,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Patch.experimental,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.DirectoryEncoded.type,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.DirectoryEncoded.path,#/components/schemas/AbsolutePath,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.DocumentEncoded.type,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.DocumentEncoded.path,#/components/schemas/AbsolutePath,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.DocumentEncoded.info,#/components/schemas/Config.InfoEncoded,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.$schema,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.shell,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.model,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.default_agent,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.update,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.share,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.enterprise,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.username,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.timezone,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.automations,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.permissions,#/components/schemas/Permission.Ruleset,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.policies,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.agents,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.snapshots,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.watcher,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.formatter,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.lsp,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.media,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.tool_output,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.mcp,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.compaction,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.skills,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.commands,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.instructions,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.references,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.websearch,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.plugins,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.worktree,#/components/schemas/Config.Worktree,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.warming,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.providers,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.identities,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.InfoEncoded.experimental,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.CommandEncoded.type,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.CommandEncoded.name,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.CommandEncoded.command,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.OidcEncoded.type,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.OidcEncoded.name,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.OidcEncoded.issuer,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.OidcEncoded.client_id,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.OidcEncoded.client_secret,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.OidcEncoded.scope,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.OidcEncoded.token,#/components/schemas/Config.Identity.Token,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.OidcEncoded.callback_port,integer,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Identity.OidcEncoded.redirect_uri,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ProviderEncoded.canonical,#/components/schemas/Provider.ID,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ProviderEncoded.name,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ProviderEncoded.env,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ProviderEncoded.package,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ProviderEncoded.compatibility,#/components/schemas/Provider.Compatibility,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ProviderEncoded.settings,#/components/schemas/Config.Provider.Settings,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ProviderEncoded.headers,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ProviderEncoded.body,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ProviderEncoded.identity,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ProviderEncoded.discovery,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ProviderEncoded.models,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.modelID,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.type,#/components/schemas/Model.Type,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.family,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.name,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.releaseDate,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.compatibility,#/components/schemas/Model.Compatibility,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.package,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.realtime,#/components/schemas/Model.Realtime,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.settings,#/components/schemas/Config.Model.Settings,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.headers,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.body,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.capabilities,#/components/schemas/Config.Model.Capabilities,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.variants,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.cost,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.disabled,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.ModelEncoded.limit,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.CostEncoded.tier,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.CostEncoded.input,#/components/schemas/Money.USDPerMillionTokens,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.CostEncoded.output,#/components/schemas/Money.USDPerMillionTokens,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.CostEncoded.cache,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.VariantSettings.compaction,#/components/schemas/Provider.Compaction,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.VariantSettings.encoding,#/components/schemas/Provider.Encoding,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.Capabilities.tools,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.Capabilities.freeform,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.Capabilities.input,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.Capabilities.output,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.Capabilities.temperature,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.Capabilities.reasoning,#/components/schemas/Config.Model.Reasoning,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.Settings.compaction,#/components/schemas/Provider.Compaction,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.Settings.cache,#/components/schemas/Provider.Cache,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Model.Settings.encoding,#/components/schemas/Provider.Encoding,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Provider.Settings.timeout,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Provider.Settings.headerTimeout,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Provider.Settings.chunkTimeout,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Provider.Settings.compaction,#/components/schemas/Provider.Compaction,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Provider.Settings.cache,#/components/schemas/Provider.Cache,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Provider.Settings.transport,#/components/schemas/Provider.Transport,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Provider.Settings.encoding,#/components/schemas/Provider.Encoding,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Provider.Settings.tls,#/components/schemas/Provider.Tls,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.WarmingEncoded.prompt,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.WarmingEncoded.interval,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.WarmingEncoded.duration,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Worktree.directory,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Plugin.EntryEncoded.package,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Plugin.EntryEncoded.options,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Reference.LocalEncoded.path,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Reference.LocalEncoded.description,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Reference.LocalEncoded.hidden,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Reference.GitEncoded.repository,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Reference.GitEncoded.branch,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Reference.GitEncoded.description,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Reference.GitEncoded.hidden,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.CommandEncoded.template,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.CommandEncoded.description,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.CommandEncoded.agent,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.CommandEncoded.model,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.CommandEncoded.subagent,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.CommandEncoded.subtask,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.LSP.ServerEncoded.command,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.LSP.ServerEncoded.extensions,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.LSP.ServerEncoded.disabled,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.LSP.ServerEncoded.env,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.LSP.ServerEncoded.initialization,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Formatter.EntryEncoded.disabled,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Formatter.EntryEncoded.command,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Formatter.EntryEncoded.environment,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.Formatter.EntryEncoded.extensions,array,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.AgentEncoded.model,union or composite,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.AgentEncoded.request,object,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.AgentEncoded.system,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.AgentEncoded.description,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.AgentEncoded.mode,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.AgentEncoded.hidden,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.AgentEncoded.color,string,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.AgentEncoded.steps,integer,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.AgentEncoded.disabled,boolean,2.6.7 OpenAPI · components.schemas
+Configuration field,Config.AgentEncoded.permissions,#/components/schemas/Permission.Ruleset,2.6.7 OpenAPI · components.schemas

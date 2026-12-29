@@ -13,14 +13,16 @@ extension Workspace {
 
     var marsianDB: [String] { ["db", vault, "marsian"] }
 
-    func loadMarsian() {
+    func loadMarsian(before: Int64 = .max) {
         guard vaultExists, assistant.vaultIssue == nil, !assistant.active else { return }
+        marsianBefore = before
+        if before == .max { marsianEarlier = [] }
         marsianMemoriesPending = true
-        assistant.run(marsianDB + ["timeline", "marsian-main", String(Int64.max)])
+        assistant.run(marsianDB + ["timeline", marsianSession, String(before)])
     }
 
     func marsianRoute() -> (route: String, model: String, slot: ProviderAccount.Slot) {
-        let preference = agentMode && !marsianCoding.isEmpty ? marsianCoding : marsianEveryday
+        let preference = marsianAgent && !marsianCoding.isEmpty ? marsianCoding : marsianEveryday
         if !preference.isEmpty, let selected = ModelRoute.selection(preference) {
             return selected
         }
@@ -30,9 +32,31 @@ extension Workspace {
     func sendMarsian() {
         guard !assistant.active, vaultExists, assistant.vaultIssue == nil,
               !marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        marsianError = ""
+        assistant.errorText = ""
+        let typed = marsianInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.hasPrefix("/"), !typed.contains(where: { $0.isWhitespace }) {
+            guard let command = MarsianCommand.allCases.first(where: { $0.id == typed.lowercased() }) else {
+                showMarsianCommands = true
+                return
+            }
+            marsianInput = ""
+            runMarsianCommand(command)
+            return
+        }
+        if missingReference != nil { runMarsianCommand(.context); return }
+        if marsianBefore != .max {
+            assistant.errorText = "Return to the latest messages before sending."
+            return
+        }
         let (route, mid, slot) = marsianRoute()
-        guard ModelRoute.validModel(mid), local.contains(route) || remote.contains(route) else {
+        guard ModelRoute.validModel(mid), ModelRoute.localPort(route) != nil || remote.contains(route) else {
             assistant.errorText = "Choose a model in Chat, or set a Marsian model preference in Marsian controls."
+            return
+        }
+        let prompt = ([marsianInput] + marsianContext.map(\.prompt)).joined(separator: "\n\n")
+        guard prompt.utf8.count + marsianInstructions.utf8.count + 2 <= 262144 else {
+            assistant.errorText = "Shorten the message or remove a reference."
             return
         }
         var consent: Runner.CloudConsent?
@@ -46,10 +70,9 @@ extension Workspace {
         }
         assistant.slot = slot
         marsianReload = true
-        if agentMode {
-            if remote.contains(route) { assistant.restoreModels(route) }
-            else {
-                assistant.clearCatalog()
+        if marsianAgent {
+            assistant.restoreModels(route)
+            if !remote.contains(route) {
                 if route == provider {
                     assistant.modelInfo = runner.modelInfo
                     assistant.localToolChoice = runner.localToolChoice
@@ -60,32 +83,33 @@ extension Workspace {
                 assistant.errorText = "This model does not advertise agent tools. Turn off Agent mode in Marsian controls."
                 return
             }
-            guard !agentFolder.isEmpty else {
+            guard !marsianFolder.isEmpty else {
                 marsianReload = false
-                assistant.errorText = "Choose an agent workspace folder in Chat agent settings first."
+                assistant.errorText = "Choose a trusted folder in the Marsian toolbar first."
                 return
             }
-            assistant.sendChat(["agent", vault, "marsian", "marsian-main", route, mid,
-                                useInstructions ? "start-guided" : "start", agentFolder, agentLimits(marsian: true)],
-                               prompt: marsianInput, cloud: remote.contains(route) ? route : nil,
+            assistant.sendChat(["agent", vault, "marsian", marsianSession, route, mid,
+                                marsianGuidance ? "start-guided" : "start", marsianFolder, agentLimits(marsian: true)],
+                               prompt: prompt, cloud: remote.contains(route) ? route : nil,
                                approved: nil, consent: consent, images: [])
         } else {
             let prefix = marsianInstructions.isEmpty ? "" : marsianInstructions + "\n\n"
-            assistant.sendChat(["chat", vault, "marsian", "marsian-main", route, mid,
-                                "--marsian-prefix", String(prefix.utf8.count)],
-                               prompt: prefix + marsianInput, cloud: remote.contains(route) ? route : nil,
+            assistant.sendChat(["chat", vault, "marsian", marsianSession, route, mid,
+                                marsianHistory ? "--marsian-history" : "--marsian-prefix", String(prefix.utf8.count)],
+                               prompt: prefix + prompt, cloud: remote.contains(route) ? route : nil,
                                approved: nil, consent: consent, images: [])
         }
-        if assistant.active { marsianInput = "" }
+        if assistant.active { assistant.pendingUserText = marsianInput; marsianInput = ""; marsianContext = []; marsianHistory = false }
+        else { marsianReload = false }
     }
 
     private func marsianDecision(_ operation: String, call: String? = nil) {
         guard let report = assistant.agent, !assistant.active else { return }
-        let request = ["agent", vault, "marsian", "marsian-main", report.provider, report.model,
+        let request = ["agent", vault, "marsian", marsianSession, report.provider, report.model,
                        operation, report.run] + (call.map { [$0] } ?? [])
         if operation == "cancel" { assistant.run(request); return }
         let route = marsianRoute()
-        guard report.workspace == agentFolder, report.provider == route.route,
+        guard report.workspace == marsianFolder, report.provider == route.route,
               report.model == route.model, report.reviewReads == true else {
             assistant.errorText = "Choose the original model and workspace or cancel the run."
             return
@@ -122,7 +146,18 @@ extension Workspace {
         }
     }
     var marsianComposer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
+            marsianReferences
+            if marsianInput.hasPrefix("/") && !marsianInput.contains(where: { $0.isWhitespace }) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(MarsianCommand.matches(marsianInput)) { item in
+                            Button(item.id) { marsianInput = ""; runMarsianCommand(item) }.help(item.title)
+                        }
+                    }
+                }.disabled(assistant.active)
+            }
+            HStack(alignment: .bottom, spacing: 10) {
             ComposerTextEditor(text: $marsianInput, focused: $marsianFocused,
                                canSend: vaultExists && !assistant.active && !marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                                onSubmit: { sendMarsian() })
@@ -143,6 +178,7 @@ extension Workspace {
                 .accessibilityLabel("Send to Marsian").help("Send message (Return) · Shift+Return for a new line")
             }
         }
+        }
         .padding(14 * theme.spacing).frame(maxWidth: DesignTokens.composerWidth)
         .background(theme.composer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
@@ -154,14 +190,29 @@ extension Workspace {
                     .buttonStyle(.plain).accessibilityLabel("Toggle sidebar")
                 Text("Marsian").font(.system(.body, weight: .semibold)).lineLimit(1)
                 Spacer()
+                Button { showMarsianSessions = true } label: { Image(systemName: "clock") }
+                    .help("Sessions").accessibilityLabel("Marsian sessions")
+                Button { newMarsian() } label: { Image(systemName: "square.and.pencil") }
+                    .help("New session").accessibilityLabel("New Marsian session")
+                Button {
+                    presentMarsianFiles("folder")
+                } label: { Label("Files", systemImage: "folder") }.disabled(!vaultExists)
                 Menu {
+                    Button("Saved project folders…") { showMarsianFolders = true }.disabled(assistant.active || !vaultExists)
+                    Button("Add project context…") { showMarsianContext = true }.disabled(marsianFolder.isEmpty || !vaultExists)
+                    Toggle("Use AGENTS.md for this run", isOn: $marsianGuidance).disabled(!marsianAgent || marsianFolder.isEmpty || assistant.active)
+                    Divider()
                     Button("Controls, memory and tasks…") { showMarsianControls = true }
                     Button("Permissions…") { showMarsianPermissions = true }
                     Button("Load latest agent run") {
                         let current = marsianRoute()
-                        assistant.run(["agent", vault, "marsian", "marsian-main", current.route, current.model, "latest"])
+                        assistant.run(["agent", vault, "marsian", marsianSession, current.route, current.model, "latest"])
                     }.disabled(assistant.active)
-                    Toggle("Agent mode", isOn: $agentMode)
+                    Toggle("Agent mode", isOn: $marsianAgent).disabled(assistant.active)
+                    Button("Choose project folder…") {
+                        chooseAgentFolder(marsian: true)
+
+                    }.disabled(assistant.active)
                 } label: { Image(systemName: "slider.horizontal.3") }
                 .menuStyle(.borderlessButton).help("Marsian controls").accessibilityLabel("Marsian controls")
             } trailing: {
@@ -171,7 +222,35 @@ extension Workspace {
                 Button { toggleInspector() } label: { Image(systemName: "sidebar.right") }
                     .buttonStyle(.plain).help("Inspector").accessibilityLabel("Toggle inspector")
             }
+            if marsianAgent {
+                HStack {
+                    Button { chooseAgentFolder(marsian: true) } label: {
+                        Label(marsianFolder.isEmpty ? "Choose folder…" : URL(fileURLWithPath: marsianFolder).lastPathComponent,
+                              systemImage: "folder").lineLimit(1)
+                    }.help(marsianFolder)
+                    Picker("Agent mode", selection: $marsianReadOnly) {
+                        Text("Plan").tag(true)
+                        Text("Build").tag(false)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 126)
+                    Text(marsianReadOnly ? "Read-only" : "Review each change").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Exit agent mode") { marsianAgent = false }
+                }.disabled(assistant.active).padding(.horizontal, 16).padding(.vertical, 6)
+            }
             marsianApprovals
+            marsianRunHistory
+            marsianRecovery
+            if let first = assistant.timeline.first {
+                HStack {
+                    Button("Older") { marsianEarlier.append(marsianBefore); loadMarsian(before: first.id) }
+                    if marsianBefore != .max { Button("Latest") { loadMarsian() } }
+                }.disabled(assistant.active)
+            } else if marsianBefore != .max {
+                Button("Return to latest messages") { loadMarsian() }.disabled(assistant.active)
+            }
+            if let previous = marsianEarlier.last {
+                Button("Newer") { marsianEarlier.removeLast(); loadMarsian(before: previous) }.disabled(assistant.active)
+            }
             if assistant.timeline.isEmpty && !assistant.active && assistant.output.isEmpty {
                 VStack(spacing: 12) {
                     Spacer(minLength: 8)
@@ -189,7 +268,10 @@ extension Workspace {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14 * theme.spacing) {
-                        ForEach(assistant.timeline) { message in messageView(message) }
+                        ForEach(assistant.timeline) { message in marsianMessage(message) }
+                        if let pending = assistant.pendingUserText, assistant.active {
+                            Text(verbatim: pending).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .trailing)
+                        }
                         if assistant.active || !assistant.output.isEmpty {
                             MessageContent(source: assistant.output).font(DesignTokens.prose)
                                 .lineSpacing(4).textSelection(.enabled)
@@ -203,27 +285,69 @@ extension Workspace {
             if assistant.vaultIssue != nil {
                 storageRecovery(assistant) { loadMarsian() }.frame(maxWidth: DesignTokens.composerWidth)
             }
-            if !assistant.errorText.isEmpty && !Runner.isVaultFailure(assistant.errorText) {
+            let issue = assistant.errorText.isEmpty ? marsianError : assistant.errorText
+            if !issue.isEmpty && !Runner.isVaultFailure(issue) {
                 HStack(spacing: 8) {
-                    Text(assistant.errorText).font(.callout).foregroundColor(DesignTokens.error).fixedSize(horizontal: false, vertical: true)
+                    Text(issue).font(.callout).foregroundColor(DesignTokens.error).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button { assistant.errorText = "" } label: { Image(systemName: "xmark") }
+                    Button { assistant.errorText = ""; marsianError = "" } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain).accessibilityLabel("Dismiss error")
                 }.padding(10)
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
         }
+        .onChange(of: marsianAgent) { active in if !active { marsianReadOnly = true }; marsianHistory = false; marsianGuidance = false }
+        .sheet(isPresented: $showMarsianCommands) { MarsianPalette(perform: runMarsianCommand) }
+        .sheet(isPresented: $showMarsianModels) {
+            MarsianModelPicker(choices: marsianChoices, mode: marsianAgent ? "Coding" : "Everyday",
+                               preference: marsianAgent ? $marsianCoding : $marsianEveryday)
+        }
+        .sheet(isPresented: $showMarsianFilters) {
+            FileCommands(database: marsianDB, session: marsianSession, folder: marsianFolder)
+        }
+        .sheet(isPresented: $showMarsianSessions) {
+            MarsianSessionList(database: marsianDB, selected: marsianSession, pending: threads.pending, running: threads.running) { switchMarsian($0, message: $1) }
+        }
+        .sheet(isPresented: $showMarsianFolders) {
+            DesktopFolders(database: marsianDB, current: marsianFolder) { useMarsianFolder($0) }
+        }
+        .sheet(isPresented: $showMarsianFiles) {
+            MarsianFiles(database: marsianDB, session: marsianSession, folder: marsianFolder,
+                         readOnly: !marsianAgent || marsianReadOnly, initialSection: marsianFileSection, attach: addMarsianContext)
+                .id(marsianDB + [marsianSession, marsianFolder])
+        }
+        .sheet(isPresented: $showMarsianContext) {
+            ProjectContextSheet(database: marsianDB, session: marsianSession, folder: marsianFolder,
+                                prompt: missingReference ?? marsianInput, accept: addMarsianContext)
+        }
         .onAppear { if assistant.timeline.isEmpty { loadMarsian() } }
         .onChange(of: assistant.runSerial) { _ in
-            if let instructions = assistant.preferences.first(where: { $0.id == "instructions" }) {
-                marsianInstructions = instructions.value
-            }
             guard !assistant.active else { return }
+            if let branch = assistant.openedBranch {
+                assistant.openedBranch = nil
+                let restored = marsianBranchText
+                marsianBranchText = nil
+                switchMarsian(branch)
+                if marsianSession == branch, let restored { marsianInput = restored }
+                return
+            }
+            assistant.pendingUserText = nil
             if assistant.vaultIssue != nil { marsianMemoriesPending = false; marsianReload = false; return }
+            if !assistant.errorText.isEmpty { marsianError = assistant.errorText }
             if marsianMemoriesPending {
                 marsianMemoriesPending = false
+                marsianDraftPending = true
                 assistant.run(marsianDB + ["memories"])
+                return
+            }
+            if marsianDraftPending {
+                marsianDraftPending = false
+                if assistant.errorText.isEmpty {
+                    marsianInstructions = assistant.preferences.first(where: { $0.id == "instructions" })?.value ?? ""
+                }
+                assistant.output = ""
+                assistant.run(marsianDB + ["draft-state",marsianSession])
                 return
             }
             guard marsianReload else { return }
@@ -304,8 +428,8 @@ extension Workspace {
                         Text(verbatim: assistant.output).font(.caption).textSelection(.enabled)
                     }
                 }
-                Toggle("Agent mode (permission-controlled tools)", isOn: $agentMode)
-                if !agentFolder.isEmpty { Text(agentFolder).font(.caption).textSelection(.enabled).lineLimit(1) }
+                Toggle("Agent mode (permission-controlled tools)", isOn: $marsianAgent).disabled(assistant.active)
+                if !marsianFolder.isEmpty { Text(marsianFolder).font(.caption).textSelection(.enabled).lineLimit(1) }
             }.padding(20)
         }
         .frame(width: 520, height: 560)
