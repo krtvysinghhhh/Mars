@@ -119,7 +119,7 @@ One initial helper sample was 302.036 ms during cold startup; the maximum is ret
 ## Native app on Apple M2 (2026-12-23)
 
 Measured on the physical M2 (8 GB unified memory), macOS 27.2.1, with the `MARS_UI_TEST`
-build of `macos/Mars.swift` using the disposable test profile (the only difference from
+build of `macos/mars.swift` using the disposable test profile (the only difference from
 the shipped build is the injected vault key and the data-directory override). One app
 instance, no helper running, window open on the chat screen.
 

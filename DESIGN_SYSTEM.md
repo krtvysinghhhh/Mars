@@ -6,7 +6,7 @@ framework and no decorative chrome beyond the official Mars artwork.
 
 ## Tokens
 
-`DesignTokens` (macos/Mars.swift) resolves every color through `NSColor(name:)` per
+`DesignTokens` (macos/mars.swift) resolves every color through `NSColor(name:)` per
 appearance, so light and dark use the same semantic names and the app never forces a
 color scheme.
 

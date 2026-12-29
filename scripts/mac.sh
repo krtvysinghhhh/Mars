@@ -13,7 +13,7 @@ test "$width" -ge 1024
 cargo build --release --locked
 app=target/Mars.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O macos/Extract.swift -o target/release/mars-extract
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O macos/extract.swift -o target/release/mars-extract
 cp target/release/mars-core target/release/mars-extract "$app/Contents/MacOS/"
 # Use the exact master artwork in the app UI and derive every icon size from it.
 cp "$logo" "$app/Contents/Resources/BrandMark.png"
@@ -41,7 +41,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
 PLIST
-xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/Mars.swift -o "$app/Contents/MacOS/Mars"
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/mars.swift -o "$app/Contents/MacOS/Mars"
 plutil -lint "$app/Contents/Info.plist"
 identity=${MARS_SIGN_IDENTITY:--}
 codesign --force --sign "$identity" "$app/Contents/MacOS/mars-core"
@@ -52,14 +52,14 @@ codesign --verify --strict --deep "$app"
 # Keep the test entry point out of the app bundle.
 cp "$logo" target/release/BrandMark.png
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
-    -D MARS_RUNNER_TEST macos/Mars.swift tests/RunnerCheck.swift -o target/release/runner-check
+    -D MARS_RUNNER_TEST macos/mars.swift tests/runnercheck.swift -o target/release/runner-check
 python3 tests/runner_check.py target/release/runner-check
 
 # Only hosted ephemeral runners exercise the real Keychain. Local builds use
 # the injected key above and never create test secrets in the user's account.
 if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
     xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
-        -D MARS_KEYCHAIN_TEST macos/Mars.swift tests/KeychainCheck.swift -o target/release/keychain-check
+        -D MARS_KEYCHAIN_TEST macos/mars.swift tests/keychaincheck.swift -o target/release/keychain-check
     python3 tests/keychain_check.py target/release/keychain-check
 fi
 

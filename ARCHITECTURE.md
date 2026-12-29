@@ -50,7 +50,7 @@ Context planning uses advertised limits only. It reserves output tokens, drops o
 
 ## Acceptance checkpoint 2026-12-24
 
-The native architecture is unchanged: SwiftUI/AppKit shell (`macos/Mars.swift`),
+The native architecture is unchanged: SwiftUI/AppKit shell (`macos/mars.swift`),
 on-demand Rust helper (`mars-core`, framed `--native` protocol), SQLCipher vault,
 Keychain-backed keys, loopback/direct GGUF inference. Additions: project-scoped
 `rename` db operation with the same title normalization as automatic titles,
