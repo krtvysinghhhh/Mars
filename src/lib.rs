@@ -27,9 +27,11 @@ pub extern "C" fn mars_pressure(bytes: u64) -> u8 {
     }
 }
 pub mod apiserver;
+pub mod codemode;
 pub mod doctor;
 pub mod download;
 pub mod gateway;
+pub mod gateway_daemon;
 pub mod git_actions;
 pub mod harness;
 pub mod hub;
@@ -38,6 +40,7 @@ pub mod memory_files;
 pub mod plugins;
 pub mod rag;
 pub mod remote;
+pub mod remote_daemon;
 pub mod security_hook;
 pub mod skills;
 pub mod web_tools;

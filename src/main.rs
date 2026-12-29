@@ -386,9 +386,12 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 | "skills-create" | "rag-index" | "rag-search" | "rag-list" | "rag-delete"
                 | "api-serve" | "git-status" | "git-branch-create" | "git-commit" | "git-push"
                 | "git-diff" | "doctor" | "harness-detect" | "harness-plan" | "remote-pair"
-                | "remote-tunnel" | "gateway-manifest" | "gateway-envelope" | "hub-search"
-                | "hub-model" | "hub-compat" | "plugin-validate" | "plugin-test" | "plugin-install"
-                | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove" | "plugin-rollback",
+                | "remote-tunnel" | "gateway-manifest" | "gateway-envelope" | "memory-snapshot"
+                | "memory-save" | "skills-curate" | "review-prompt" | "web-fetch" | "web-backends"
+                | "oauth-providers" | "mcp-serve" | "codemode" | "remote-serve" | "gateway-send"
+                | "hub-search" | "hub-model" | "hub-compat" | "plugin-validate" | "plugin-test"
+                | "plugin-install" | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove"
+                | "plugin-rollback",
             ) if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
@@ -921,6 +924,49 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             let body = input()?;
             let (plat, chat_id) = mars_core::gateway::parse_delivery_target(target)?;
             println!("{}", mars_core::gateway::outbound_envelope(plat, &chat_id, &body)?);
+        }
+        ["memory-snapshot", root] => {
+            println!("{}", mars_core::memory_files::load_frozen_snapshot(root.as_ref()));
+        }
+        ["memory-save", root, kind] => {
+            let body = input()?;
+            println!("{}", mars_core::memory_files::save_memory_file(root.as_ref(), kind, &body)?);
+        }
+        ["skills-curate", root] => {
+            println!("{}", mars_core::memory_files::curate_skills(root.as_ref(), 14, 30)?);
+        }
+        ["review-prompt"] => {
+            let excerpt = input()?;
+            println!("{}", json!({"prompt": mars_core::memory_files::build_review_prompt(&excerpt)}));
+        }
+        ["web-fetch", url] => {
+            println!("{}", mars_core::web_tools::web_fetch(url)?);
+        }
+        ["web-backends"] => {
+            println!("{}", mars_core::web_tools::search_backends());
+        }
+        ["oauth-providers"] => {
+            println!("{}", mars_core::provider::oauth::oauth_providers());
+        }
+        ["mcp-serve", workspace] | ["mcp-serve", workspace, "--allow-write"] => {
+            let allow_write = args.get(2) == Some(&"--allow-write");
+            mars_core::mcp::server::serve_stdio(workspace.as_ref(), allow_write)?;
+        }
+        ["codemode", workspace] => {
+            let script = input()?;
+            println!("{}", mars_core::codemode::run_python(workspace.as_ref(), &script)?);
+        }
+        ["remote-serve", port, code] => {
+            let p: u16 = port.parse().map_err(|_| "Invalid port")?;
+            mars_core::remote_daemon::serve(p, code)?;
+        }
+        ["gateway-send", target] => {
+            let raw = input()?;
+            let req: serde_json::Value =
+                serde_json::from_str(&raw).map_err(|_| "Expected JSON {token, message}")?;
+            let token = req["token"].as_str().ok_or("Missing token")?;
+            let msg = req["message"].as_str().ok_or("Missing message")?;
+            println!("{}", mars_core::gateway_daemon::send_message(target, token, msg)?);
         }
         ["models","opencode","public"] if !piped=>{
             let ids=Endpoint::public_opencode_ids().map_err(|e|failure(e,"models",false))?;
