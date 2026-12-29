@@ -637,6 +637,17 @@ final class Runner: ObservableObject {
     /// (chatRevision changes) or the request terminates without persisting.
     @Published var pendingUserText: String?
 
+    /// Sanitized send-cycle timings (milliseconds, monotonic clock) and
+    /// Keychain secret-read count for the most recent chat request.
+    struct SendTiming: Equatable {
+        var firstTokenMs: Double?
+        var totalMs: Double?
+        var credentialReads = 0
+    }
+    @Published private(set) var lastSendTiming = SendTiming()
+    private var sendStart: UInt64?
+    private var sendCredentialBaseline = 0
+
     func sendChat(_ args: [String], prompt: String, cloud: String? = nil, approved: String?, consent: CloudConsent? = nil, images: [StagedImage] = []) {
         guard !active, approved == attachment else { return }
         let message = prompt + (approved.map { "\n\n" + $0 } ?? "")
@@ -646,6 +657,9 @@ final class Runner: ObservableObject {
             output = errorText
             return
         }
+        sendStart = DispatchTime.now().uptimeNanoseconds
+        sendCredentialBaseline = KeyServices.secretReadCount
+        lastSendTiming = SendTiming()
         run(args, input: message, cloud: cloud, consent: consent, images: images)
         if active { pendingUserText = message }
     }
@@ -1025,7 +1039,13 @@ final class Runner: ObservableObject {
                             decoded = end
                             let snapshot = shown
                             await MainActor.run { if self.scopeRevision == scope {
-                                if self.generation == .starting { self.generation = .streaming }
+                                if self.generation == .starting {
+                                    self.generation = .streaming
+                                    if let start = self.sendStart {
+                                        self.lastSendTiming.firstTokenMs =
+                                            Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000
+                                    }
+                                }
                                 self.output = snapshot
                             } }
                         }
@@ -1046,6 +1066,11 @@ final class Runner: ObservableObject {
                 worker = nil
                 active = false
                 runSerial += 1
+                if let start = sendStart, streamText || op == "agent" {
+                    lastSendTiming.totalMs = Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000
+                    lastSendTiming.credentialReads = KeyServices.secretReadCount - sendCredentialBaseline
+                    sendStart = nil
+                }
             }
             if accountExport {
                 // Assign before the scope guard so a mid-export scope change

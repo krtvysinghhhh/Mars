@@ -62,6 +62,7 @@ impl Error {
                 }
                 _ => "Rate limited. Wait before retrying; the request was not resent automatically.".into(),
             },
+            Error::Http(503, _) => "The model is temporarily unavailable.".into(),
             Error::Http(code, _) if *code >= 500 => {
                 format!("Provider server error (HTTP {code}). Retry later.")
             }
@@ -610,7 +611,6 @@ impl Endpoint {
             return Err(Error::UnsupportedModality);
         }
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
-        let req = self.authenticate(client()?.post(&self.url), key)?;
         let (mut body, plan) = payload(
             self.format,
             model,
@@ -620,10 +620,33 @@ impl Endpoint {
             self.limits.as_ref(),
         )?;
         self.configure(&mut body, true);
-        let req = req.json(&body);
-        drop(body);
         let transfer = async {
-            let mut res = checked(req.send().await.map_err(network)?).await?;
+            // Pre-stream phase only: connect + HTTP status. Transient
+            // failures (incl. provider 503) retry with bounded backoff
+            // here, before any bytes are emitted, so a retry can never
+            // duplicate streamed output or tool side effects. Once headers
+            // succeed we never replay.
+            let mut attempt: u8 = 0;
+            let mut res = loop {
+                let req = self
+                    .authenticate(client()?.post(&self.url), key)?
+                    .json(&body);
+                match checked(req.send().await.map_err(network)?).await {
+                    Ok(res) => break res,
+                    Err(e) => {
+                        let Some(delay) = send_retry_delay(&e, attempt) else {
+                            return Err(e);
+                        };
+                        attempt += 1;
+                        tokio::select! {
+                            biased;
+                            _ = cancelled(cancel) => return Err(Error::Cancelled),
+                            _ = tokio::time::sleep(delay) => {}
+                        }
+                    }
+                }
+            };
+            drop(body);
             let mut parser = Parser::default();
             let mut visible = false;
             let mut forward = |text: &str| {
@@ -650,6 +673,28 @@ pub(crate) async fn cancelled(flag: &AtomicBool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+/// Bounded retry eligibility for failures that occur BEFORE any response
+/// bytes are streamed (so replay cannot duplicate output or billable work
+/// that already produced visible content). Respects Retry-After (<= 30 s),
+/// exponential backoff 300ms/600ms with deterministic jitter from the
+/// attempt count. Never retries auth/quota/tool/protocol failures.
+pub(crate) fn send_retry_delay(error: &Error, used: u8) -> Option<Duration> {
+    if used >= 2 {
+        return None;
+    }
+    let backoff = Duration::from_millis(300 << used);
+    let jitter = Duration::from_millis(((used as u64) * 37 + 11) % 120);
+    match error {
+        Error::Connect | Error::Timeout | Error::Network => Some(backoff + jitter),
+        Error::Http(429 | 502..=504, Some(value)) => {
+            let seconds = value.parse::<u64>().ok()?;
+            (seconds <= 30).then(|| backoff.max(Duration::from_secs(seconds)))
+        }
+        Error::Http(502..=504, None) => Some(backoff + jitter),
+        _ => None,
+    }
+}
+
 fn network(e: reqwest::Error) -> Error {
     if e.is_timeout() {
         Error::Timeout
@@ -2007,6 +2052,22 @@ fn error_descriptions_are_actionable_and_secret_free() {
         reqwest::header::HeaderValue::from_static("<script>alert(1)</script>"),
     );
     assert_eq!(retry_after(&headers), None);
+    // Bounded pre-stream retry: 503/502/504/429 + connect/timeout eligible,
+    // auth/quota/cancelled/protocol never, cap at 2 retries.
+    assert!(send_retry_delay(&Error::Http(503, None), 0).is_some());
+    assert!(send_retry_delay(&Error::Http(503, None), 2).is_none());
+    assert_eq!(
+        send_retry_delay(&Error::Http(503, Some("3".into())), 0),
+        Some(std::time::Duration::from_secs(3))
+    );
+    assert!(send_retry_delay(&Error::Http(429, Some("90".into())), 0).is_none());
+    assert!(send_retry_delay(&Error::Http(401, None), 0).is_none());
+    assert!(send_retry_delay(&Error::Quota, 0).is_none());
+    assert!(send_retry_delay(&Error::Cancelled, 0).is_none());
+    assert_eq!(
+        Error::Http(503, None).describe(),
+        "The model is temporarily unavailable."
+    );
 }
 
 #[test]

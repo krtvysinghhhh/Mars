@@ -674,6 +674,11 @@ struct Workspace: View {
                     section = item.name
                 }
             }
+            if !compact {
+                Text("Conversations").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                    .padding(.top, 2)
+                Divider()
+            }
             if compact {
                 SidebarCompactButton(title: "Search conversations", symbol: "magnifyingglass") { expandSearch() }
             } else {
@@ -846,7 +851,6 @@ struct Workspace: View {
                     ForEach(pinned) { item in sessionRow(item, compact: compact) }
                 }
                 if !active.isEmpty {
-                    if !compact { Text("Conversations").font(.caption.weight(.semibold)).foregroundColor(.secondary) }
                     ForEach(active) { item in sessionRow(item, compact: compact) }
                 }
                 if !compact && !later.isEmpty {
@@ -953,9 +957,6 @@ struct Workspace: View {
                         ((!runner.active && (!runner.showResult || runner.output.isEmpty)) || runner.vaultIssue != nil) {
                         EmptyConversationView { composerBlock }
                     } else {
-                        if runner.draftAvailable {
-                            draftBanner.disabled(runner.active)
-                        }
                         conversationScroll
                         composerBlock
                             .padding(.bottom, 14)
@@ -1375,30 +1376,51 @@ struct Workspace: View {
         }
         .onAppear { DispatchQueue.main.async { modelFilterFocused = true } }
     }
-    var draftBanner: some View {
-        HStack {
-            Image(systemName: "arrow.clockwise.circle").foregroundColor(.secondary)
-            if let draft = runner.draftState, draft.session == session {
-                Text(draft.bytes > 0 ? "Unfinished reply · \(draft.bytes) bytes" : "No reply was saved.")
+    /// Single contextual error row under the affected user message.
+    /// Retry reuses the existing failed prompt (no duplicate entry);
+    /// recovery actions live inside Details.
+    @ViewBuilder func draftErrorRow(_ draft: Runner.Draft) -> some View {
+        let unavailable = runner.errorText.localizedCaseInsensitiveContains("503")
+            || runner.errorText.localizedCaseInsensitiveContains("temporarily unavailable")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.circle").foregroundColor(.orange)
+                Text(unavailable ? "The model is temporarily unavailable."
+                     : (runner.errorText.isEmpty ? "No reply was saved." : runner.errorText))
+                    .font(.callout).foregroundColor(DesignTokens.secondaryText)
                 Spacer()
                 if let prompt = runner.retryPrompt {
-                    Button("Review retry…") { prepareBranch(prompt, edit: true) }
-                        .help("Open the original prompt in a new branch. No message is sent.")
-                        .disabled(!input.isEmpty || runner.attachment != nil)
+                    Button("Retry") { prepareBranch(prompt, edit: true) }
+                        .disabled(!input.isEmpty || runner.attachment != nil || runner.active)
                 }
-                if draft.bytes > 0 {
-                    Button("Keep") {
-                        runner.run(db + ["recover", session, String(draft.turn), String(draft.bytes)])
+                Button("Change model") { showModelPopover = true }
+                    .disabled(runner.active)
+            }
+            DisclosureGroup("Details") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Draft \(draft.bytes) bytes · turn \(draft.turn)")
+                        .font(.caption).foregroundColor(.secondary).textSelection(.enabled)
+                    if !runner.errorText.isEmpty {
+                        Text(runner.errorText).font(.caption).foregroundColor(.secondary).textSelection(.enabled)
+                    }
+                    HStack {
+                        if draft.bytes > 0 {
+                            Button("Keep reply") {
+                                runner.run(db + ["recover", session, String(draft.turn), String(draft.bytes)])
+                            }
+                        }
+                        Button("Discard draft", role: .destructive) {
+                            runner.run(db + ["discard", session, String(draft.turn), String(draft.bytes)])
+                        }
                     }
                 }
-                Button("Discard", role: .destructive) {
-                    runner.run(db + ["discard", session, String(draft.turn), String(draft.bytes)])
-                }
             }
+            .font(.caption)
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(Color.primary.opacity(0.05))
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
     }
+
     func prepareBranch(_ message: Runner.TimelineMessage, edit: Bool) {
         guard !runner.active, input.isEmpty, runner.attachment == nil else { return }
         let target = "chat-" + UUID().uuidString.lowercased()
@@ -1447,6 +1469,9 @@ struct Workspace: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .id("pending-user")
+                    }
+                    if runner.draftAvailable, let draft = runner.draftState, draft.session == session {
+                        draftErrorRow(draft)
                     }
                     if runner.active || runner.showResult || (runner.timeline.isEmpty && !runner.output.isEmpty) {
                         if !runner.output.isEmpty {

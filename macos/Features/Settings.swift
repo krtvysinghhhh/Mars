@@ -183,6 +183,15 @@ struct SettingsView: View {
                 LabeledContent("Architecture", value: Self.architecture)
                 Divider()
                 LabeledContent("Keychain secret reads this session", value: String(KeyServices.secretReadCount))
+                if let first = runner.lastSendTiming.firstTokenMs {
+                    LabeledContent("Last send: first token", value: String(format: "%.0f ms", first))
+                }
+                if let total = runner.lastSendTiming.totalMs {
+                    LabeledContent("Last send: total", value: String(format: "%.0f ms", total))
+                }
+                if runner.lastSendTiming.credentialReads > 0 {
+                    LabeledContent("Last send: credential reads", value: String(runner.lastSendTiming.credentialReads))
+                }
                 Text("Application data").font(.headline)
                 Text(home.path).textSelection(.enabled)
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([home]) }
