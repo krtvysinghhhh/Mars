@@ -55,7 +55,6 @@ struct Workspace: View {
     @ViewState var followLatest = true
     @ViewState var showArchived = false
     @ViewState var showModelPopover = false
-    @ViewState var showShareChat = false
     @StateObject var discovery = Runner()
     @StateObject var localDiscovery = Runner()
     @ViewState var refreshingLocal = false
@@ -316,7 +315,6 @@ struct Workspace: View {
                 Button("Done") { inspectExcerpt = false }.keyboardShortcut(.defaultAction)
             }.padding(20).frame(width: 560, height: 400)
         }
-        .sheet(isPresented: $showShareChat) { ShareChatSheet(messages: runner.timeline) }
         .sheet(isPresented: $manageConnection) {
             VStack(alignment: .leading) {
                 HStack {
@@ -666,26 +664,6 @@ struct Workspace: View {
                     section = marsian.name
                 }
             }
-            if compact {
-                SidebarCompactButton(title: "Search conversations", symbol: "magnifyingglass") { expandSearch() }
-            } else {
-                SidebarSearchField(text: $searchTerm, focused: $searchFocused,
-                                   onSubmit: { runSearch() },
-                                   onClear: { searchTerm = ""; runner.matches = nil })
-                HStack(spacing: 6) {
-                    Text(project).font(.system(.subheadline, weight: .medium)).lineLimit(1)
-                    Spacer()
-                    Menu("Switch") {
-                        Section("Projects") {
-                            ForEach(runner.projectIDs, id: \.self) { name in
-                                Button(name) { project = name }
-                            }
-                        }
-                        Button("List projects") { runner.run(db + ["projects"]) }
-                        Button("New project…") { section = "Projects" }
-                    }.menuStyle(.borderlessButton).controlSize(.small)
-                }
-            }
             if !compact {
                 Text("Library").font(.caption.weight(.semibold)).foregroundColor(.secondary)
                     .padding(.top, 2)
@@ -695,6 +673,13 @@ struct Workspace: View {
                 SidebarRow(title: item.name, symbol: item.symbol, selected: section == item.name, compact: compact, prominent: false) {
                     section = item.name
                 }
+            }
+            if compact {
+                SidebarCompactButton(title: "Search conversations", symbol: "magnifyingglass") { expandSearch() }
+            } else {
+                SidebarSearchField(text: $searchTerm, focused: $searchFocused,
+                                   onSubmit: { runSearch() },
+                                   onClear: { searchTerm = ""; runner.matches = nil })
             }
             if let matches = runner.matches {
                 if !compact {
@@ -746,9 +731,37 @@ struct Workspace: View {
         .background(theme.sidebar.ignoresSafeArea())
     }
     func profileAccess(compact: Bool) -> some View {
-        LocalProfileSidebarRow(profile: profile.profile, compact: compact) {
-            if compactSplit { showInspector = false }
-            section = "Settings"
+        Group {
+        if compact {
+            LocalProfileSidebarRow(profile: profile.profile, compact: true) {
+                if compactSplit { showInspector = false }
+                section = "Settings"
+            }
+        } else {
+            Menu {
+                Section("Project") {
+                    ForEach(runner.projectIDs, id: \.self) { name in
+                        Button(name) { project = name }
+                    }
+                    Button("List projects") { runner.run(db + ["projects"]) }
+                    Button("New project…") { section = "Projects" }
+                }
+                Divider()
+                Button("Local account & backup…") {
+                    if compactSplit { showInspector = false }
+                    section = "Settings"
+                }
+            } label: {
+                LocalProfileSidebarRow(profile: profile.profile, compact: false) {
+                    if compactSplit { showInspector = false }
+                    section = "Settings"
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .help("Profile and project")
+            .accessibilityLabel("Profile menu")
+        }
         }
     }
     static func width(_ requested: CGFloat, available: CGFloat) -> CGFloat {
@@ -965,10 +978,19 @@ struct Workspace: View {
         }
         .background(theme.background(welcome: (section == "Chat" && runner.timeline.isEmpty && !runner.active) || (section == "Marsian" && assistant.timeline.isEmpty)))
     }
+    /// Clean Markdown transcript for the native share sheet: user/assistant
+    /// messages only, no credentials, tool output or local paths.
+    var shareText: String {
+        let title = runner.sessions.first(where: { $0.id == session })?.title ?? "Conversation"
+        let body = runner.timeline
+            .filter { $0.role == "user" || $0.role == "assistant" }
+            .map { $0.role == "user" ? "**You:** \($0.body)" : "\($0.body)" }
+            .joined(separator: "\n\n")
+        return body.isEmpty ? "" : "# \(title)\n\n\(body)"
+    }
     var conversationToolbar: some View {
         WorkspaceToolbar {
-            Button { toggleSidebar() } label: { Image(systemName: "sidebar.left") }
-                .buttonStyle(.plain).accessibilityLabel("Toggle sidebar")
+            ToolbarIconButton(symbol: "sidebar.left", title: "Toggle sidebar") { toggleSidebar() }
             Text(runner.sessions.first(where: { $0.id == session })?.title ?? "New conversation")
                 .font(.system(.callout, weight: .semibold)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
@@ -979,17 +1001,13 @@ struct Workspace: View {
             if !runner.usage.isEmpty {
                 Text(runner.usage).font(.system(.subheadline)).foregroundColor(DesignTokens.mutedText)
             }
-            Button { showShareChat = true } label: { Image(systemName: "square.and.arrow.up") }
-                .buttonStyle(.plain)
-                .disabled(runner.active || runner.timeline.isEmpty)
-                .help("Share chat")
-                .accessibilityLabel("Share chat")
-            Button { toggleInspector() } label: {
-                Image(systemName: "sidebar.right")
+            ShareLink(item: shareText) {
+                Image(systemName: "square.and.arrow.up")
             }
             .buttonStyle(.plain)
-            .help("Inspector")
-            .accessibilityLabel("Toggle inspector")
+            .disabled(runner.timeline.isEmpty)
+            .help("Share conversation")
+            .accessibilityLabel("Share conversation")
         }
 
     }

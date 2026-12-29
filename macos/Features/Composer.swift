@@ -79,6 +79,9 @@ struct SidebarSearchField: View {
                 .font(.system(.body))
                 .focused(focused)
                 .onSubmit(onSubmit)
+                .onExitCommand {
+                    if text.isEmpty { focused.wrappedValue = false } else { onClear() }
+                }
                 .accessibilityLabel("Search conversations in the current project")
             if !text.isEmpty {
                 Button(action: onClear) {
@@ -625,6 +628,34 @@ struct EmptyConversationView<ComposerContent: View>: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+/// Monochromatic toolbar icon button: neutral hover, keyboard-focus ring
+/// only while focused (never a persistent filled/selection box).
+struct ToolbarIconButton: View {
+    let symbol: String
+    let title: String
+    var action: () -> Void
+    @ViewState private var hovering = false
+    @FocusState private var focused: Bool
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(.body))
+                .foregroundColor(DesignTokens.primaryText.opacity(0.85))
+                .frame(width: 28, height: 28)
+                .background(hovering ? DesignTokens.hover : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(DesignTokens.primaryText.opacity(focused ? 0.6 : 0), lineWidth: 1.5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focused($focused)
+        .onHover { hovering = $0 }
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 
