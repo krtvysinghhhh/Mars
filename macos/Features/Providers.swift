@@ -1,12 +1,10 @@
 import AppKit
-import Darwin
 import Foundation
 import SwiftUI
 import Security
 import LocalAuthentication
 import Network
 import CryptoKit
-import UniformTypeIdentifiers
 
 // Use the deployable SwiftUI property wrapper on all SDKs. On newer
 // toolchains @State also names a build-time compiler plugin.

@@ -2,11 +2,6 @@ import AppKit
 import Darwin
 import Foundation
 import SwiftUI
-import Security
-import LocalAuthentication
-import Network
-import CryptoKit
-import UniformTypeIdentifiers
 
 // Review stays within the same 64 KiB input limits as policy.preview.
 // Matching UTF-8 rather than canonical equivalence keeps whitespace and Unicode changes visible.

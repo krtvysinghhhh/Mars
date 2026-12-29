@@ -1,12 +1,6 @@
 import AppKit
-import Darwin
 import Foundation
 import SwiftUI
-import Security
-import LocalAuthentication
-import Network
-import CryptoKit
-import UniformTypeIdentifiers
 
 struct GeneralPreferences: View {
     @AppStorage("mars.follow") var follow = true

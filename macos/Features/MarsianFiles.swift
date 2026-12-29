@@ -99,6 +99,7 @@ struct MarsianFiles: View {
     @ViewState private var create = false
     @ViewState private var review: ProjectFileResult?
     @ViewState private var commands = false
+    @ViewState private var gitChange: GitChange?
     @ViewState private var closing: UUID?
     @ViewState private var discard = false
     @ViewState private var note = ""
@@ -126,8 +127,9 @@ struct MarsianFiles: View {
                     } else {
                         Spacer()
                         Image(systemName: "doc.text.magnifyingglass").font(.largeTitle)
-                        Text("Open a project file").font(.headline).padding(.top, 10)
-                        Text("Search by name or text, or browse the folder.").foregroundStyle(.secondary)
+                        Text(kind == "git" ? "Review a change" : "Open a project file").font(.headline).padding(.top, 10)
+                        Text(kind == "git" ? "Choose a file to compare revisions and add comments." :
+                                "Search by name or text, or browse the folder.").foregroundStyle(.secondary)
                         Spacer()
                     }
                     if editor.active { ProgressView().controlSize(.small).padding(6) }
@@ -151,6 +153,10 @@ struct MarsianFiles: View {
             Button("Cancel", role: .cancel) {}
             Button("Create draft") { open(newPath, new: true) }.disabled(newPath.isEmpty)
         } message: { Text("The parent folder must already exist. Nothing is written until you review and save.") }
+        .sheet(item: $gitChange) { change in
+            GitReview(database: database, session: session, folder: folder, change: change,
+                      attach: attach) { open(change.path) }
+        }
         .sheet(isPresented: $commands) {
             if let current { FileCommands(database: database, session: session, folder: folder, path: documents[current].path) }
         }
@@ -275,8 +281,20 @@ struct MarsianFiles: View {
     }
 
     @ViewBuilder private func entry(_ row: String) -> some View {
-        if kind == "git" && !row.hasPrefix("Modified · ") {
-            Text(verbatim: row).font(.caption).foregroundStyle(.secondary)
+        if kind == "git" {
+            if let change = GitChange(row) {
+                Button { gitChange = change } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: change.symbol).foregroundColor(change.color).frame(width: 18)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: change.path).lineLimit(1).truncationMode(.middle)
+                            Text(change.status).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(row).accessibilityLabel("Review " + row)
+            } else {
+                Text(verbatim: row).font(.caption).foregroundStyle(.secondary).padding(.vertical, 6)
+            }
         } else {
             let dir = kind == "folder" && row.hasSuffix("/")
             Button {
@@ -288,8 +306,7 @@ struct MarsianFiles: View {
                     if parts.count == 3, let number = Int(parts[1]), (1...65536).contains(number) {
                         open(String(parts[0]), line: number)
                     } else { note = "Open this result from Files." }
-                } else if kind == "git" { open(String(row.dropFirst("Modified · ".count))) }
-                else { open(joined(row)) }
+                } else { open(joined(row)) }
             } label: {
                 Label(row, systemImage: dir ? "folder" : "doc.text").lineLimit(kind == "search" ? 3 : 1)
                     .truncationMode(.middle).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
@@ -330,7 +347,7 @@ struct MarsianFiles: View {
             if result.saved == true {
                 documents[current].commit(revision: result.revision)
                 note = "Saved to project"
-                if kind == "folder" { browse() }
+                if kind == "folder" || kind == "git" { browse() }
             } else if result.revision == documents[current].revision { review = result }
         }
     }
@@ -342,5 +359,93 @@ struct MarsianFiles: View {
         guard let id else { dismiss(); return }
         documents.removeAll { $0.id == id }
         if selected == id { selected = documents.last?.id; jump = 0 }
+    }
+}
+
+private struct GitChange: Identifiable {
+    let id, status, path, symbol: String
+    let color: Color
+    var staged: Bool { status.hasPrefix("Staged ") }
+    var removed: Bool { status == "Deleted" || status == "Staged deletion" }
+
+    init?(_ row: String) {
+        guard let separator = row.range(of: " · "), separator.upperBound < row.endIndex else { return nil }
+        id = row
+        status = String(row[..<separator.lowerBound])
+        path = String(row[separator.upperBound...])
+        switch status {
+        case "Conflict": (symbol, color) = ("exclamationmark.triangle", .orange)
+        case "Untracked", "Staged addition": (symbol, color) = ("plus.circle", .green)
+        case "Deleted", "Staged deletion": (symbol, color) = ("minus.circle", .red)
+        case "Modified", "Staged change": (symbol, color) = ("pencil.circle", .accentColor)
+        default: return nil
+        }
+    }
+}
+
+private struct GitReview: View {
+    let database: [String]
+    let session, folder: String
+    let change: GitChange
+    let attach: (ProjectExcerpt) -> Void
+    let open: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var reader = Runner()
+    @ViewState private var warning = ""
+
+    private func load() {
+        warning = ""
+        reader.run(database + ["project-context", session, folder, "git", change.path, change.staged ? "staged" : "working"])
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image(systemName: change.symbol).foregroundColor(change.color)
+                Text(verbatim: change.path).font(.headline).lineLimit(1).truncationMode(.middle).help(change.path)
+                Spacer()
+                Button { load() } label: { Image(systemName: "arrow.clockwise") }
+                    .accessibilityLabel("Refresh diff").disabled(reader.active)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Text(change.staged ? "Staged changes · HEAD to index" : "Working changes · saved files on disk")
+                .font(.callout).foregroundStyle(.secondary)
+            Divider()
+            if reader.active {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let issue = reader.vaultIssue ?? (reader.errorText.isEmpty ? nil : reader.errorText) {
+                Text(issue).foregroundColor(DesignTokens.error)
+                Spacer()
+            } else if let result = reader.projectExcerpt {
+                if result.limited {
+                    Label("Partial diff · only the first 16 KiB are shown", systemImage: "info.circle").font(.callout)
+                }
+                ScrollView {
+                    DiffInspector(diff: result.text) { comment in
+                        guard let text = ShareExcerpt.checked(comment) else {
+                            warning = "Remove private paths or credentials before adding a comment."
+                            return
+                        }
+                        attach(ProjectExcerpt(kind: "git", path: result.path, query: result.query,
+                                              text: text, limited: result.limited, head: result.head))
+                        dismiss()
+                    }.id(reader.runSerial)
+                }
+            }
+            if !warning.isEmpty { Text(warning).foregroundColor(DesignTokens.error) }
+            HStack {
+                if !change.removed { Button("Open file") { dismiss(); open() } }
+                Spacer()
+                if let result = reader.projectExcerpt, !reader.active {
+                    Button(result.limited ? "Attach partial diff" : "Attach diff") {
+                        attach(result)
+                        dismiss()
+                    }.buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .padding(16).frame(width: 730, height: 480)
+        .onAppear { load() }
+        .onDisappear { reader.stop() }
     }
 }

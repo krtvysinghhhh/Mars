@@ -3,10 +3,7 @@ import Darwin
 import Foundation
 import SwiftUI
 import Security
-import LocalAuthentication
-import Network
 import CryptoKit
-import UniformTypeIdentifiers
 
 @MainActor
 final class Runner: ObservableObject {
@@ -120,10 +117,12 @@ final class Runner: ObservableObject {
         let source: String
     }
     @Published var preferences: [Preference] = []
+    @Published private(set) var library: [LibraryEntry] = []
     private var scopeRevision = 0
 
     func resetScope() {
         preferences = []
+        library = []
         codePreview = nil
         projectFile = nil
         projectExcerpt = nil
@@ -729,6 +728,13 @@ final class Runner: ObservableObject {
             case "events":
                 let states = try decoder.decode([String].self, from: data)
                 return states.isEmpty ? "No events." : states.joined(separator: " → ")
+            case "library", "library-change":
+                guard let entries = try? decoder.decode([LibraryEntry].self, from: data) else {
+                    errorText = "Could not read the project library."
+                    return ""
+                }
+                library = entries
+                return ""
             case "memories":
                 let rows = try decoder.decode([[String]].self, from: data)
                 preferences = rows.compactMap { row in

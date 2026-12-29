@@ -1,12 +1,6 @@
 import AppKit
-import Darwin
 import Foundation
 import SwiftUI
-import Security
-import LocalAuthentication
-import Network
-import CryptoKit
-import UniformTypeIdentifiers
 
 struct HiddenWindowTitle: ViewModifier {
     func body(content: Content) -> some View {
@@ -228,6 +222,7 @@ struct MessageRow: View {
             .foregroundColor(.secondary)
             .help("Copy message")
             .accessibilityLabel("Copy message")
+            ReadMessage(text: message.body)
             if let onBranch {
                 Button(action: onBranch) {
                     Label("Branch", systemImage: "arrow.triangle.branch").labelStyle(.iconOnly)

@@ -2,7 +2,7 @@ import SwiftUI
 
 enum MarsianCommand: String, CaseIterable, Identifiable {
     case new, sessions, plan, build, chat, files, find, changes, skills, context, commands
-    case folder, projects, model, tasks, permissions, memory, history, last, help
+    case library, compact, folder, projects, model, tasks, permissions, memory, history, last, help
     var id: String { "/" + rawValue }
     var title: String {
         switch self {
@@ -17,6 +17,8 @@ enum MarsianCommand: String, CaseIterable, Identifiable {
         case .skills: return "Browse local skills"
         case .context: return "Review a reference to include"
         case .commands: return "Run a reviewed file command"
+        case .library: return "Use a saved assistant, prompt or summary"
+        case .compact: return "Summarize the loaded messages on this Mac"
         case .folder: return "Choose a project folder"
         case .projects: return "Open a saved folder"
         case .model: return "Choose a model for this mode"
@@ -153,6 +155,8 @@ extension Workspace {
                 return
             }
             showMarsianFilters = true
+        case .library: marsianLibrary = .assistant
+        case .compact: marsianLibrary = .summary
         case .folder: chooseAgentFolder(marsian: true)
         case .projects: showMarsianFolders = true
         case .model: showMarsianModels = true

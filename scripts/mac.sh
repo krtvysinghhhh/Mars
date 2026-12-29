@@ -56,6 +56,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>CFBundleVersion</key><string>200</string>
 <key>MarsSourceCommit</key><string>__MARS_SOURCE_COMMIT__</string>
+<key>NSMicrophoneUsageDescription</key><string>Record your voice when you choose Record to dictate a draft.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Transcribe your voice on this Mac for review before inserting text into a draft.</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>dev.mars.workspace.auth</string></array></dict></array>
 </dict></plist>
@@ -105,6 +107,9 @@ cp "$logo" target/release/BrandMark.png
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
     -D MARS_RUNNER_TEST macos/Mars.swift macos/Features/*.swift tests/RunnerCheck.swift -o target/release/runner-check
 target/release/runner-check --offline
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
+    macos/Features/Terminal.swift tests/TerminalCheck.swift -o target/release/terminal-check
+target/release/terminal-check
 python3 tests/runner_check.py target/release/runner-check
 
 # Only hosted ephemeral runners exercise the real Keychain. Local builds use

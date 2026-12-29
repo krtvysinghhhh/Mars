@@ -1,12 +1,6 @@
 import AppKit
-import Darwin
 import Foundation
 import SwiftUI
-import Security
-import LocalAuthentication
-import Network
-import CryptoKit
-import UniformTypeIdentifiers
 
 /// Shared geometry for the compact icon-only sidebar. Every row (navigation,
 /// conversations, search and settings) uses the same centered icon column.
@@ -555,6 +549,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                     ReasoningControl(levels: reasoningLevels, selection: $reasoningEffort, disabled: isActive)
                 }
                 Spacer(minLength: 0)
+                DictationButton(text: $text).disabled(isActive)
                 if isActive {
                     Button(action: onStop) {
                         Image(systemName: "stop.fill").font(.system(.body, weight: .semibold))

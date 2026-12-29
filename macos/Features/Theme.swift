@@ -1,12 +1,6 @@
 import AppKit
-import Darwin
 import Foundation
 import SwiftUI
-import Security
-import LocalAuthentication
-import Network
-import CryptoKit
-import UniformTypeIdentifiers
 
 enum TextSize: String, CaseIterable, Codable {
     case small = "Small", medium = "Medium", large = "Large", extraLarge = "Extra Large"

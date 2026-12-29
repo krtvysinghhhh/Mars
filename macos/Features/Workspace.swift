@@ -3,8 +3,6 @@ import Darwin
 import Foundation
 import SwiftUI
 import Security
-import LocalAuthentication
-import Network
 import CryptoKit
 import UniformTypeIdentifiers
 
@@ -70,6 +68,9 @@ struct Workspace: View {
     @ViewState var showMarsianSessions = false
     @ViewState var showMarsianContext = false
     @ViewState var showMarsianFolders = false
+    @ViewState var libraryMode: LibraryKind?
+    @ViewState var marsianLibrary: LibraryKind?
+    @ViewState var marsianReview: MarsianReview?
     @ViewState var marsianHistory = false
     @ViewState var marsianError = ""
     @ViewState var marsianBefore = Int64.max
@@ -115,7 +116,10 @@ struct Workspace: View {
     @ViewState var hubCompatText = ""
     @ViewState var hubPending = ""
     @ViewState var modelTab = "Discover"
-    @ViewState var downloadProgress: [String: Double] = [:]
+    @ViewState var planningModel = ""
+    @ViewState var downloadingModel = ""
+    @ViewState var downloadNotice = ""
+    @ViewState var modelNotice = ""
     @ViewState var modelsRevision = 0
     @ViewState var marsianReload = false
     @ViewState var marsianMemoriesPending = false
@@ -301,6 +305,18 @@ struct Workspace: View {
         .sheet(isPresented: $showSchedules) {
             ProjectSchedules(database: db, clock: false, composer: $input).id(db)
         }
+        .sheet(item: $libraryMode) { kind in
+            let scope = [vault, project, session]
+            ProjectLibrary(database: db, messages: runner.timeline, mode: kind) { value in
+                guard scope == [vault, project, session], !runner.active else { return }
+                input += (input.isEmpty ? "" : "\n\n") + value
+            } include: { item in
+                guard scope == [vault, project, session], !runner.active, projectExcerpt == nil else { return }
+                projectExcerpt = item
+                consent = nil
+                reviewedSend = nil
+            }.id(scope)
+        }
         .sheet(isPresented: $showHandoff) {
             let scope = db + [session,provider,model,runner.slot.rawValue]
             Handoff(destination: ModelRoute.display(provider) + " · " + model + " · " + runner.slot.rawValue,
@@ -454,6 +470,7 @@ struct Workspace: View {
             threads.reset()
             marsianAgent = false; marsianReadOnly = true; marsianFolder = ""
             marsianInput = ""; marsianInstructions = ""; marsianContext = []
+            libraryMode = nil; marsianLibrary = nil; marsianReview = nil
             marsianError = ""; marsianEarlier = []; marsianBefore = Int64.max
             marsianHistory = false; marsianGuidance = false; marsianReload = false
             marsianDraftPending = false; marsianMemoriesPending = false
@@ -996,7 +1013,7 @@ struct Workspace: View {
                 } else if section == "Plugins" {
                     pluginsPage
                 } else if section == "Terminal" {
-                    TerminalWorkspaceView(workingDirectory: agentFolder.isEmpty ? NSTemporaryDirectory() : agentFolder)
+                    TerminalWorkspaceView(workingDirectory: agentFolder.isEmpty ? (marsianFolder.isEmpty ? NSTemporaryDirectory() : marsianFolder) : agentFolder)
                 } else if section == "Models" {
                     modelHubPage
                 } else if section == "Files" {
@@ -1559,7 +1576,7 @@ struct Workspace: View {
     }
     static func suggestions(for text: String) -> [String] {
         if text.first == "/", text.utf8.count <= 32 {
-            return ["/model", "/attach", "/agent", "/search", "/commands", "/temporary", "/history", "/prompt", "/review", "/sidebar", "/inspector"]
+            return ["/model", "/attach", "/agent", "/library", "/compact", "/search", "/commands", "/temporary", "/history", "/prompt", "/review", "/sidebar", "/inspector"]
                 .filter { $0.hasPrefix(text.lowercased()) }
         }
         if text.first == "@", text.utf8.count <= 8, !text.contains(where: { $0.isWhitespace }) {
@@ -1575,6 +1592,8 @@ struct Workspace: View {
     }
     func available(_ action: String) -> Bool {
         switch action {
+        case "/library": return vaultExists && projectExcerpt == nil
+        case "/compact": return vaultExists && projectExcerpt == nil && !runner.timeline.isEmpty
         case "@history", "/history", "/prompt": return vaultExists && runner.attachment == nil
         case "/temporary": return runner.attachment == nil
         case "/agent": return vaultExists && runner.agentAvailable(provider, model)
@@ -1592,6 +1611,8 @@ struct Workspace: View {
         }
         input = ""
         switch action {
+        case "/library": libraryMode = .assistant
+        case "/compact": compactConversation()
         case "/model": performCommand("Choose model")
         case "/agent": mode = .prompt; agentMode = true
         case "/search": revealSearch()
@@ -1747,6 +1768,7 @@ struct Workspace: View {
                          showModels: $showModelPopover, verified: runner.verifiedSelection(provider, model),
                          listed: runner.canUseCatalog(provider) && runner.models.contains(model),
                          connection: { modelPopover }, tools: { toolsMenuContent })
+            .id([vault, project, session])
             .dropDestination(for: URL.self) { urls, _ in
                 guard !runner.active, !urls.isEmpty else { return false }
                 consent = nil
@@ -2052,6 +2074,10 @@ struct Workspace: View {
         Button { mode = mode == .temporary ? .prompt : .temporary } label: {
             Label("Temporary chat", systemImage: mode == .temporary ? "checkmark" : "")
         }.disabled(agentMode)
+        Button("Project library…") { libraryMode = .assistant }
+            .disabled(runner.active || projectExcerpt != nil || !vaultExists)
+        Button("Summarize conversation…") { compactConversation() }
+            .disabled(runner.active || runner.timeline.isEmpty || projectExcerpt != nil || !vaultExists)
         Button("Hand off selected messages…") { showHandoff = true }
             .disabled(runner.active || runner.timeline.isEmpty || projectExcerpt != nil || !ModelRoute.validModel(model))
         Button("Choose project folder…") { chooseAgentFolder() }
@@ -2083,6 +2109,53 @@ struct Workspace: View {
         textAttachment || (cloud && (media || history || agent))
     }
 
+    // Summarize the displayed page without sending text to a provider.
+    nonisolated static func compactSummary(timeline: [Runner.TimelineMessage]) -> String {
+        guard let first = timeline.first(where: { $0.role == "user" }) else { return "" }
+        func compact(_ text: String, limit: Int) -> String {
+            let flat = text.prefix(limit + 1).split(whereSeparator: { $0.isNewline }).joined(separator: " ")
+            return String(flat.prefix(limit)) + (flat.count > limit ? "…" : "")
+        }
+        var lines = ["Request: " + compact(first.body, limit: 500)]
+        var decisions = [String]()
+        var tasks = [String]()
+        var sampled = false
+        for message in timeline.reversed() where message.role == "assistant" {
+            // Bound per-response work. Include both the conclusion and the introduction.
+            let body = message.body
+            let large = body.utf8.count > 16384
+            sampled = sampled || large
+            let sample = large ? String(decoding: body.utf8.prefix(8192), as: UTF8.self) +
+                "\n" + String(decoding: body.utf8.suffix(8192), as: UTF8.self) : body
+            for raw in sample.split(whereSeparator: { $0.isNewline }).reversed() {
+                let line = String(raw.prefix(240)).trimmingCharacters(in: .whitespaces)
+                let lower = line.lowercased()
+                if decisions.count < 5, ["decided", "we'll use", "we will use", "chosen", "decision:"].contains(where: lower.contains) {
+                    decisions.append(compact(line, limit: 200))
+                } else if tasks.count < 5, lower.hasPrefix("todo") || lower.contains("todo:") {
+                    tasks.append(compact(line, limit: 200))
+                }
+            }
+            if decisions.count == 5 && tasks.count == 5 { break }
+        }
+        if !decisions.isEmpty { lines.append("Decisions: " + decisions.reversed().joined(separator: " | ")) }
+        if !tasks.isEmpty { lines.append("Tasks: " + tasks.reversed().joined(separator: " | ")) }
+        if let last = timeline.last(where: { $0.role == "user" }), last.id != first.id {
+            lines.append("Latest request: " + compact(last.body, limit: 300))
+        }
+        if let last = timeline.last, last.role == "assistant" {
+            lines.append("Last reply: " + compact(last.body, limit: 480))
+        }
+        if sampled || timeline.contains(where: { $0.truncated }) { lines.append("[Long replies sampled]") }
+        return String(lines.joined(separator: "\n\n").unicodeScalars.prefix(4000))
+    }
+    func compactConversation() {
+        guard !runner.active, !runner.timeline.isEmpty, vaultExists, projectExcerpt == nil else {
+            runner.errorText = "Open a saved conversation to summarize it."
+            return
+        }
+        libraryMode = .summary
+    }
     func sendFromComposer() {
         guard !runner.active else { return }
         if let action = Self.exactAction(input) {
@@ -2308,7 +2381,7 @@ struct Workspace: View {
         .accessibilityLabel("Inspector")
     }
     var commandNames: [String] {
-        let all = sections.map { $0.name } + legacySections + ["New conversation", "Toggle sidebar", "Toggle inspector", "Find conversations", "Choose model", "Focus message"]
+        let all = sections.map { $0.name } + legacySections + ["New conversation", "Toggle sidebar", "Toggle inspector", "Find conversations", "Choose model", "Focus message", "Compact conversation"]
         return all.filter { commandSearch.isEmpty || $0.localizedCaseInsensitiveContains(commandSearch) }
     }
     func expandSearch() {
@@ -2328,6 +2401,7 @@ struct Workspace: View {
         case "New conversation": newSession()
         case "Toggle sidebar": toggleSidebar()
         case "Toggle inspector": toggleInspector()
+        case "Compact conversation": compactConversation()
         case "Find conversations": revealSearch()
         case "Choose model", "Focus message":
             section = "Chat"

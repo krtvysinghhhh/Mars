@@ -1,12 +1,7 @@
 import AppKit
-import Darwin
 import Foundation
 import SwiftUI
-import Security
-import LocalAuthentication
-import Network
 import CryptoKit
-import UniformTypeIdentifiers
 
 struct HubSummary: Decodable, Identifiable {
     let id: String
@@ -40,9 +35,31 @@ struct HubDetail: Decodable {
     }
 }
 
-struct HubSidecar: Decodable {
+struct HubSidecar: Codable {
     let url, sha256: String
     let size: Int64
+    let repo, file: String
+
+    static func digest(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+    func matches(_ sha: String) -> Bool {
+        guard Self.digest(sha), sha == sha256.lowercased(), size >= 24,
+              repo.split(separator: "/").count == 2, file.lowercased().hasSuffix(".gguf"),
+              url == "https://huggingface.co/\(repo)/resolve/main/\(file)",
+              !url.contains(where: { $0.isWhitespace || $0.isNewline || "?#%\\".contains($0) }) else { return false }
+        return (repo + "/" + file).split(separator: "/", omittingEmptySubsequences: false)
+            .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+    static func read(_ directory: URL, _ sha: String) -> Self? {
+        guard digest(sha) else { return nil }
+        let path = directory.appendingPathComponent(sha + ".json")
+        guard let info = try? path.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              info.isRegularFile == true, info.isSymbolicLink != true, (info.fileSize ?? Int.max) <= 16384,
+              let bytes = try? Data(contentsOf: path),
+              let item = try? JSONDecoder().decode(Self.self, from: bytes), item.matches(sha) else { return nil }
+        return item
+    }
 }
 
 // Match the core hub estimate: weight bytes, approximate KV cache at 4096

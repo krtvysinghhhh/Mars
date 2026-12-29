@@ -1,12 +1,6 @@
 import AppKit
-import Darwin
 import Foundation
 import SwiftUI
-import Security
-import LocalAuthentication
-import Network
-import CryptoKit
-import UniformTypeIdentifiers
 
 extension Workspace {
     // MARK: - Model Hub
@@ -45,7 +39,7 @@ extension Workspace {
             hubPending = ""
         }
         .onChange(of: downloadRunner.runSerial) { _ in
-            if !downloadRunner.active { modelsRevision += 1 }
+            if !downloadRunner.active { downloadingModel = ""; modelsRevision += 1 }
         }
     }
 
@@ -121,33 +115,50 @@ extension Workspace {
         guard let sha = file.sha256, sha.utf8.count == 64, sha.allSatisfy(\.isHexDigit),
               let size = file.size, size > 0, let repo = detail.id,
               !downloadRunner.active else { return }
-        try? FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
-        let url = "https://huggingface.co/\(repo)/resolve/main/\(file.name)"
-        let sidecar: [String: Any] = ["url": url, "sha256": sha, "size": size,
-                                      "repo": repo, "file": file.name]
-        if let data = try? JSONSerialization.data(withJSONObject: sidecar) {
-            try? data.write(to: modelsDirectory.appendingPathComponent("\(sha).json"), options: .atomic)
+        let digest = sha.lowercased()
+        let item = HubSidecar(url: "https://huggingface.co/\(repo)/resolve/main/\(file.name)",
+                              sha256: digest, size: size, repo: repo, file: file.name)
+        modelTab = "Downloads"
+        guard item.matches(digest) else { downloadNotice = "This file has an unsupported download path."; return }
+        do {
+            try FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(item).write(to: modelsDirectory.appendingPathComponent(digest + ".json"), options: .atomic)
+        } catch {
+            downloadNotice = "Unable to save download information. Check free space and folder permissions."
+            return
         }
-        downloadProgress[file.name] = 0
-        downloadRunner.run(["download", modelsDirectory.path, sha, String(size)], input: url)
-        Task { @MainActor in
-            while downloadRunner.active {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                let partial = modelsDirectory.appendingPathComponent("\(sha).partial")
-                if let attrs = try? FileManager.default.attributesOfItem(atPath: partial.path),
-                   let bytes = attrs[.size] as? NSNumber {
-                    downloadProgress[file.name] = min(1, Double(bytes.uint64Value) / Double(size))
-                }
-            }
-        }
+        resumeDownload(digest)
     }
 
     func resumeDownload(_ sha: String) {
-        guard !downloadRunner.active,
-              let data = try? Data(contentsOf: modelsDirectory.appendingPathComponent("\(sha).json")),
-              let sidecar = try? JSONDecoder().decode(HubSidecar.self, from: data) else { return }
-        downloadRunner.run(["download", modelsDirectory.path, sidecar.sha256,
-                            String(sidecar.size)], input: sidecar.url)
+        guard !downloadRunner.active else { return }
+        guard let item = HubSidecar.read(modelsDirectory, sha) else {
+            downloadNotice = "The saved file details are missing or invalid. Select the file in Discover again."
+            return
+        }
+        downloadNotice = ""
+        downloadingModel = sha
+        downloadRunner.run(["download", modelsDirectory.path, sha, String(item.size)], input: item.url)
+        if !downloadRunner.active { downloadingModel = ""; downloadNotice = "Unable to start the download." }
+    }
+
+    private func discardPartial(_ sha: String) {
+        guard HubSidecar.digest(sha), !downloadRunner.active else { return }
+        let files = FileManager.default
+        do {
+            for suffix in [".partial", ".json"] {
+                let item = modelsDirectory.appendingPathComponent(sha + suffix)
+                guard files.fileExists(atPath: item.path) else { continue }
+                let info = try item.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard info.isRegularFile == true, info.isSymbolicLink != true else {
+                    downloadNotice = "Only regular download files can be removed."
+                    return
+                }
+                try files.trashItem(at: item, resultingItemURL: nil)
+            }
+            modelsRevision += 1
+            downloadNotice = "Moved partial download to Trash."
+        } catch { downloadNotice = "Could not move the download to Trash. Refresh to check the remaining files." }
     }
 
     func localModelPaths() -> [String] {
@@ -171,6 +182,7 @@ extension Workspace {
             }
             let _ = modelsRevision
             let paths = localModelPaths()
+            if !modelNotice.isEmpty { Text(modelNotice).foregroundStyle(.secondary) }
             if paths.isEmpty {
                 Text("No local GGUF models found. Download one from Discover or scan a folder.").foregroundColor(.secondary)
             }
@@ -184,26 +196,33 @@ extension Workspace {
                             }
                             Spacer()
                             Button("Plan") {
+                                planningModel = path
                                 hubPending = "installed"
                                 hubRunner.run(["gguf-plan", path, String(ProcessInfo.processInfo.physicalMemory)])
                             }
+                            .disabled(hubRunner.active)
                             Button("Use") {
                                 runner.localModel = path
                                 section = "Local"
                             }
-                            if path.hasPrefix(modelsDirectory.path + "/") {
+                            if URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL.path == modelsDirectory.standardizedFileURL.path,
+                               (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
                                 Button("Remove…", role: .destructive) { pendingModelRemoval = path }
                                     .confirmationDialog("Remove this downloaded model file?",
                                                         isPresented: Binding(get: { pendingModelRemoval == path },
                                                                              set: { _ in pendingModelRemoval = "" })) {
                                         Button("Remove file", role: .destructive) {
-                                            try? FileManager.default.removeItem(atPath: path)
-                                            modelsRevision += 1
+                                            do {
+                                                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                                                if runner.localModel == path { runner.localModel = "" }
+                                                modelNotice = "Model moved to Trash."
+                                                modelsRevision += 1
+                                            } catch { modelNotice = "Could not move the model to Trash." }
                                         }
                                     }
                             }
                         }.padding(8).obsidianPanel()
-                        if hubPending.isEmpty && !hubRunner.output.isEmpty && path == paths.first {
+                        if hubPending.isEmpty && !hubRunner.output.isEmpty && path == planningModel {
                             Text(hubRunner.output).font(.caption).textSelection(.enabled)
                         }
                     }
@@ -218,38 +237,46 @@ extension Workspace {
             HStack {
                 Button("Refresh") { modelsRevision += 1 }
                 if downloadRunner.active {
-                    Button("Pause") { downloadRunner.stop() }
+                    Button("Pause") { downloadNotice = "Paused. Resume to continue from the saved bytes."; downloadRunner.stop() }
                 }
                 Spacer()
                 if downloadRunner.active { ProgressView().controlSize(.small) }
             }
             let _ = modelsRevision
             let entries = (try? FileManager.default.contentsOfDirectory(atPath: modelsDirectory.path)) ?? []
-            let partials = entries.filter { $0.hasSuffix(".partial") }
+            if !downloadNotice.isEmpty { Text(downloadNotice).foregroundStyle(.secondary) }
+            else if !downloadRunner.errorText.isEmpty { Text(downloadRunner.errorText).foregroundStyle(DesignTokens.error) }
+            let partials = entries.filter { $0.hasSuffix(".partial") && HubSidecar.digest(String($0.dropLast(8))) }.sorted()
             let completed = entries.filter { $0.lowercased().hasSuffix(".gguf") }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(partials, id: \.self) { name in
-                        let sha = String(name.dropLast(".partial".count))
+                        let sha = String(name.dropLast(8))
+                        let item = HubSidecar.read(modelsDirectory, sha)
+                        let running = downloadRunner.active && downloadingModel == sha
                         HStack {
-                            Text(name).lineLimit(1).truncationMode(.middle)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(verbatim: item?.file ?? name).lineLimit(1).truncationMode(.middle)
+                                if let item {
+                                    TimelineView(.periodic(from: .now, by: running ? 1 : 60)) { _ in
+                                        let path = modelsDirectory.appendingPathComponent(name)
+                                        let bytes = (try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                                        let ratio = min(1, Double(bytes) / Double(item.size))
+                                        ProgressView(value: ratio).accessibilityLabel("Download progress")
+                                        Text("\(item.repo) · \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file)) · \(Int(100 * ratio))%")
+                                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                    }
+                                } else { Text("Missing resume details. Choose this file in Discover again.").font(.caption) }
+                            }
                             Spacer()
-                            if let progress = downloadProgress[sha] {
-                                Text("\(Int(progress * 100))%")
-                            }
-                            Button("Resume") { resumeDownload(sha) }.disabled(downloadRunner.active)
-                            Button("Delete…", role: .destructive) {
-                                pendingPartialRemoval = sha
-                            }
-                            .confirmationDialog("Delete this partial download?", isPresented: Binding(
-                                get: { pendingPartialRemoval == sha }, set: { _ in pendingPartialRemoval = "" })) {
-                                Button("Delete partial file", role: .destructive) {
-                                    try? FileManager.default.removeItem(at: modelsDirectory.appendingPathComponent(name))
-                                    try? FileManager.default.removeItem(at: modelsDirectory.appendingPathComponent("\(sha).json"))
-                                    modelsRevision += 1
+                            Button("Resume") { resumeDownload(sha) }.disabled(downloadRunner.active || item == nil)
+                            Button("Remove…", role: .destructive) { pendingPartialRemoval = sha }
+                                .disabled(downloadRunner.active)
+                                .confirmationDialog("Move this partial download to Trash?", isPresented: Binding(
+                                    get: { pendingPartialRemoval == sha }, set: { _ in pendingPartialRemoval = "" })) {
+                                    Button("Move to Trash", role: .destructive) { discardPartial(sha) }
                                 }
-                            }
-                        }.padding(8).obsidianPanel()
+                        }.padding(10).obsidianPanel()
                     }
                     ForEach(completed, id: \.self) { name in
                         HStack {
@@ -261,12 +288,20 @@ extension Workspace {
                             }
                         }.padding(8).obsidianPanel()
                     }
-                    if partials.isEmpty && completed.isEmpty {
+                    if !downloadRunner.active && partials.isEmpty && completed.isEmpty {
                         Text("No downloads yet.").foregroundColor(.secondary)
                     }
                 }
             }
         }
         .onAppear { modelsRevision += 1 }
+        .task(id: downloadingModel) {
+            guard downloadRunner.active, !downloadingModel.isEmpty else { return }
+            let partial = modelsDirectory.appendingPathComponent(downloadingModel + ".partial")
+            while !Task.isCancelled && downloadRunner.active && !FileManager.default.fileExists(atPath: partial.path) {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            if !Task.isCancelled { modelsRevision += 1 }
+        }
     }
 }

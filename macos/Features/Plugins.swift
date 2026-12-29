@@ -1,11 +1,6 @@
 import AppKit
-import Darwin
 import Foundation
 import SwiftUI
-import Security
-import LocalAuthentication
-import Network
-import CryptoKit
 import UniformTypeIdentifiers
 
 extension Workspace {

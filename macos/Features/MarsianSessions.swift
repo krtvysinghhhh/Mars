@@ -234,14 +234,17 @@ extension Workspace {
                     .font(.caption).lineLimit(1).truncationMode(.middle)
             }.help(route.route + " · " + route.slot.rawValue).disabled(assistant.active)
             Spacer()
+            Button { marsianLibrary = .assistant } label: { Image(systemName: "books.vertical") }
+                .help("Project library").accessibilityLabel("Project library").disabled(assistant.active || !vaultExists)
             if !marsianAgent {
                 Toggle("Include history", isOn: $marsianHistory).toggleStyle(.checkbox).font(.caption)
                     .help("Share earlier messages with this model once")
             }
             if !marsianFolder.isEmpty {
-                Button { showMarsianContext = true } label: { Label("Context", systemImage: "plus") }.disabled(!vaultExists)
+                Button { showMarsianContext = true } label: { Image(systemName: "paperclip") }.accessibilityLabel("Add project context").help("Review project context").disabled(!vaultExists)
             }
-        }
+            DictationButton(text: $marsianInput).disabled(assistant.active).id(marsianSession)
+        }.buttonStyle(.plain)
         if !marsianContext.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {

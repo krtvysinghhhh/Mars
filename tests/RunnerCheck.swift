@@ -243,6 +243,33 @@ struct RunnerCheck {
         // Model display is uppercase presentation only.
         precondition(ChatComposer<EmptyView, EmptyView>.displayModel("gpt-4o_mini") == "GPT 4O MINI")
         precondition(ChatComposer<EmptyView, EmptyView>.displayModel("gemini-4-hydrogen") == "GEMINI 4 HYDROGEN")
+        // Extractive compaction preserves request/decisions/TODOs verbatim.
+        let timeline = try JSONDecoder().decode([Runner.TimelineMessage].self, from: Data(
+            #"[[1,"user","Build a parser",false],[2,"assistant","Decided: use a recursive descent parser.\nTODO: handle escapes",false],[3,"user","Now add tests",false]]"#.utf8))
+        let summary = Workspace.compactSummary(timeline: timeline)
+        precondition(summary.contains("Build a parser") && summary.contains("recursive descent") && summary.contains("TODO") && summary.contains("Now add tests"))
+        precondition(Workspace.compactSummary(timeline: []).isEmpty)
+        precondition(Workspace.exactAction("/compact") == "/compact" && Workspace.exactAction("/library") == "/library")
+        precondition(SpeechDictation.insert("  world ", into: "hello") == "hello world")
+        precondition(SpeechDictation.insert("word", into: "Line\n") == "Line\nword")
+        precondition(SpeechDictation.insert("! ", into: "Hello") == "Hello!")
+        let recorder = SpeechDictation()
+        recorder.transcript = "Discard me"
+        recorder.cancel()
+        recorder.cancel()
+        precondition(!recorder.busy && recorder.transcript.isEmpty)
+        let digest = String(repeating: "a", count: 64)
+        let metadata = HubSidecar(url: "https://huggingface.co/a/b/resolve/main/model.gguf", sha256: digest,
+                                  size: 128, repo: "a/b", file: "model.gguf")
+        precondition(metadata.matches(digest) && !metadata.matches(String(repeating: "b", count: 64)))
+        precondition(!HubSidecar.digest("../file") && !HubSidecar.digest(String(repeating: "x", count: 64)))
+        let preview = MarsianReview(scope: ["A"], destination: ["test"], prompt: "é", instructions: "",
+                                    history: false, agent: false, guidance: false)
+        let changedPreview = MarsianReview(scope: ["A"], destination: ["test"], prompt: "e\u{301}", instructions: "",
+                                          history: false, agent: false, guidance: false)
+        precondition(preview.matches(preview) && !preview.matches(changedPreview))
+        // Terminal ANSI stripping keeps text, drops escapes.
+        precondition(TerminalANSI.strip("\u{1b}[31mred\u{1b}[0m plain") == "red plain")
         // Credential cache/failure mapping (test builds never touch Keychain).
         precondition(KeyServices.failureKind(errSecItemNotFound) == "missing")
         precondition(KeyServices.failureKind(errSecInteractionNotAllowed) == "locked-or-denied")
@@ -526,6 +553,13 @@ struct RunnerCheck {
         runner.run(db + ["projects"])
         try await finish(runner)
         precondition(runner.projectIDs == ["demo"])
+        runner.run(db + ["library-change"], input: #"{"kind":"assistant","title":"Reviewer","text":"Review my code"}"#)
+        try await finish(runner)
+        guard let libraryItem = runner.library.first, libraryItem.kind == .assistant,
+              libraryItem.text == "Review my code" else { fatalError("Assistant did not persist.") }
+        runner.run(db + ["library-change"], input: #"{"kind":"assistant","title":"Reviewer","delete":true,"revision":"\#(libraryItem.revision)"}"#)
+        try await finish(runner)
+        precondition(runner.library.isEmpty && runner.errorText.isEmpty)
         runner.run(db + ["remember", "editor"], input: "monospace")
         try await finish(runner)
         runner.run(db + ["memories"])

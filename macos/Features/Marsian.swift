@@ -1,12 +1,6 @@
 import AppKit
-import Darwin
 import Foundation
 import SwiftUI
-import Security
-import LocalAuthentication
-import Network
-import CryptoKit
-import UniformTypeIdentifiers
 
 extension Workspace {
     // MARK: - Marsian
@@ -29,7 +23,7 @@ extension Workspace {
         return (provider, model, runner.slot)
     }
 
-    func sendMarsian() {
+    func sendMarsian(reviewed: MarsianReview? = nil) {
         guard !assistant.active, vaultExists, assistant.vaultIssue == nil,
               !marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         marsianError = ""
@@ -58,6 +52,13 @@ extension Workspace {
         guard prompt.utf8.count + marsianInstructions.utf8.count + 2 <= 262144 else {
             assistant.errorText = "Shorten the message or remove a reference."
             return
+        }
+        if remote.contains(route) && (marsianAgent || marsianHistory || !marsianInstructions.isEmpty || !marsianContext.isEmpty) {
+            let review = MarsianReview(scope: [vault, marsianSession, marsianFolder, agentLimits(marsian: true)],
+                destination: [route, mid, slot.rawValue], prompt: prompt,
+                instructions: marsianAgent ? "" : marsianInstructions, history: marsianHistory,
+                agent: marsianAgent, guidance: marsianGuidance)
+            guard let reviewed, reviewed.matches(review) else { marsianReview = review; return }
         }
         var consent: Runner.CloudConsent?
         if remote.contains(route) {
@@ -147,7 +148,6 @@ extension Workspace {
     }
     var marsianComposer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            marsianReferences
             if marsianInput.hasPrefix("/") && !marsianInput.contains(where: { $0.isWhitespace }) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -158,10 +158,16 @@ extension Workspace {
                 }.disabled(assistant.active)
             }
             HStack(alignment: .bottom, spacing: 10) {
-            ComposerTextEditor(text: $marsianInput, focused: $marsianFocused,
+            ZStack(alignment: .topLeading) {
+                if marsianInput.isEmpty {
+                    Text(marsianAgent ? "Describe a change or ask about this project…" : "Message Marsian or type / for commands…")
+                        .font(DesignTokens.prose).foregroundStyle(.secondary).padding(.top, 3).allowsHitTesting(false)
+                }
+                ComposerTextEditor(text: $marsianInput, focused: $marsianFocused,
                                canSend: vaultExists && !assistant.active && !marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                                onSubmit: { sendMarsian() })
-                .frame(height: 54).accessibilityLabel("Message Marsian")
+                    .frame(height: 54).accessibilityLabel("Message Marsian")
+            }
             if assistant.active {
                 Button { assistant.stop() } label: {
                     Image(systemName: "stop.fill").font(.system(.body, weight: .bold))
@@ -172,12 +178,13 @@ extension Workspace {
                     Image(systemName: "arrow.up").font(.system(.body, weight: .semibold))
                         .frame(width: 32, height: 32)
                         .foregroundColor(DesignTokens.onInk)
-                        .background(DesignTokens.ink, in: Circle())
+                        .background(marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? DesignTokens.hover : DesignTokens.ink, in: Circle())
                 }.buttonStyle(.plain)
                 .disabled(!vaultExists || assistant.active || marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityLabel("Send to Marsian").help("Send message (Return) · Shift+Return for a new line")
             }
-        }
+            }
+            marsianReferences
         }
         .padding(14 * theme.spacing).frame(maxWidth: DesignTokens.composerWidth)
         .background(theme.composer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -298,6 +305,22 @@ extension Workspace {
             }
         }
         .onChange(of: marsianAgent) { active in if !active { marsianReadOnly = true }; marsianHistory = false; marsianGuidance = false }
+        .sheet(item: $marsianReview) { review in
+            MarsianReviewSheet(review: review) {
+                marsianReview = nil
+                sendMarsian(reviewed: review)
+            }
+        }
+        .sheet(item: $marsianLibrary) { kind in
+            let scope = [vault, marsianSession]
+            ProjectLibrary(database: marsianDB, messages: assistant.timeline, mode: kind) { value in
+                guard scope == [vault, marsianSession], !assistant.active else { return }
+                marsianInput += (marsianInput.isEmpty ? "" : "\n\n") + value
+            } include: { item in
+                guard scope == [vault, marsianSession], !assistant.active else { return }
+                addMarsianContext(item)
+            }.id(scope)
+        }
         .sheet(isPresented: $showMarsianCommands) { MarsianPalette(perform: runMarsianCommand) }
         .sheet(isPresented: $showMarsianModels) {
             MarsianModelPicker(choices: marsianChoices, mode: marsianAgent ? "Coding" : "Everyday",
