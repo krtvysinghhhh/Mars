@@ -120,6 +120,7 @@ struct SidebarHoverRowLabel: View {
             Text(title)
                 .font(.system(.body))
                 .foregroundColor(DesignTokens.primaryText)
+                .lineLimit(1)
             Spacer()
         }
         .padding(.horizontal, 10)
@@ -155,6 +156,7 @@ struct SidebarRow: View {
                 Text(title)
                     .font(.system(.body, weight: prominent ? .semibold : .regular))
                     .foregroundColor(DesignTokens.primaryText)
+                    .lineLimit(1)
                 Spacer()
             }
             .padding(.horizontal, 10)
@@ -467,7 +469,12 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
     }
     /// Presentation only: the stored model identifier is never rewritten.
     static func displayModel(_ identifier: String) -> String {
-        identifier.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: " ")
+            .replacingOccurrences(of: "_", with: " ")
+            .split(separator: " ", omittingEmptySubsequences: true)
+            .joined(separator: " ")
+            .uppercased()
     }
     private var modelLabel: String { Self.displayModel(selectedModel) }
     @ViewBuilder var connection: () -> Connection
@@ -548,7 +555,7 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 .accessibilityValue(connectionState)
                 .accessibilityIdentifier("mars.connection")
                 .popover(isPresented: $showModels, arrowEdge: .top) { connection() }
-                if !selectedModel.isEmpty {
+                if !reasoningLevels.isEmpty {
                     ReasoningControl(levels: reasoningLevels, selection: $reasoningEffort, disabled: isActive)
                 }
                 Spacer(minLength: 0)
@@ -614,12 +621,13 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
 }
 
 struct EmptyConversationView<ComposerContent: View>: View {
+    @ObservedObject private var profile = LocalProfileStore.shared
     @ViewBuilder var composer: () -> ComposerContent
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 12) {
                 Spacer(minLength: 8)
-                Text("Welcome")
+                Text("Welcome, \(profile.profile.name).")
                     .font(.system(.largeTitle, weight: .medium))
                     .tracking(-0.8)
                     .foregroundStyle(Color.primary.opacity(0.85))

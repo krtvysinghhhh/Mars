@@ -73,7 +73,7 @@ final class MarsTheme: ObservableObject {
         var composer: UInt32 = 0x232124
         var accent: UInt32 = 0xE5677D
         var glow: UInt32 = 0xC64C77
-        var intensity = 0.09
+        var intensity = 0.03
         var contrast = 0.9
         var density = 1.0
         var mode = "dark"

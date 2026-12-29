@@ -462,7 +462,13 @@ struct Workspace: View {
             if section == "Chat" && !runner.active { loadConversation() }
         }
         .onChange(of: runner.chatRevision) { _ in
+            runner.pendingUserText = nil
             if section == "Chat" { loadConversation() }
+        }
+        .onChange(of: runner.active) { active in
+            // If the request ended without a timeline reload (failure before
+            // persistence), drop the optimistic copy; draft recovery applies.
+            if !active && runner.generation == .failed { runner.pendingUserText = nil }
         }
         .onChange(of: runner.runSerial) { _ in
             guard !runner.active else { return }
@@ -753,7 +759,9 @@ struct Workspace: View {
             let width = Self.width(liveWidth ?? saved, available: geometry.size.width)
             HStack(spacing: 0) {
                 if !collapsed {
-                    sidebar(width: width).frame(width: width).disabled(runner.active)
+                    // Navigation stays interactive during generation; only
+                    // operations that mutate the active vault are scoped.
+                    sidebar(width: width).frame(width: width)
                     Rectangle().fill(theme.sidebar)
                     .frame(width: 6).contentShape(Rectangle())
                     .onHover { inside in
@@ -1407,6 +1415,16 @@ struct Workspace: View {
                     ForEach(runner.timeline) { message in
                         messageView(message).id(message.id)
                     }
+                    if let pending = runner.pendingUserText,
+                       runner.timeline.last?.role != "user" || runner.timeline.last?.body != pending {
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Text("You").font(.caption.weight(.semibold)).foregroundColor(DesignTokens.secondaryText)
+                            Text(verbatim: pending).font(DesignTokens.prose).lineSpacing(5)
+                                .textSelection(.enabled).padding(.leading, 48)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .id("pending-user")
+                    }
                     if runner.active || runner.showResult || (runner.timeline.isEmpty && !runner.output.isEmpty) {
                         if !runner.output.isEmpty {
                             MessageContent(source: runner.output).font(DesignTokens.prose).lineSpacing(4)
@@ -1426,8 +1444,8 @@ struct Workspace: View {
                 .frame(maxWidth: .infinity)
             }
             .overlay(alignment: .bottomTrailing) {
-                if runner.active || !followLatest {
-                    Button(followLatest ? "Pause scrolling" : "Jump to latest") {
+                if !followLatest {
+                    Button("Jump to latest") {
                         followLatest.toggle()
                         if followLatest {
                             if runner.showResult && !runner.output.isEmpty {

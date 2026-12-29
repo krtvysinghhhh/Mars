@@ -241,7 +241,16 @@ struct RunnerCheck {
         precondition(ComposerKey.action(keyCode: 51, modifiers: [], canSend: true) == .pass)
 
         // Model display is uppercase presentation only.
-        precondition(ChatComposer<EmptyView, EmptyView>.displayModel("gpt-4o_mini") == "GPT-4O_MINI")
+        precondition(ChatComposer<EmptyView, EmptyView>.displayModel("gpt-4o_mini") == "GPT 4O MINI")
+        precondition(ChatComposer<EmptyView, EmptyView>.displayModel("gemini-4-hydrogen") == "GEMINI 4 HYDROGEN")
+        // Credential cache/failure mapping (test builds never touch Keychain).
+        precondition(KeyServices.failureKind(errSecItemNotFound) == "missing")
+        precondition(KeyServices.failureKind(errSecInteractionNotAllowed) == "locked-or-denied")
+        precondition(KeyServices.failureKind(errSecUserCanceled) == "cancelled")
+        precondition(KeyServices.failureKind(errSecAuthFailed) == "auth-failed")
+        precondition(KeyServices.failureKind(errSecParam) == "invalid-request")
+        Credentials.invalidate("fixture")
+        precondition(Credentials.cachedCount == 0)
         precondition(ChatComposer<EmptyView, EmptyView>.displayModel("  model:tag ") == "MODEL:TAG")
         precondition(ChatComposer<EmptyView, EmptyView>.displayModel("   ").isEmpty)
 

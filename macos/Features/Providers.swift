@@ -28,6 +28,19 @@ enum KeyServices {
         return request
     }
 
+    /// Map Keychain failures to distinct, actionable states (never retried
+    /// automatically; the caller surfaces one reconnect action).
+    static func failureKind(_ status: OSStatus) -> String {
+        switch status {
+        case errSecItemNotFound: return "missing"
+        case errSecInteractionNotAllowed: return "locked-or-denied"
+        case errSecAuthFailed: return "auth-failed"
+        case errSecUserCanceled: return "cancelled"
+        case errSecParam: return "invalid-request"
+        default: return "unavailable-\(status)"
+        }
+    }
+
     static func read(_ item: [String: Any], interactive: Bool = false) -> (OSStatus, Data?) {
         var query = interactive ? item : quiet(item)
         query[kSecReturnData as String] = true
@@ -92,10 +105,22 @@ enum Credentials {
         return store(name, Data(key.utf8))
     }
 
+    // Bounded process-memory cache of credential contents. Secret material is
+    // read from Keychain at most once per account until it is replaced or
+    // explicitly invalidated; metadata/availability checks use accountNames().
+    private static let cacheLock = NSLock()
+    private static var cache: [String: Data] = [:]
+    static func invalidate(_ name: String? = nil) {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        if let name { cache.removeValue(forKey: name) } else { cache.removeAll() }
+    }
+    static var cachedCount: Int { cacheLock.lock(); defer { cacheLock.unlock() }; return cache.count }
+
     static func store(_ name: String, _ payload: Data) -> OSStatus {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         return errSecInteractionNotAllowed
         #else
+        defer { if payload.isEmpty { invalidate(name) } else { cacheLock.lock(); cache[name] = payload; cacheLock.unlock() } }
         let search = KeyServices.quiet(query(name))
         if payload.isEmpty { return SecItemDelete(search as CFDictionary) }
         let value = [kSecValueData as String: payload]
@@ -114,8 +139,12 @@ enum Credentials {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         return nil
         #else
+        cacheLock.lock(); let hit = cache[name]; cacheLock.unlock()
+        if let hit { return hit }
         let (status, data) = KeyServices.read(query(name))
-        return status == errSecSuccess ? data : nil
+        guard status == errSecSuccess, let data else { return nil }
+        cacheLock.lock(); cache[name] = data; cacheLock.unlock()
+        return data
         #endif
     }
 }
@@ -161,7 +190,7 @@ enum VaultKey {
 
     @MainActor private static func remember(_ bytes: Data?) -> Data? {
         #if !MARS_KEYCHAIN_TEST
-        if NSApp?.isActive == true, let bytes {
+        if let bytes {
             cached = bytes
             expiry?.cancel()
             expiry = Task {

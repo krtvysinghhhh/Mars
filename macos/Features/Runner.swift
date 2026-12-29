@@ -632,6 +632,11 @@ final class Runner: ObservableObject {
         run([document ? "document" : "image", target.deletingLastPathComponent().path, target.lastPathComponent])
     }
 
+    /// Optimistic user message shown immediately after Send, before the
+    /// persisted timeline reloads. Cleared when the timeline catches up
+    /// (chatRevision changes) or the request terminates without persisting.
+    @Published var pendingUserText: String?
+
     func sendChat(_ args: [String], prompt: String, cloud: String? = nil, approved: String?, consent: CloudConsent? = nil, images: [StagedImage] = []) {
         guard !active, approved == attachment else { return }
         let message = prompt + (approved.map { "\n\n" + $0 } ?? "")
@@ -642,6 +647,7 @@ final class Runner: ObservableObject {
             return
         }
         run(args, input: message, cloud: cloud, consent: consent, images: images)
+        if active { pendingUserText = message }
     }
 
     private func workspaceResult(_ args: [String], _ data: Data) -> String? {
