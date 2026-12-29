@@ -143,7 +143,7 @@ pub fn permission(name: &str) -> Option<Permission> {
     match name {
         "delegate" => Some(Permission::Delegate),
         "list_dir" | "read_file" | "search_text" => Some(Permission::Read),
-        "write_file" => Some(Permission::Write),
+        "write_file" | "edit_file" => Some(Permission::Write),
         "run_command" => Some(Permission::Execute),
         _ if name.starts_with("mcp__") => Some(Permission::External),
         _ => None,
@@ -200,6 +200,21 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "content": {"type": "string"}
                 },
                 "required": ["path", "content"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "edit_file".into(),
+            description: "Apply a targeted exact or line-fuzzy search-and-replace edit to an existing UTF-8 workspace file, preserving CRLF and BOM. Requires explicit approval of the previewed diff.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_text": {"type": "string"},
+                    "new_text": {"type": "string"},
+                    "replace_all": {"type": "boolean"}
+                },
+                "required": ["path", "old_text", "new_text"],
                 "additionalProperties": false
             }),
         },
