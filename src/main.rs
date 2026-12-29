@@ -379,9 +379,16 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             Some(
                 "models" | "ask" | "download" | "preview" | "attachments" | "attachment" | "image"
                 | "document" | "gguf-select" | "local-catalog" | "gguf-plan" | "providers"
-                | "catalog-sync" | "model-registry" | "hub-search" | "hub-model" | "hub-compat"
-                | "plugin-validate" | "plugin-test" | "plugin-install" | "plugin-list"
-                | "plugin-run" | "plugin-set" | "plugin-remove" | "plugin-rollback",
+                | "catalog-sync" | "model-registry" | "local-server-plan" | "local-server-probe"
+                | "exec-assess" | "edit-apply" | "patch-apply" | "checkpoint-capture"
+                | "checkpoint-list" | "checkpoint-diff" | "checkpoint-restore" | "worktree-list"
+                | "worktree-create" | "worktree-remove" | "skills-list" | "skills-view"
+                | "skills-create" | "rag-index" | "rag-search" | "rag-list" | "rag-delete"
+                | "api-serve" | "git-status" | "git-branch-create" | "git-commit" | "git-push"
+                | "git-diff" | "doctor" | "harness-detect" | "harness-plan" | "remote-pair"
+                | "remote-tunnel" | "gateway-manifest" | "gateway-envelope" | "hub-search"
+                | "hub-model" | "hub-compat" | "plugin-validate" | "plugin-test" | "plugin-install"
+                | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove" | "plugin-rollback",
             ) if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
@@ -732,6 +739,188 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             let status = mars_core::provider::registry::sync_models_dev(dir.as_ref())
                 .map_err(|e| failure(e, "models", false))?;
             println!("{status}");
+        }
+        #[cfg(unix)]
+        ["local-server-plan", kind, binary, target, memory, port, metal] => {
+            let k = mars_core::local::server::ServerKind::parse(kind)
+                .map_err(|_| "Unsupported local server kind")?;
+            let plan = mars_core::local::server::build_plan(
+                k,
+                binary.as_ref(),
+                target.as_ref(),
+                memory.parse().map_err(|_| "Invalid memory")?,
+                port.parse().map_err(|_| "Invalid port")?,
+                *metal == "1" || *metal == "true",
+                300,
+            )
+            .map_err(|e| format!("Local server plan failed: {:?}", e.kind()))?;
+            println!("{plan}");
+        }
+        ["local-server-probe", port] => {
+            let p: u16 = port.parse().map_err(|_| "Invalid port")?;
+            println!("{}", mars_core::local::server::probe(p));
+        }
+        ["exec-assess", mode] => {
+            let pm = mars_core::exec::guard::PermissionMode::parse(mode)
+                .ok_or("Invalid permission mode")?;
+            let cmd = input()?;
+            let res = mars_core::exec::guard::assess(&cmd, pm);
+            println!("{}", res.to_json(pm));
+        }
+        ["edit-apply", workspace, relative, replace_all] => {
+            let raw = input()?;
+            let req: serde_json::Value =
+                serde_json::from_str(&raw).map_err(|_| "Invalid edit JSON")?;
+            let old = req["old"].as_str().ok_or("Missing old text")?;
+            let new = req["new"].as_str().ok_or("Missing new text")?;
+            let all = *replace_all == "1" || *replace_all == "true";
+            let res =
+                mars_core::workspace::patch::apply_edit(workspace.as_ref(), relative, old, new, all)?;
+            println!("{res}");
+        }
+        ["patch-apply", workspace] => {
+            let patch_text = input()?;
+            let res = mars_core::workspace::patch::apply_patch(workspace.as_ref(), &patch_text)?;
+            println!("{res}");
+        }
+        ["checkpoint-capture", state_dir, workspace, label] => {
+            println!(
+                "{}",
+                mars_core::workspace::checkpoint::capture(state_dir.as_ref(), workspace.as_ref(), label)?
+            );
+        }
+        ["checkpoint-list", state_dir, workspace] => {
+            println!(
+                "{}",
+                mars_core::workspace::checkpoint::list(state_dir.as_ref(), workspace.as_ref())?
+            );
+        }
+        ["checkpoint-diff", state_dir, workspace, id] => {
+            println!(
+                "{}",
+                mars_core::workspace::checkpoint::diff(state_dir.as_ref(), workspace.as_ref(), id)?
+            );
+        }
+        ["checkpoint-restore", state_dir, workspace, id] => {
+            println!(
+                "{}",
+                mars_core::workspace::checkpoint::restore(state_dir.as_ref(), workspace.as_ref(), id)?
+            );
+        }
+        ["worktree-list", repo] => {
+            println!("{}", mars_core::workspace::checkpoint::worktree_list(repo.as_ref())?);
+        }
+        ["worktree-create", repo, dest_root, branch] => {
+            println!(
+                "{}",
+                mars_core::workspace::checkpoint::worktree_create(repo.as_ref(), dest_root.as_ref(), branch)?
+            );
+        }
+        ["worktree-remove", repo, wt_path] => {
+            println!(
+                "{}",
+                mars_core::workspace::checkpoint::worktree_remove(repo.as_ref(), wt_path.as_ref())?
+            );
+        }
+        ["skills-list", root] => {
+            println!("{}", mars_core::skills::list_skills(root.as_ref())?);
+        }
+        ["skills-view", root, rel] => {
+            println!("{}", mars_core::skills::view_skill(root.as_ref(), rel)?);
+        }
+        ["skills-create", root, name, desc] => {
+            let body = input()?;
+            println!("{}", mars_core::skills::create_skill(root.as_ref(), name, desc, &body)?);
+        }
+        ["rag-index", db_path, scope, title] => {
+            let text = input()?;
+            println!("{}", mars_core::rag::index_document(db_path.as_ref(), scope, title, &text)?);
+        }
+        ["rag-search", db_path, scope, limit] => {
+            let query = input()?;
+            let lim: usize = limit.parse().unwrap_or(5);
+            println!("{}", mars_core::rag::search(db_path.as_ref(), scope, &query, lim, 0.1)?);
+        }
+        ["rag-list", db_path, scope] => {
+            println!("{}", mars_core::rag::list(db_path.as_ref(), scope)?);
+        }
+        ["rag-delete", db_path, scope, doc_id] => {
+            let id: i64 = number(doc_id)?;
+            println!("{}", mars_core::rag::delete(db_path.as_ref(), scope, id)?);
+        }
+        ["api-serve", port, provider, model] | ["api-serve", port, provider, model, _] => {
+            let p: u16 = port.parse().map_err(|_| "Invalid port")?;
+            let cors = args.get(4).is_none_or(|v| *v != "0" && *v != "false");
+            let endpoint = Endpoint::named(provider, model).map_err(|_| "Invalid upstream")?;
+            let upstream_key = credential(provider, &endpoint, piped)?.to_string();
+            let api_key = env::var("MARS_API_SERVER_KEY").ok().filter(|s| !s.is_empty());
+            mars_core::apiserver::serve(mars_core::apiserver::ApiServerConfig {
+                port: p,
+                upstream_provider: (*provider).to_owned(),
+                upstream_model: (*model).to_owned(),
+                upstream_key,
+                api_key,
+                cors,
+            })?;
+        }
+        ["git-status", repo] => {
+            println!("{}", mars_core::git_actions::status(repo.as_ref())?);
+        }
+        ["git-branch-create", repo, branch] => {
+            println!("{}", mars_core::git_actions::create_branch(repo.as_ref(), branch)?);
+        }
+        ["git-commit", repo, allow_default] => {
+            let msg = input()?;
+            let allow = *allow_default == "1" || *allow_default == "true";
+            println!("{}", mars_core::git_actions::commit(repo.as_ref(), &msg, allow)?);
+        }
+        ["git-push", repo] => {
+            println!("{}", mars_core::git_actions::push(repo.as_ref())?);
+        }
+        ["git-diff", repo] => {
+            println!("{}", mars_core::git_actions::diff(repo.as_ref(), None)?);
+        }
+        ["git-diff", repo, file] => {
+            println!("{}", mars_core::git_actions::diff(repo.as_ref(), Some(file))?);
+        }
+        ["doctor"] => {
+            println!("{}", mars_core::doctor::run(None));
+        }
+        ["doctor", data_dir] => {
+            println!("{}", mars_core::doctor::run(Some(data_dir.as_ref())));
+        }
+        ["harness-detect"] => {
+            println!("{}", mars_core::harness::detect());
+        }
+        ["harness-plan", kind, workspace, mode] => {
+            let hk = mars_core::harness::HarnessKind::parse(kind).ok_or("Unsupported harness")?;
+            println!("{}", mars_core::harness::launch_plan(hk, workspace, mode)?);
+        }
+        ["remote-pair"] => {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let mut entropy = [0u8; 8];
+            let pid = std::process::id().to_le_bytes();
+            let nb = nanos.to_le_bytes();
+            for i in 0..8 {
+                entropy[i] = nb[i] ^ nb[i + 8] ^ pid[i % 4];
+            }
+            let code = mars_core::remote::generate_pairing_code(&entropy);
+            println!("{}", json!({"code": code, "ttl_seconds": 3600}));
+        }
+        ["remote-tunnel", provider, port] => {
+            let p: u16 = port.parse().map_err(|_| "Invalid port")?;
+            println!("{}", mars_core::remote::tunnel_plan(provider, p)?);
+        }
+        ["gateway-manifest"] => {
+            println!("{}", mars_core::gateway::manifest());
+        }
+        ["gateway-envelope", target] => {
+            let body = input()?;
+            let (plat, chat_id) = mars_core::gateway::parse_delivery_target(target)?;
+            println!("{}", mars_core::gateway::outbound_envelope(plat, &chat_id, &body)?);
         }
         ["models","opencode","public"] if !piped=>{
             let ids=Endpoint::public_opencode_ids().map_err(|e|failure(e,"models",false))?;

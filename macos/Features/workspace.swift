@@ -175,6 +175,13 @@ struct Workspace: View {
     // A folder chosen in another project or window is never implicit consent.
     @ViewState var showUsage = false
     @ViewState var showSamplers = false
+    @ViewState var showLocalServer = false
+    @ViewState var showCheckpoints = false
+    @ViewState var showSkillsStudio = false
+    @ViewState var showLocalApiRag = false
+    @ViewState var showGitActions = false
+    @ViewState var showDoctor = false
+    @ViewState var showEcosystemBridge = false
     @ViewState var showHandoff = false
     @ViewState var showSchedules = false
     @ViewState var showFileCommands = false
@@ -306,6 +313,33 @@ struct Workspace: View {
         .sheet(isPresented: $reviewFiles) { fileReview }
         .sheet(isPresented: $showUsage) { UsagePanel(runner: runner, project: project) }
         .sheet(isPresented: $showSamplers) { SamplingSettingsSheet() }
+        .sheet(isPresented: $showLocalServer) {
+            LocalServerSheet(runner: discovery) { route in provider = route }
+        }
+        .sheet(isPresented: $showCheckpoints) {
+            CheckpointsAndWorktreesSheet(runner: discovery, workspace: agentFolder) { path in
+                agentFolder = path
+            }
+        }
+        .sheet(isPresented: $showSkillsStudio) {
+            SkillsStudioSheet(runner: discovery) { text in
+                input = input.isEmpty ? text : input + "\n\n" + text
+            }
+        }
+        .sheet(isPresented: $showLocalApiRag) {
+            LocalApiAndRagSheet(runner: discovery, project: project, provider: provider, model: model) { ctx in
+                input = input.isEmpty ? ctx : input + "\n\n" + ctx
+            }
+        }
+        .sheet(isPresented: $showGitActions) {
+            GitActionsSheet(runner: discovery, workspace: agentFolder) { comment in
+                input = input.isEmpty ? comment : input + "\n\n" + comment
+            }
+        }
+        .sheet(isPresented: $showDoctor) { DoctorAndResourceSheet(runner: discovery) }
+        .sheet(isPresented: $showEcosystemBridge) {
+            EcosystemBridgeSheet(runner: discovery, workspace: agentFolder)
+        }
         .sheet(isPresented: $showSchedules) {
             ProjectSchedules(database: db, clock: false, composer: $input).id(db)
         }
@@ -1761,6 +1795,7 @@ struct Workspace: View {
                 }.frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
             completions
+            ComposerQueueStrip { text in input = text }
             ChatComposer(text: $input, isActive: runner.active, canSend: Self.exactAction(input).map { available($0) } ?? canSend, focused: $composerFocused,
                          onSend: sendFromComposer, onStop: { runner.stop() },
                          onAttach: attachText, onImage: chooseImage,
@@ -2101,6 +2136,13 @@ struct Workspace: View {
         Button("Project automation…") { showSchedules = true }
             .disabled(runner.active || !vaultExists || runner.vaultIssue != nil || db == marsianDB)
         Button("Sampling parameters…") { showSamplers = true }
+        Button("Persistent local server…") { showLocalServer = true }
+        Button("Checkpoints, worktrees & permissions…") { showCheckpoints = true }
+        Button("Git actions & diff review…") { showGitActions = true }
+        Button("SKILL.md studio…") { showSkillsStudio = true }
+        Button("Local API server & RAG…") { showLocalApiRag = true }
+        Button("Harnesses, remote pairing & gateways…") { showEcosystemBridge = true }
+        Button("Mars Doctor & resources…") { showDoctor = true }
         Button("Chat usage and pricing…") { showUsage = true }
         Button("Tasks and activity") { section = "Tasks" }
         Button("Load timeline") { loadTimeline() }

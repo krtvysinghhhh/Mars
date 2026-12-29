@@ -6,6 +6,7 @@ use crate::tools::{self, ToolDefinition};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
+pub mod oauth;
 mod protocol;
 #[cfg(test)]
 use protocol::negotiate;

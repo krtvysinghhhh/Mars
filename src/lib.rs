@@ -26,7 +26,15 @@ pub extern "C" fn mars_pressure(bytes: u64) -> u8 {
         _ => 4,
     }
 }
+pub mod apiserver;
+pub mod doctor;
 pub mod download;
+pub mod gateway;
+pub mod git_actions;
+pub mod harness;
 pub mod hub;
 pub mod local;
 pub mod plugins;
+pub mod rag;
+pub mod remote;
+pub mod skills;

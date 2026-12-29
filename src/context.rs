@@ -2,6 +2,7 @@
 //!
 //! Token numbers here are *estimates* derived from UTF-8 byte length, not
 //! tokenizer counts. They are never reported as provider usage.
+pub mod compaction;
 use serde_json::Value;
 
 pub const ESTIMATE_BYTES_PER_TOKEN: usize = 4;

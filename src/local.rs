@@ -61,6 +61,7 @@ pub fn complete(binary: &Path, model: &Path, prompt: &Path) -> io::Result<()> {
 
 mod plan;
 pub use plan::{plan, Plan};
+pub mod server;
 
 #[cfg(unix)]
 pub fn configuration(model: &Path, memory: u64) -> io::Result<Plan> {
