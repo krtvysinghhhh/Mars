@@ -530,12 +530,8 @@ struct LocalProfileSidebarRow: View {
                         .font(.system(.body))
                         .foregroundColor(DesignTokens.primaryText.opacity(0.85))
                         .frame(width: SidebarMetrics.iconColumn)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(profile.name).font(.system(.callout, weight: .medium))
-                            .foregroundColor(DesignTokens.primaryText).lineLimit(1)
-                        Text("Local account").font(.caption).foregroundColor(DesignTokens.secondaryText)
-                            .lineLimit(1)
-                    }
+                    Text(profile.name).font(.system(.callout, weight: .medium))
+                        .foregroundColor(DesignTokens.primaryText).lineLimit(1)
                     Spacer()
                 }
                 .padding(.horizontal, 10)
