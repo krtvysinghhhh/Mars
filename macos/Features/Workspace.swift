@@ -149,6 +149,7 @@ struct Workspace: View {
         SectionItem(name: "Projects", symbol: "folder.badge.plus"),
         SectionItem(name: "Plugins", symbol: "puzzlepiece.extension"),
         SectionItem(name: "Models", symbol: "cpu"),
+        SectionItem(name: "Terminal", symbol: "terminal"),
     ]
     let legacySections = ["Local", "Research", "Tasks", "Code", "Downloads", "Settings"]
     @ViewState var input = ""
@@ -994,6 +995,8 @@ struct Workspace: View {
                     marsianPage
                 } else if section == "Plugins" {
                     pluginsPage
+                } else if section == "Terminal" {
+                    TerminalWorkspaceView(workingDirectory: agentFolder.isEmpty ? NSTemporaryDirectory() : agentFolder)
                 } else if section == "Models" {
                     modelHubPage
                 } else if section == "Files" {
