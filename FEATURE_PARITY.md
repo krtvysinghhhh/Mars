@@ -13,7 +13,7 @@ hardware models or approval; incompatible = out of scope for a private native ch
 
 | Area | Upstream source | Mars implementation | Status | Evidence / notes |
 |---|---|---|---|---|
-| App shell, sidebar + detail | `apps/desktop/src/shell/view/sidebar.rs`, `tabs/` | `NavigationSplitView` in `macos/mars.swift` | partial | Resizable 220–300 pt, width persisted via `@AppStorage("sidebarWidth")` (2026-12-24); drag persistence needs the reserved physical pass |
+| App shell, sidebar + detail | `apps/desktop/src/shell/view/sidebar.rs`, `tabs/` | `NavigationSplitView` in `macos/Mars.swift` | partial | Resizable 220–300 pt, width persisted via `@AppStorage("sidebarWidth")` (2026-12-24); drag persistence needs the reserved physical pass |
 | Title bar / chrome | `shell/view/titlebar/` | `HiddenWindowTitle` modifier | partial | Title removed and toolbar material hidden (`.toolbarBackground(.hidden)`) for a seamless top bar; exact pixel blend is in the reserved physical pass |
 | Sessions list | `shell/tabs/sections/sessions.rs` | Sidebar conversation list, newest first, archived group | complete | `sessions` op + `RunnerCheck` |
 | Pin / archive sessions | `shell/tabs/pins.rs`, session menu | Context menu Pin/Unpin, Archive/Unarchive | complete | `flags` op; covered by Rust + runner tests |

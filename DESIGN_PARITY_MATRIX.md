@@ -6,7 +6,7 @@ inspected 2026-12-25 at HEAD `d437fea`. Direction: Obsidian Precision (dark/ligh
 with Alabaster Editorial reading proportions and HUD Command density. Implementation
 is native SwiftUI/AppKit + Rust; no HTML is embedded in the app.
 
-Tokens in `DesignTokens` (macos/mars.swift) already match the spec hex values:
+Tokens in `DesignTokens` (macos/Mars.swift) already match the spec hex values:
 workspace `#FFFFFF`/`#141313`, sidebar `#F7F3F2`/`#191819`, well `#FFFFFF`/`#0E0E0E`,
 hover `#F1EDED`/`#201F20`, selected `#EBE7E7`/`#2B2A2A`, border `#E2E0E4`/`#2C2B2E`
 (with increased-contrast boost), on-surface `#1C1B1C`/`#E5E2E1`, ink `#18181B`/`#E4E1E6`.

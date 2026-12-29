@@ -1,6 +1,6 @@
 import Foundation
 
-// xcrun swiftc -parse-as-library macos/Features/swiftinspection.swift tests/swiftinspectioncheck.swift -o target/swift-inspection-check
+// xcrun swiftc -parse-as-library macos/Features/SwiftInspection.swift tests/SwiftInspectionCheck.swift -o target/swift-inspection-check
 @main struct SwiftInspectionCheck {
     static func edit(_ start: Int, _ end: Int, _ replacement: String) -> [String: Any] {
         ["newText": replacement, "range": ["start": ["line": 0, "character": start], "end": ["line": 0, "character": end]]]

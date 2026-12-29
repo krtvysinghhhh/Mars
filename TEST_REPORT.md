@@ -77,7 +77,7 @@ The subsequent Linux verification added two RSS tests for descendant classificat
 
 ## Temporary chat regression at b52d372
 
-Mac job 158649435588 in PR run 51351907676 received three HTTP 200 chat responses before the assertion at runnercheck.swift line 52. The raw Linux protocol replay reproduced the mismatch after removing the driver's whitespace trimming. The Rust ask command appended a terminal newline to native output after usage reporting. Only the CLI now adds that newline. The original Swift assertion stays in place. A fourth request verifies indentation, Unicode, two model-supplied newlines and separate usage metadata. Both temporary calls remain outside the three-message encrypted export.
+Mac job 158649435588 in PR run 51351907676 received three HTTP 200 chat responses before the assertion at RunnerCheck.swift line 52. The raw Linux protocol replay reproduced the mismatch after removing the driver's whitespace trimming. The Rust ask command appended a terminal newline to native output after usage reporting. Only the CLI now adds that newline. The original Swift assertion stays in place. A fourth request verifies indentation, Unicode, two model-supplied newlines and separate usage metadata. Both temporary calls remain outside the three-message encrypted export.
 
 The repaired Linux release protocol replay and all ten release CLI tests passed. Two CLI fixtures now close SQLite handles explicitly after their transaction scopes. Hosted validation is tracked in PR #1.
 
@@ -140,7 +140,7 @@ The Linux suite passed 72 distinct tests (34 Rust, 5 storage, 11 CLI, 17 vault, 
 
 ## Canonical local directory regression
 
-At 565acaf the hosted Mac build reached runnercheck.swift line 125 and failed the catalog membership check. The Rust walker requires a canonical POSIX root. Foundation can present /private/var via /var. The native picker now sends realpath output and leaves the Rust no-follow policy intact. The harness checks the exact physical model and executable paths for both the temporary directory and a directory alias, rejects traversal through the inner link and clears stale results after a missing folder. Swift checks require the new hosted run.
+At 565acaf the hosted Mac build reached RunnerCheck.swift line 125 and failed the catalog membership check. The Rust walker requires a canonical POSIX root. Foundation can present /private/var via /var. The native picker now sends realpath output and leaves the Rust no-follow policy intact. The harness checks the exact physical model and executable paths for both the temporary directory and a directory alias, rejects traversal through the inner link and clears stale results after a missing folder. Swift checks require the new hosted run.
 
 ## Physical acceptance checkpoint 2026-12-24
 

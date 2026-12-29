@@ -9,7 +9,7 @@ let args = Array(CommandLine.arguments.dropFirst())
 guard args.count == 5, ["Primary","Work","Other"].contains(args[1]),
       ["catalog", "two-requests", "three-requests"].contains(args[3]),
       args[4] == "--approved-provider-cap" else {
-    stop("Requires a provider-enforced spending limit and explicit approval. Usage: scripts/liveprovider.swift ROUTE SLOT MODEL catalog|two-requests|three-requests --approved-provider-cap")
+    stop("Requires a provider-enforced spending limit and explicit approval. Usage: scripts/LiveProvider.swift ROUTE SLOT MODEL catalog|two-requests|three-requests --approved-provider-cap")
 }
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 let folder = root.appendingPathComponent("target/release")

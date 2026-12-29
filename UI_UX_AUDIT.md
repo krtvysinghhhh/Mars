@@ -2,8 +2,8 @@
 
 Re-audited 2026-12-23 on the physical M2 (macOS 27.2.1) against the current working tree
 (`2a44f50` + the visual-reconstruction changes). Evidence: source inspection of
-`macos/mars.swift`, live screenshots of the running app in dark and light appearance, and
-the Swift runner integration in `tests/runnercheck.swift`.
+`macos/Mars.swift`, live screenshots of the running app in dark and light appearance, and
+the Swift runner integration in `tests/RunnerCheck.swift`.
 
 ## Findings and dispositions
 

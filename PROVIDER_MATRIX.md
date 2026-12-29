@@ -50,7 +50,7 @@ The normal suite never reads a user key or runs a paid probe. Build in a trusted
 ```sh
 cargo build --release --locked --bin mars-core --example verify_provider
 target/release/mars-core providers > target/release/Providers.json
-scripts/liveprovider.swift ROUTE Primary MODEL catalog --approved-provider-cap
+scripts/LiveProvider.swift ROUTE Primary MODEL catalog --approved-provider-cap
 ```
 
 Replace ROUTE and MODEL with exact IDs, and Primary with Work or Other for a different Keychain slot. The executable refuses arbitrary gateway URLs, empty keys, unknown modes and missing approval. The Swift driver performs one noninteractive Keychain read, passes that account alone by private pipe with an empty worker environment and never prints the credential. If Keychain denies access, stop. Do not loosen an ACL. A separate development binary may be denied even when the application is allowed.

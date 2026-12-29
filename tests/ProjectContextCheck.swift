@@ -1,6 +1,6 @@
 import Foundation
 
-// Compile with projectcontextmodels.swift to test without starting the app.
+// Compile with ProjectContextModels.swift to test without starting the app.
 @main
 struct ProjectContextCheck {
     static func main() throws {

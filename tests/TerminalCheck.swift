@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 
-// swiftc -O -parse-as-library macos/Features/terminal.swift tests/terminalcheck.swift -o target/terminal-check
+// swiftc -O -parse-as-library macos/Features/Terminal.swift tests/TerminalCheck.swift -o target/terminal-check
 @main struct TerminalCheck {
     static let esc = "\u{1b}"
     static func screenChecks() {

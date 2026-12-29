@@ -4,12 +4,12 @@ Objective: a calm, first-party macOS workspace for private chat. SwiftUI/AppKit 
 no WebViews, no bundled frameworks, no decorative chrome beyond the official Mars
 artwork. Source is split by feature under `macos/Features/` (Theme, Runner, Workspace,
 Composer, Messages, Marsian, Plugins, ModelHub, Providers, ProviderEditor, Settings,
-Vault, AgentSettings, CodeReview, Schedules, HubDetail); `macos/mars.swift` is only the
+Vault, AgentSettings, CodeReview, Schedules, HubDetail); `macos/Mars.swift` is only the
 app scene. Build scripts compile every feature file together as one module.
 
 ## Themes
 
-`MarsTheme` (`macos/Features/theme.swift`) is the single source of truth, persisted as
+`MarsTheme` (`macos/Features/Theme.swift`) is the single source of truth, persisted as
 JSON in defaults key `mars.theme.v1`, with per-theme overrides and reset.
 
 Built-in styles: System, Obsidian, Pure Black, Moonlight, Midnight Blue, Rose,

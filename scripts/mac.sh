@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 test "$(uname -s)" = Darwin
-xcrun swiftc -typecheck scripts/liveprovider.swift
+xcrun swiftc -typecheck scripts/LiveProvider.swift
 logo=assets/brand/mars-logo-master.png
 test -s "$logo"
 dimensions=$(sips -g pixelWidth -g pixelHeight "$logo" | awk '/pixelWidth/ {w=$2} /pixelHeight/ {h=$2} END {print w, h}')
@@ -29,7 +29,7 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/mars-native.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Mars.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O macos/extract.swift -o target/release/mars-extract
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O macos/Extract.swift -o target/release/mars-extract
 cp -X target/release/mars-core target/release/mars-extract "$app/Contents/MacOS/"
 # Use the exact master artwork in the app UI and derive every icon size from it.
 cp -X "$logo" "$app/Contents/Resources/BrandMark.png"
@@ -43,7 +43,7 @@ for size in 16 32 128 256 512; do
   sips -z "$size" "$size" "$logo" --out "$iconset/icon_${size}x${size}.png" >/dev/null
   sips -z "$double" "$double" "$logo" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
-xcrun swift scripts/iconarchive.swift "$iconset" "$app/Contents/Resources/AppIcon.icns"
+xcrun swift scripts/IconArchive.swift "$iconset" "$app/Contents/Resources/AppIcon.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -66,7 +66,7 @@ PLIST
 if [ -n "${MARS_ACCOUNT_ORIGIN:-}" ]; then
     plutil -insert MarsAccountOrigin -string "$MARS_ACCOUNT_ORIGIN" "$app/Contents/Info.plist"
 fi
-xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/Mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
 source_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 sed -i '' "s/__MARS_SOURCE_COMMIT__/$source_commit/" "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
@@ -105,10 +105,10 @@ fi
 # Keep the test entry point out of the app bundle.
 cp "$logo" target/release/BrandMark.png
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
-    -D MARS_RUNNER_TEST macos/mars.swift macos/Features/*.swift tests/runnercheck.swift -o target/release/runner-check
+    -D MARS_RUNNER_TEST macos/Mars.swift macos/Features/*.swift tests/RunnerCheck.swift -o target/release/runner-check
 target/release/runner-check --offline
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
-    macos/Features/terminal.swift tests/terminalcheck.swift -o target/release/terminal-check
+    macos/Features/Terminal.swift tests/TerminalCheck.swift -o target/release/terminal-check
 target/release/terminal-check
 python3 tests/runner_check.py target/release/runner-check
 
@@ -116,7 +116,7 @@ python3 tests/runner_check.py target/release/runner-check
 # the injected key above and never create test secrets in the user's account.
 if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
     xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
-        -D MARS_KEYCHAIN_TEST macos/mars.swift macos/Features/*.swift tests/keychaincheck.swift -o target/release/keychain-check
+        -D MARS_KEYCHAIN_TEST macos/Mars.swift macos/Features/*.swift tests/KeychainCheck.swift -o target/release/keychain-check
     python3 tests/keychain_check.py target/release/keychain-check
 fi
 
