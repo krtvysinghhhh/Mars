@@ -281,6 +281,61 @@ pub(super) fn insert(db: &rusqlite::Connection, input: &AutomationInput<'_>) -> 
 }
 
 #[test]
+fn interval_review_deduplicates_occurrences_across_boundary() -> Result<()> {
+    let mut db = Store::open(":memory:")?;
+    db.automation_save(
+        &AutomationInput {
+            p: "p",
+            id: "repeat",
+            name: "Review",
+            prompt: "original",
+            interval: 300,
+            next_due: 0,
+            enabled: true,
+        },
+        &Rule {
+            kind: "interval",
+            zone: "UTC",
+            missed: "coalesce",
+            retries: 1,
+        },
+        false,
+    )?;
+    assert_eq!(db.automation_tick("p", 599, false)?["queued"], 1);
+    let dashboard = db.automation_dashboard("p")?;
+    assert_eq!(dashboard["runs"][0]["due"], 300);
+    assert_eq!(dashboard["schedules"][0]["due"], 600);
+    let task = dashboard["runs"][0]["task"].as_i64().unwrap();
+
+    // Rewinding the schedule cannot duplicate an outstanding review.
+    // Once resolved, an old occurrence remains deduplicated.
+    assert!(db.automation_set("p", "repeat", None, Some(0))?);
+    assert_eq!(db.automation_tick("p", 599, false)?["queued"], 0);
+    assert!(db.finish("p", task, "cancelled", "cancelled")?);
+    assert_eq!(db.automation_tick("p", 599, false)?["queued"], 0);
+    // The boundary itself permits exactly one new occurrence.
+    assert_eq!(db.automation_tick("p", 600, false)?["queued"], 1);
+    assert_eq!(db.automation_tick("p", 600, false)?["queued"], 0);
+    let dashboard = db.automation_dashboard("p")?;
+    assert_eq!(dashboard["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(dashboard["runs"][0]["due"], 600);
+    assert_eq!(dashboard["runs"][1]["due"], 300);
+    assert_eq!(dashboard["schedules"][0]["due"], 900);
+    let task = dashboard["runs"][0]["task"].as_i64().unwrap();
+    assert!(db.automation_set("p", "repeat", None, Some(0))?);
+    assert_eq!(db.automation_tick("p", 900, false)?["queued"], 0);
+    assert!(db.finish("p", task, "cancelled", "cancelled")?);
+    assert_eq!(db.automation_tick("p", 900, false)?["queued"], 1);
+    assert_eq!(db.automation_tick("p", 900, false)?["queued"], 0);
+    let dashboard = db.automation_dashboard("p")?;
+    assert_eq!(dashboard["runs"].as_array().unwrap().len(), 3);
+    assert_eq!(dashboard["runs"][0]["due"], 900);
+    assert_eq!(dashboard["runs"][1]["due"], 600);
+    assert_eq!(dashboard["runs"][2]["due"], 300);
+    Ok(())
+}
+
+#[test]
 fn expired_review_requires_a_single_explicit_retry() -> Result<()> {
     let mut db = Store::open(":memory:")?;
     let input = AutomationInput {

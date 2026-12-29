@@ -26,6 +26,10 @@ struct VaultControlsView: View {
             Text("Privacy & Storage").font(.headline)
             Text(home.path).font(.caption).textSelection(.enabled)
             Text(vaults.contains(activeVault) ? "Vault present · Verify to check integrity" : "Vault not initialized").font(.caption)
+            if runner.vaultIssue != nil {
+                Text("Storage could not be opened. Authorize the original key and verify this vault. If verification fails, restore a verified backup into a separate vault. Your existing files stay untouched.")
+                    .font(.callout).foregroundColor(DesignTokens.error)
+            }
             Text("Vaults and exports require this Mac’s Keychain entry. Losing it prevents recovery.")
                 .font(.callout).foregroundColor(.secondary)
             if FileManager.default.fileExists(atPath: legacy) {
@@ -49,7 +53,7 @@ struct VaultControlsView: View {
                         Task {
                             if await VaultKey.authorize() {
                                 runner.run(["verify", vault])
-                            } else { runner.errorText = VaultKey.unavailable }
+                            } else { runner.reportVaultIssue(VaultKey.unavailable) }
                         }
                     }
                     Button("Verify") { runner.run(["verify", vault]) }

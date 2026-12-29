@@ -30,7 +30,7 @@ struct MarsApp: App {
     var body: some Scene {
         WindowGroup(id: "workspace") {
             if let folder = try? Self.directory() {
-                Workspace(home: folder)
+                AccountGate { Workspace(home: folder) }
                     .onReceive(NotificationCenter.default.publisher(
                         for: NSApplication.didResignActiveNotification)) { _ in
                         VaultKey.lock()

@@ -86,11 +86,11 @@ extension Workspace {
                     }
                 }.frame(maxWidth: .infinity)
                 if let detail = hubDetail {
-                    HubDetailView(detail: detail, compatText: hubCompatText,
+                    HubDetailView(detail: detail, memory: ProcessInfo.processInfo.physicalMemory,
+                                  disk: ((try? FileManager.default.attributesOfFileSystem(forPath: home.path))?[.systemFreeSize] as? NSNumber)?.uint64Value,
                                   busy: downloadRunner.active,
-                                  onCompat: { file in checkCompat(file) },
                                   onDownload: { file in startDownload(file, detail: detail) })
-                    .frame(width: 340)
+                    .frame(width: 360)
                 }
             }
         }
@@ -118,7 +118,8 @@ extension Workspace {
     }
 
     func startDownload(_ file: HubFile, detail: HubDetail) {
-        guard let sha = file.sha256, let size = file.size, let repo = detail.id,
+        guard let sha = file.sha256, sha.utf8.count == 64, sha.allSatisfy(\.isHexDigit),
+              let size = file.size, size > 0, let repo = detail.id,
               !downloadRunner.active else { return }
         try? FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
         let url = "https://huggingface.co/\(repo)/resolve/main/\(file.name)"

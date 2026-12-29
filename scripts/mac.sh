@@ -12,18 +12,29 @@ EOF
 test "$width" -eq "$height"
 test "$width" -ge 1024
 cargo build --release --locked
-# Build in a fresh directory so stale resources and Finder metadata on a
-# previous bundle never enter the next signature.
-stage=$(mktemp -d target/native.XXXXXX)
+# A checkout in a file-provider folder may continuously acquire FinderInfo.
+# Allow a caller to choose an existing, local build directory instead.
+output_dir=${MARS_BUILD_DIR:-"$PWD/target"}
+test -d "$output_dir"
+output_dir=$(cd "$output_dir" && pwd -P)
+destination="$output_dir/Mars.app"
+test ! -L "$destination"
+if [ -e "$destination" ]; then
+    test -d "$destination"
+    test "$(plutil -extract CFBundleIdentifier raw "$destination/Contents/Info.plist")" = dev.mars.workspace
+fi
+# Build outside the repository's file-provider directories: they can attach
+# FinderInfo to new .app bundles while the compiler is still running.
+stage=$(mktemp -d "${TMPDIR:-/tmp}/mars-native.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Mars.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O macos/Extract.swift -o target/release/mars-extract
-cp target/release/mars-core target/release/mars-extract "$app/Contents/MacOS/"
+cp -X target/release/mars-core target/release/mars-extract "$app/Contents/MacOS/"
 # Use the exact master artwork in the app UI and derive every icon size from it.
-cp "$logo" "$app/Contents/Resources/BrandMark.png"
+cp -X "$logo" "$app/Contents/Resources/BrandMark.png"
 target/release/mars-core providers > target/release/Providers.json
-cp target/release/Providers.json "$app/Contents/Resources/"
+cp -X target/release/Providers.json "$app/Contents/Resources/"
 # Always generate a clean iconset. @2x filenames encode points, not pixels.
 iconset="$stage/AppIcon.iconset"
 mkdir "$iconset"
@@ -45,26 +56,46 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>dev.mars.workspace.auth</string></array></dict></array>
 </dict></plist>
 PLIST
+# Optional owner-configured first-party HTTPS service; never a client secret.
+if [ -n "${MARS_ACCOUNT_ORIGIN:-}" ]; then
+    plutil -insert MarsAccountOrigin -string "$MARS_ACCOUNT_ORIGIN" "$app/Contents/Info.plist"
+fi
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/Mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
 plutil -lint "$app/Contents/Info.plist"
 identity=${MARS_SIGN_IDENTITY:--}
 codesign --force --sign "$identity" "$app/Contents/MacOS/mars-core"
 codesign --force --sign "$identity" "$app/Contents/MacOS/mars-extract"
+# Remove only prohibited attributes from this disposable staged bundle.
+xattr -dr com.apple.FinderInfo "$app" 2>/dev/null || true
+xattr -dr com.apple.ResourceFork "$app" 2>/dev/null || true
 codesign --force --sign "$identity" "$app"
 codesign --verify --strict --deep "$app"
-if [ -e target/Mars.app ] || [ -L target/Mars.app ]; then
-    mv target/Mars.app "$stage/previous.app"
+if [ -e "$destination" ]; then
+    mv "$destination" "$stage/previous.app"
 fi
-if ! mv "$app" target/Mars.app; then
+published=false
+if mv "$app" "$destination"; then
+    # The destination file provider may attach FinderInfo during publication.
+    # This is still the new disposable build, never the previous bundle.
+    xattr -dr com.apple.FinderInfo "$destination" 2>/dev/null || true
+    xattr -dr com.apple.ResourceFork "$destination" 2>/dev/null || true
+    if codesign --verify --strict --deep "$destination"; then
+        published=true
+    fi
+fi
+if [ "$published" != true ]; then
+    if [ -e "$destination" ] || [ -L "$destination" ]; then
+        rm -rf "$destination"
+    fi
     if [ -e "$stage/previous.app" ]; then
         trap - EXIT
-        mv "$stage/previous.app" target/Mars.app
+        mv "$stage/previous.app" "$destination"
     fi
     exit 1
 fi
-codesign --verify --strict --deep target/Mars.app
 
 # Keep the test entry point out of the app bundle.
 cp "$logo" target/release/BrandMark.png

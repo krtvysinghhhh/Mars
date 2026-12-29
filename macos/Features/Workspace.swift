@@ -55,7 +55,11 @@ struct Workspace: View {
     @ViewState var followLatest = true
     @ViewState var showArchived = false
     @ViewState var showModelPopover = false
+    @ViewState var showShareChat = false
     @StateObject var discovery = Runner()
+    @StateObject var localDiscovery = Runner()
+    @ViewState var refreshingLocal = false
+    @ViewState var localRefreshTask: Task<Void, Never>?
     @StateObject var authorization = RouterAuthorization()
     @StateObject var assistant = Runner()
     @StateObject var pluginRunner = Runner()
@@ -105,6 +109,9 @@ struct Workspace: View {
     @ViewState var destination = ""
     @ViewState var savedAddresses = Set<String>()
     @ViewState var switching = false
+    @ViewState var connectingNew = false
+    @ViewState var connectedCatalogs: [Runner.ConnectedCatalog] = []
+    @ViewState var accountsUnavailable = false
     @ViewState var replaceKey = false
     @ViewState var manageConnection = false
     @ViewState var pendingAccountModel: String?
@@ -116,7 +123,7 @@ struct Workspace: View {
     let sections = [
         SectionItem(name: "Marsian", symbol: "sparkles"),
         SectionItem(name: "Memory", symbol: "brain"),
-        SectionItem(name: "Images", symbol: "photo.on.rectangle"),
+        SectionItem(name: "Files", symbol: "doc.on.doc"),
         SectionItem(name: "Projects", symbol: "folder.badge.plus"),
         SectionItem(name: "Plugins", symbol: "puzzlepiece.extension"),
         SectionItem(name: "Models", symbol: "cpu"),
@@ -138,6 +145,13 @@ struct Workspace: View {
     @ViewState var restoring: Runner.Activity?
     @AppStorage("agentWorkspace") var agentFolder = ""
     @AppStorage("mars.agent.localReadGrant") var savedReadGrant = ""
+    struct ReviewedSend: Equatable {
+        let scope: [String]
+        let text: String
+        let attachment: String?
+        let images: [Runner.StagedImage]
+    }
+    @ViewState var reviewedSend: ReviewedSend?
     @ViewState var confirmAttachment = false
     @ViewState var confirmRemoval = false
     @ViewState var projectEntry = ""
@@ -231,29 +245,26 @@ struct Workspace: View {
             mode = mode == .history ? .prompt : mode
         }
         .onChange(of: showModelPopover) { open in
-            if !open { connectionKey = ""; providerFilter = "" }
-            if open { savedAddresses = Set(Credentials.accountNames() ?? []) }
+            if !open {
+                connectionKey = ""; providerFilter = ""
+                localRefreshTask?.cancel(); localDiscovery.stop()
+            }
             if open && !discovery.active && !authorization.active {
-                if !destination.isEmpty && !discovery.models.isEmpty && destination != provider { return }
-                switching = model.isEmpty && local.contains(provider) && runner.models.isEmpty
-                destination = provider
-                discovery.slot = runner.slot
-                discovery.clearCatalog()
-                discovery.errorText = ""
-                if !runner.models.isEmpty && (local.contains(provider) ||
-                    runner.catalogAccount == ProviderAccount(provider, slot: runner.slot)) {
-                    discovery.models = runner.models
-                    discovery.modelInfo = runner.modelInfo
-                    discovery.catalogRoute = runner.catalogRoute
-                    discovery.catalogAccount = runner.catalogAccount
-                    discovery.catalogBinding = runner.catalogBinding
-                } else if remote.contains(provider) { discovery.restoreModels(provider) }
+                connectingNew = false
+                switching = false
+                modelFilter = ""
+                refreshConnectedCatalogs()
+                if !Runner.knownLocalRoutes.isEmpty { refreshLocalConnections() }
             }
             if !open && section == "Chat" && !showPalette {
                 DispatchQueue.main.async { composerFocused = true }
             }
         }
+        .onChange(of: discovery.runSerial) { _ in
+            if !discovery.active { refreshConnectedCatalogs() }
+        }
         .sheet(isPresented: $reviewFiles) { fileReview }
+        .sheet(isPresented: $showShareChat) { ShareChatSheet(messages: runner.timeline) }
         .sheet(isPresented: $manageConnection) {
             VStack(alignment: .leading) {
                 HStack {
@@ -310,7 +321,7 @@ struct Workspace: View {
             if section == "Chat" && !runner.active { loadConversation() }
             if section == "Marsian" && !assistant.active { loadMarsian() }
         }
-        .onChange(of: [provider, model, project, session, section]) { _ in
+        .onChange(of: [provider, model, project, session]) { _ in
             runner.reasoningEffort = ""
             runner.clearAttachment()
             runner.usage = ""
@@ -378,6 +389,11 @@ struct Workspace: View {
         }
         .onChange(of: runner.runSerial) { _ in
             guard !runner.active else { return }
+            if runner.vaultIssue != nil {
+                pendingSessions = false; pendingDraft = false; pendingTimeline = false
+                reloadScope = false
+                return
+            }
             if reloadScope {
                 reloadScope = false
                 loadConversation()
@@ -440,14 +456,28 @@ struct Workspace: View {
                 RunnerCheck.mountedRunner = runner
                 return
             }
-            if CommandLine.arguments.contains("--snapshots") {
-                RunnerCheck.populate(runner)
-                if let forcedSection = Self.forcedSection {
-                    // Scene-storage restoration can overwrite an immediate
-                    // assignment; re-assert after it settles.
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 300_000_000)
-                        section = forcedSection
+            if CommandLine.arguments.contains("--snapshots") || CommandLine.arguments.contains("--ui-refresh-snapshots") {
+                let requested = Self.forcedSection ?? "Chat"
+                if requested == "Welcome" || requested == "StorageRecovery" {
+                    // Disposable snapshot fixture, never open or modify the user's vault.
+                    let file = home.appendingPathComponent("fixture.mars")
+                    try? Data([0]).write(to: file)
+                    testVault = file.path
+                    mode = .prompt
+                    if requested == "StorageRecovery" { runner.reportVaultIssue("Private storage unavailable.") }
+                } else {
+                    RunnerCheck.populate(runner)
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    section = ["Welcome", "StorageRecovery"].contains(requested) ? "Chat" : requested
+                    if requested == "Files" {
+                        let file = home.appendingPathComponent("sample-notes.txt")
+                        try? Data("Sample file upload".utf8).write(to: file)
+                        runner.stage([file])
+                    }
+                    if requested == "Models" {
+                        hubDetail = try? JSONDecoder().decode(HubDetail.self, from: Data(#"{"id":"Example/Local-GGUF","author":"Example","license":"MIT","pipeline":"text-generation","params_b":9,"files":[{"name":"model-Q2.gguf","size":1900000000,"sha256":"aaaa"},{"name":"model-Q8.gguf","size":10000000000,"sha256":"bbbb"}]}"#.utf8))
                     }
                 }
                 return
@@ -494,21 +524,21 @@ struct Workspace: View {
             #endif
             // Ephemeral intent never survives a launch: temporary mode bypasses
             // local storage, so it must always be an explicit per-request choice.
-            mode = vaultExists ? .prompt : .temporary
+            mode = .prompt
             followLatest = followDefault
-            onboarding = !vaultExists
+            onboarding = false
+            if section == "Images" { section = "Files" }
             consent = nil
             loadConversation()
             DispatchQueue.main.async { composerFocused = true }
         }
-        .onDisappear { runner.stop(); discovery.stop(); authorization.cancel() }
+        .onDisappear { runner.stop(); discovery.stop(); localRefreshTask?.cancel(); localDiscovery.stop(); authorization.cancel() }
     }
     static let greeting = "Welcome"
 
     var onboardingView: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
-                BrandMark(width: 48)
                 Text(Self.greeting).font(.system(.largeTitle, weight: .medium)).tracking(-0.4)
                 Spacer()
                 SidebarRow(title: "Private storage", symbol: "lock.shield", selected: !onboardingProvider) { onboardingProvider = false }
@@ -794,7 +824,8 @@ struct Workspace: View {
                 }
                 if section == "Chat" {
                     conversationToolbar
-                    if runner.timeline.isEmpty && !runner.active && runner.output.isEmpty && !runner.draftAvailable {
+                    if runner.timeline.isEmpty && !runner.draftAvailable &&
+                        ((!runner.active && (!runner.showResult || runner.output.isEmpty)) || runner.vaultIssue != nil) {
                         EmptyConversationView { composerBlock }
                     } else {
                         if runner.draftAvailable {
@@ -810,6 +841,8 @@ struct Workspace: View {
                     pluginsPage
                 } else if section == "Models" {
                     modelHubPage
+                } else if section == "Files" {
+                    filesPage
                 } else if section == "Settings" {
                     settingsPage
                 } else {
@@ -833,6 +866,11 @@ struct Workspace: View {
             if !runner.usage.isEmpty {
                 Text(runner.usage).font(.system(.subheadline)).foregroundColor(DesignTokens.mutedText)
             }
+            Button { showShareChat = true } label: { Image(systemName: "square.and.arrow.up") }
+                .buttonStyle(.plain)
+                .disabled(runner.active || runner.timeline.isEmpty)
+                .help("Share chat")
+                .accessibilityLabel("Share chat")
             Button { toggleInspector() } label: {
                 Image(systemName: "sidebar.right")
             }
@@ -1002,7 +1040,7 @@ struct Workspace: View {
                         replaceKey = true
                     } else { connect(connectionKey.isEmpty ? nil : connectionKey) }
                 }
-                .disabled(connectionKey.isEmpty ? !savedDestination :
+                .disabled(connectionKey.isEmpty ? (!savedDestination && !accountsUnavailable) :
                           !CredentialKind.classify(connectionKey).permits(destination))
                 .confirmationDialog(destination == "opencode"
                     ? "Save this unverified key and load the public Console catalog?"
@@ -1010,6 +1048,104 @@ struct Workspace: View {
                     Button("Save key") { connect(connectionKey) }
                 }
             }
+        }
+    }
+    func refreshConnectedCatalogs() {
+        let addresses = Credentials.accountNames()
+        accountsUnavailable = addresses == nil
+        savedAddresses = Set(addresses ?? [])
+        connectedCatalogs = Runner.connectedCatalogs(addresses: savedAddresses, routes: remote)
+        for catalog in connectedCatalogs {
+            if let account = ProviderAccount(catalog.route, slot: catalog.slot) { savedAddresses.insert(account.address) }
+        }
+    }
+    func refreshLocalConnections() {
+        guard !refreshingLocal else { return }
+        // Only loopback routes explicitly connected before, or the current
+        // selected local route. No cloud requests, credential or prompt.
+        var routes = Runner.knownLocalRoutes
+        if ModelRoute.localPort(provider) != nil, !model.isEmpty, !routes.contains(provider) {
+            routes.insert(provider, at: 0)
+        }
+        guard !routes.isEmpty else { return }
+        refreshingLocal = true
+        localRefreshTask = Task { @MainActor in
+            defer { refreshingLocal = false }
+            for route in routes.prefix(12) {
+                guard !Task.isCancelled else { break }
+                localDiscovery.run(["models", route, "details"])
+                while localDiscovery.active && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                }
+                if !Task.isCancelled { refreshConnectedCatalogs() }
+            }
+        }
+    }
+    func selectConnected(_ catalog: Runner.ConnectedCatalog, _ id: String) {
+        guard !discovery.active, !runner.active else { return }
+        destination = catalog.route
+        discovery.slot = catalog.slot
+        discovery.restoreModels(catalog.route)
+        pickModel(id)
+    }
+    var connectedModelList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Connected models").font(.headline)
+                Spacer()
+                Button("Connect…") {
+                    localRefreshTask?.cancel(); localDiscovery.stop()
+                    connectingNew = true
+                    switching = true
+                    destination = ""
+                    providerFilter = ""
+                    discovery.clearCatalog()
+                    discovery.errorText = ""
+                }.buttonStyle(.borderedProminent)
+            }
+            if connectedCatalogs.isEmpty {
+                Text("No verified model catalogs yet. Connect a provider or a local server.")
+                    .font(.callout).foregroundColor(DesignTokens.secondaryText)
+            } else {
+                TextField("Search connected models", text: $modelFilter).textFieldStyle(.roundedBorder)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 5) {
+                        ForEach(connectedCatalogs) { catalog in
+                            let matches = catalog.models.filter {
+                                modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter) ||
+                                    ModelRoute.display(catalog.route).localizedCaseInsensitiveContains(modelFilter)
+                            }
+                            if !matches.isEmpty {
+                                Text(ModelRoute.display(catalog.route) + (ModelRoute.localPort(catalog.route) == nil ? " · " + catalog.slot.rawValue : ""))
+                                    .font(.caption.weight(.semibold)).foregroundColor(DesignTokens.secondaryText)
+                                Text(catalog.status).font(.caption2).foregroundColor(DesignTokens.secondaryText)
+                                ForEach(matches, id: \.self) { id in
+                                    Button { selectConnected(catalog, id) } label: {
+                                        HStack {
+                                            Text(verbatim: id).lineLimit(1).truncationMode(.middle)
+                                            Spacer()
+                                            if catalog.route == provider && catalog.slot == runner.slot && id == model {
+                                                Image(systemName: "checkmark")
+                                            }
+                                        }.padding(6).contentShape(Rectangle())
+                                    }.buttonStyle(.plain).help(id)
+                                }
+                                Divider()
+                            }
+                        }
+                    }
+                }.frame(maxHeight: 268)
+            }
+            if refreshingLocal {
+                HStack { ProgressView().controlSize(.small); Text("Checking previous local servers…").font(.caption) }
+            } else if !Runner.knownLocalRoutes.isEmpty || (ModelRoute.localPort(provider) != nil && !model.isEmpty) {
+                Button("Refresh local connections") { refreshLocalConnections() }.buttonStyle(.link)
+            }
+            if accountsUnavailable {
+                Text("Keychain could not list every saved account. Connect to check missing accounts.")
+                    .font(.caption).foregroundColor(DesignTokens.secondaryText)
+            }
+            Text("Catalog connection does not guarantee chat access.").font(.caption).foregroundColor(DesignTokens.secondaryText)
         }
     }
     var modelPopover: some View {
@@ -1026,15 +1162,23 @@ struct Workspace: View {
                     Text("Checking \(ModelRoute.display(destination))…")
                     Button("Cancel") { discovery.stop() }
                 }
+            } else if !connectingNew {
+                connectedModelList
             } else {
+                Button {
+                    connectingNew = false; switching = false
+                    connectionKey = ""; modelFilter = ""
+                    refreshConnectedCatalogs()
+                } label: { Label("Connected models", systemImage: "chevron.left") }.buttonStyle(.plain)
                 if switching || destination.isEmpty {
+                    Text("Connect a provider").font(.headline)
                     providerChooser
-                    Text("Choose a provider to enter a key or test a local port.").font(.callout)
+                    Text("Choose a supported route. Connection is checked when you submit the key or local port.").font(.callout)
                 } else {
                     HStack {
                         Text(verbatim: ModelRoute.display(destination)).font(.headline).lineLimit(1)
                         Spacer()
-                        Button("Switch provider") { switching = true; connectionKey = ""; discovery.errorText = "" }
+                        Button("Choose provider") { switching = true; connectionKey = ""; discovery.errorText = "" }
                     }
                     if !discovery.models.isEmpty {
                         if destination == "opencode" {
@@ -1282,8 +1426,36 @@ struct Workspace: View {
             }.frame(height: CGFloat(min(5, items.count)) * 36).padding(8).frame(maxWidth: DesignTokens.composerWidth).obsidianPanel()
         }
     }
+    func storageRecovery(_ target: Runner, reload: @escaping () -> Void) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "lock.shield").foregroundColor(DesignTokens.secondaryText).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(vaultExists ? "Unlock private storage" : "Set up private storage").font(.callout.weight(.medium))
+                Text(vaultExists ? "Your existing history is unchanged. Authorize its original key, or verify a backup in Settings." :
+                    "Create an encrypted vault to save chats, or choose temporary chat from the tools menu.")
+                    .font(.caption).foregroundColor(DesignTokens.secondaryText).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            if vaultExists {
+                Button("Retry…") {
+                    Task {
+                        guard !target.active else { return }
+                        if await VaultKey.authorize() {
+                            target.retryVault()
+                            reload()
+                        } else { target.reportVaultIssue(VaultKey.unavailable) }
+                    }
+                }.disabled(target.active)
+            }
+            Button("Storage settings") { section = "Settings" }
+        }.padding(10).background(DesignTokens.well, in: RoundedRectangle(cornerRadius: 10))
+    }
     var composerBlock: some View {
         VStack(spacing: 6) {
+            if (runner.vaultIssue != nil || !vaultExists) && mode != .temporary {
+                storageRecovery(runner) { loadConversation() }
+                    .frame(maxWidth: DesignTokens.composerWidth)
+            }
             if runner.attachment != nil {
                 HStack {
                     Image(systemName: "doc.text").foregroundColor(DesignTokens.secondaryText)
@@ -1315,7 +1487,7 @@ struct Workspace: View {
                 Text(runner.generation == .starting ? "Waiting for response…" :
                      (runner.generation == .cancelling ? "Stopping…" : "Receiving response…")).font(.caption)
             }
-            if !runner.errorText.isEmpty {
+            if !runner.errorText.isEmpty && !Runner.isVaultFailure(runner.errorText) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: runner.providerFailure?.kind == "tool_blocked" ? "lock.shield.fill" : "exclamationmark.triangle.fill")
                         .accessibilityHidden(true)
@@ -1350,30 +1522,6 @@ struct Workspace: View {
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 .frame(maxWidth: DesignTokens.composerWidth)
             }
-            if provider == "openrouter", let efforts = runner.modelInfo[model]?.efforts, !efforts.isEmpty {
-                Picker("Reasoning effort", selection: $runner.reasoningEffort) {
-                    Text("Provider default").tag("")
-                    ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
-                }.frame(maxWidth: DesignTokens.composerWidth)
-                    .disabled(runner.active).onChange(of: runner.reasoningEffort) { _ in consent = nil }
-            }
-            if remote.contains(provider) && !input.isEmpty && ModelRoute.validModel(model) {
-                HStack {
-                    Spacer()
-                    if consent == nil {
-                        Button("Approve send to \(ModelRoute.display(provider)) · \(runner.slot.rawValue)") {
-                            guard let account = ProviderAccount(provider, slot: runner.slot),
-                                  let approval = Runner.CloudConsent(account) else {
-                                runner.errorText = "Save a key for this account or unlock Keychain first."
-                                return
-                            }
-                            consent = approval
-                        }.disabled(runner.active || input.isEmpty || !ModelRoute.validModel(model))
-                            .font(.system(.subheadline))
-                    }
-                }
-                .frame(maxWidth: DesignTokens.composerWidth)
-            }
             if agentMode { agentPanel }
             if let report = runner.agent, !report.pending.isEmpty { approvalPanel(report) }
             if let report = runner.agent, report.state == "running", report.pending.isEmpty {
@@ -1390,6 +1538,9 @@ struct Workspace: View {
                          onAttach: attachText, onImage: chooseImage,
                          selectedModel: model,
                          selectedProvider: ModelRoute.display(provider),
+                         destination: ModelRoute.display(provider) + " · " + model + " · " + runner.slot.rawValue,
+                         reasoningLevels: ComposerModel.efforts(route: provider, advertised: runner.canUseCatalog(provider) ? runner.modelInfo[model]?.efforts : nil),
+                         reasoningEffort: $runner.reasoningEffort,
                          showModels: $showModelPopover, verified: runner.verifiedSelection(provider, model),
                          listed: runner.canUseCatalog(provider) && runner.models.contains(model),
                          connection: { modelPopover }, tools: { toolsMenuContent })
@@ -1399,14 +1550,20 @@ struct Workspace: View {
                 runner.stage(urls)
                 return runner.active
             }
-            .confirmationDialog("Send the reviewed copy to \(provider) / \(model)?",
-                                isPresented: $confirmAttachment, titleVisibility: .visible,
-                                presenting: runner.attachment) { copy in
-                Button("Send with attachment") { sendMessage(copy) }
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text(mode == .temporary ? "The provider may retain the filename and text." :
-                     "The filename and text will be saved with this prompt and may appear in shared history and exports.")
+            .confirmationDialog("Send protected content to \(ModelRoute.display(provider)) / \(model)?",
+                                isPresented: $confirmAttachment, titleVisibility: .visible) {
+                Button("Send reviewed request") {
+                    guard let reviewedSend, reviewedSend == captureReviewedSend() else {
+                        consent = nil; self.reviewedSend = nil
+                        runner.errorText = "The request changed. Review and send again."
+                        return
+                    }
+                    self.reviewedSend = nil
+                    sendMessage(reviewedSend.attachment)
+                }
+                Button("Cancel", role: .cancel) { consent = nil; reviewedSend = nil }
+            } message: {
+                Text("This request includes reviewed files, original media, conversation history or agent context. The provider may retain transmitted content. Tool permissions remain separate.")
             }
             if !runner.contextEstimate.isEmpty {
                 Text(runner.contextEstimate)
@@ -1420,12 +1577,11 @@ struct Workspace: View {
     var canSend: Bool {
         !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && input.utf8.count <= 262144 && ModelRoute.validModel(model)
-            && (vaultExists || (!agentMode && mode == .temporary))
+            && ((vaultExists && runner.vaultIssue == nil) || (!agentMode && mode == .temporary))
             && (mode == .temporary || !runner.draftAvailable)
             && (!agentMode || (runner.agentAvailable(provider, model) && !agentFolder.isEmpty
                 && runner.attachment == nil && runner.stagedImages.isEmpty && mode != .temporary))
             && (runner.agent?.pending.isEmpty ?? true)
-            && (!remote.contains(provider) || consent != nil)
     }
     // A remembered local read grant is scoped to one selected folder identity,
     // project, route and model. Never derive a grant from a server response.
@@ -1642,15 +1798,39 @@ struct Workspace: View {
         }
         Button("Load timeline") { loadTimeline() }
     }
+    func captureReviewedSend() -> ReviewedSend {
+        ReviewedSend(scope: [vault, project, session, provider, model, runner.slot.rawValue, String(describing: mode),
+                             String(agentMode), agentFolder, agentLimits(), String(useInstructions), runner.reasoningEffort],
+                     text: input, attachment: runner.attachment, images: runner.stagedImages)
+    }
+    static func needsSendReview(cloud: Bool, textAttachment: Bool, media: Bool, history: Bool, agent: Bool) -> Bool {
+        textAttachment || (cloud && (media || history || agent))
+    }
+
     func sendFromComposer() {
         guard !runner.active else { return }
         if let action = Self.exactAction(input) {
             complete(action)
             return
         }
-        if runner.attachment != nil {
+        guard !runner.active, canSend else { return }
+        // A direct Send click is the explicit consent for ordinary typed text
+        // to the displayed account. Bind the same key fingerprint used by the
+        // existing transport; never grant consent from a background request.
+        if remote.contains(provider) {
+            guard let account = ProviderAccount(provider, slot: runner.slot),
+                  let approval = Runner.CloudConsent(account) else {
+                runner.errorText = "Save a key for this account or unlock Keychain first."
+                return
+            }
+            consent = approval
+        }
+        if Self.needsSendReview(cloud: remote.contains(provider), textAttachment: runner.attachment != nil,
+                                media: !runner.stagedImages.isEmpty, history: mode == .history, agent: agentMode) {
+            reviewedSend = captureReviewedSend()
             confirmAttachment = true
         } else {
+            reviewedSend = nil
             sendMessage(nil)
         }
     }
@@ -1720,19 +1900,69 @@ struct Workspace: View {
         .disabled(runner.active || !vaultExists)
     }
 
+    var filesPage: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Files").font(DesignTokens.heading)
+                Spacer()
+                Button("Add files…") { attachText() }.disabled(runner.active)
+                Button("Add image…") { chooseImage() }.disabled(runner.active)
+            }
+            if runner.uploadedFiles.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "doc.on.doc").font(.title).foregroundColor(DesignTokens.secondaryText)
+                    Text("No files yet").font(.headline)
+                    Text("Files, screenshots and documents you attach appear here.")
+                        .font(.callout).foregroundColor(DesignTokens.secondaryText)
+                    Button("Add files…") { attachText() }.buttonStyle(.borderedProminent).disabled(runner.active)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Text("Files added in this workspace session").font(.caption).foregroundColor(DesignTokens.secondaryText)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(runner.uploadedFiles.reversed()) { file in
+                            HStack(spacing: 10) {
+                                Image(systemName: file.kind == "Image" ? "photo" : "doc")
+                                    .foregroundColor(DesignTokens.secondaryText)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(verbatim: file.name).lineLimit(1).truncationMode(.middle).help(file.name)
+                                    Text(file.kind).font(.caption).foregroundColor(DesignTokens.secondaryText)
+                                }
+                                Spacer()
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(file.bytes), countStyle: .file))
+                                    .font(.caption).foregroundColor(DesignTokens.secondaryText)
+                            }.padding(.vertical, 10)
+                            Divider()
+                        }
+                    }
+                }
+                if !runner.copies.isEmpty {
+                    Button("Review staged text…") { reviewFiles = true }
+                }
+                if !runner.stagedImages.isEmpty {
+                    Button("Clear staged originals") { runner.clearImages() }.disabled(runner.active)
+                }
+            }
+            if !runner.errorText.isEmpty && !Runner.isVaultFailure(runner.errorText) {
+                Text(runner.errorText).font(.callout).foregroundColor(DesignTokens.error)
+            }
+        }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
     var workspacePage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(section).font(DesignTokens.heading)
-                if ["Tasks", "Research", "Memory", "Projects"].contains(section) { projectControls }
-                Group {
-                    controls
+                let needsStorage = ["Tasks", "Research", "Memory", "Projects"].contains(section)
+                if needsStorage && (runner.vaultIssue != nil || !vaultExists) {
+                    storageRecovery(runner) { loadConversation() }
+                } else {
+                    if needsStorage { projectControls }
+                    controls.disabled(runner.active)
                 }
-                .disabled(runner.active || (!vaultExists && ["Memory", "Research", "Tasks"].contains(section)))
                 if runner.active {
                     HStack { ProgressView().controlSize(.small); Button("Stop") { runner.stop() }.keyboardShortcut(.cancelAction) }
                 }
-                if !runner.output.isEmpty {
+                if !runner.output.isEmpty && !Runner.isVaultFailure(runner.output.trimmingCharacters(in: .whitespacesAndNewlines)) {
                     Text(verbatim: runner.output).font(section == "Code" ? DesignTokens.mono : DesignTokens.prose)
                         .textSelection(.enabled).padding(12).frame(maxWidth: .infinity, alignment: .leading).obsidianPanel(DesignTokens.well)
                 }
@@ -1969,7 +2199,7 @@ struct Workspace: View {
     @ViewState var pendingTimeline = false
     @ViewState var didAutoSelect = false
     func loadConversation() {
-        guard vaultExists else { return }
+        guard vaultExists, runner.vaultIssue == nil else { return }
         // A load requested while a helper is running must not be dropped:
         // drain it on the next run completion instead.
         guard !runner.active else { pendingTimeline = true; return }
@@ -1977,7 +2207,7 @@ struct Workspace: View {
         loadTimeline()
     }
     func loadSessions() {
-        guard vaultExists, !runner.active else { return }
+        guard vaultExists, runner.vaultIssue == nil, !runner.active else { return }
         runner.run(db + ["sessions"])
     }
     func loadTimeline() {
@@ -2009,6 +2239,10 @@ struct Workspace: View {
     }
     func sendMessage(_ approved: String?) {
         guard !runner.active, canSend, local.contains(provider) || remote.contains(provider) else { return }
+        guard !remote.contains(provider) || consent != nil else {
+            runner.errorText = "Review the selected account and send again."
+            return
+        }
         let entry = ModelRoute.entry(provider, model, runner.slot)
         var entries = recentModels.split(separator: ",").map(String.init)
         entries.removeAll { old in
@@ -2270,15 +2504,6 @@ struct Workspace: View {
             if let source = runner.codePreview {
                 CodeReview(name: field, source: source).id(field)
             }
-        case "Images":
-            HStack {
-                Button("Add image…") { chooseImage() }.disabled(runner.active && section != "Images")
-                Button("Clear originals") { runner.clearImages() }.disabled(runner.stagedImages.isEmpty)
-            }
-            ForEach(runner.stagedImages, id: \.name) { image in
-                Text(image.name).lineLimit(1)
-            }
-            if runner.stagedImages.isEmpty { Text("No originals staged. Use Attach for local OCR or PDF text extraction.").font(.caption).foregroundColor(.secondary) }
         case "Downloads":
             Text("Paste a direct HTTPS GGUF link above. Redirects are refused. The file is verified before use.")
             TextField("Expected SHA-256", text: $digest)

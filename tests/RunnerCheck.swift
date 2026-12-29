@@ -21,19 +21,66 @@ struct RunnerCheck {
             return
         }
         #endif
+        if CommandLine.arguments.dropFirst() == ["--contrast"] {
+            try checkThemeContrast()
+            return
+        }
+        try checkThemeContrast()
         let keyBytes = Data(0..<32)
         precondition(VaultKey.normalize(keyBytes) == keyBytes)
         precondition(VaultKey.normalize(VaultKey.hexString(keyBytes)) == keyBytes)
         precondition(VaultKey.normalize(Data(repeating: 43, count: 64)) == nil)
         precondition(VaultKey.normalize(Data(repeating: 48, count: 63)) == nil)
         precondition(Workspace.greeting == "Welcome")
+        precondition(ComposerModel.label("google/gemini-hydrogen") == "gemini hydrogen")
+        precondition(ComposerModel.label("openai/gpt-6-astra-release-test") == "GPT 6 astra release…")
+        precondition(ComposerModel.efforts(route: "openrouter", advertised: ["max", "bogus", "low", "low"]) == ["low", "max"])
+        precondition(ComposerModel.efforts(route: "gemini", advertised: ["low", "high"]).isEmpty)
+        precondition(!Workspace.needsSendReview(cloud: true, textAttachment: false, media: false, history: false, agent: false))
+        precondition(Workspace.needsSendReview(cloud: true, textAttachment: false, media: true, history: false, agent: false))
+        precondition(Workspace.needsSendReview(cloud: true, textAttachment: false, media: false, history: true, agent: false))
+        precondition(Workspace.needsSendReview(cloud: true, textAttachment: false, media: false, history: false, agent: true))
+        precondition(Workspace.needsSendReview(cloud: false, textAttachment: true, media: false, history: false, agent: false))
+        precondition(AccountService.origin("https://example.com") != nil)
+        precondition(AccountService.origin("http://example.com") == nil)
+        precondition(AccountService.origin("https://localhost") == nil)
+        precondition(AccountService.origin("https://example.com/path") == nil)
+        let code = String(repeating: "a", count: 32)
+        let state = String(repeating: "b", count: 43)
+        let redirect = AccountService.callback + "?code=" + code + "&state=" + state
+        precondition(AccountService.code(URL(string: redirect)!, state: state) == code)
+        precondition(AccountService.code(URL(string: redirect)!, state: "different") == nil)
+        precondition(AccountService.code(URL(string: redirect + "&code=" + code)!, state: state) == nil)
+        precondition(AccountService.code(URL(string: redirect.replacingOccurrences(of: "/complete", with: "/other"))!, state: state) == nil)
+        precondition(AccountService.code(URL(string: redirect + "#fragment")!, state: state) == nil)
+        let base = AccountService.origin("https://example.com")!
+        let validSession = AccountService.Session(origin: base.absoluteString, token: String(repeating: "a", count: 64), provider: "google", expires: 1000)
+        precondition(validSession.valid(for: base, now: Date(timeIntervalSince1970: 1)))
+        precondition(!validSession.valid(for: base, now: Date(timeIntervalSince1970: 1001)))
+        precondition(!validSession.valid(for: URL(string: "https://other.example.com")!, now: Date(timeIntervalSince1970: 1)))
+        precondition(ShareExcerpt.checked("A harmless explanation.") == "A harmless explanation.")
+        precondition(ShareExcerpt.checked("Credential: sk-" + String(repeating: "x", count: 32)) == nil)
+        precondition(ShareExcerpt.checked("Open /Users/example/private.txt") == nil)
+        precondition(ShareExcerpt.checked("Open /etc/config/file") == nil)
+        precondition(ShareExcerpt.checked("password: secret") == nil)
+        precondition(ShareExcerpt.checked(String(repeating: "a", count: 24001)) == nil)
+        precondition(PublicShare(id: code).valid && !PublicShare(id: "../private").valid)
+        print("Composer review gates, supported reasoning, validated auth callback and share content checks passed")
+
+        precondition(HubFit.assess(size: 1_200_000_000, memory: 8_000_000_000, disk: 100_000_000_000).symbol == "checkmark.circle")
+        precondition(HubFit.assess(size: 40_000_000_000, memory: 8_000_000_000, disk: 100_000_000_000).symbol == "xmark.circle")
+        precondition(HubFit.assess(size: 1_000_000_000, memory: 8_000_000_000, disk: 10).label == "Not enough disk")
+        precondition(HubFit.assess(size: nil, memory: 8_000_000_000, disk: nil).symbol == "questionmark.circle")
+        precondition(Runner.isVaultFailure(VaultKey.unavailable))
+        precondition(Runner.isVaultFailure("Private storage unavailable. Check the key, file integrity and destination."))
+        precondition(!Runner.isVaultFailure("Provider unavailable"))
         precondition(Workspace.width(30, available: 1280) == 60)
         precondition(Workspace.width(230, available: 1280) == 230)
         precondition(Workspace.width(900, available: 1600) == 420)
         precondition(Workspace.width(0, available: 1280) == 260)
         let home = Workspace(home: FileManager.default.temporaryDirectory)
-        precondition(home.sections.map(\.name) == ["Marsian", "Memory", "Images", "Projects", "Plugins", "Models"])
-        precondition(home.sections.map(\.symbol) == ["sparkles", "brain", "photo.on.rectangle",
+        precondition(home.sections.map(\.name) == ["Marsian", "Memory", "Files", "Projects", "Plugins", "Models"])
+        precondition(home.sections.map(\.symbol) == ["sparkles", "brain", "doc.on.doc",
                                                      "folder.badge.plus", "puzzlepiece.extension", "cpu"])
         let pluginJSON = #"[{"id":"source-stats","name":"Source Stats","description":"Counts","version":"1.0.0","installed_version":2,"enabled":true,"checksum":"abc","permissions":["files.read"],"tools":["count"]}]"#
         let plugins = try JSONDecoder().decode([PluginSummary].self, from: Data(pluginJSON.utf8))
@@ -74,7 +121,7 @@ struct RunnerCheck {
             try await bonsai(port: CommandLine.arguments[2], model: CommandLine.arguments[3])
             return
         }
-        if CommandLine.arguments.contains("--snapshots") {
+        if CommandLine.arguments.contains("--snapshots") || CommandLine.arguments.contains("--ui-refresh-snapshots") {
             try await snapshots()
             return
         }
@@ -360,7 +407,34 @@ struct RunnerCheck {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: root) }
+            let storageProbe = Runner()
+            let rawRoot = root.path.hasPrefix("/var/") ? "/private" + root.path : root.path
+            let broken = rawRoot + "/broken.mars"
+            let before = Data(repeating: 0x42, count: 4096)
+            try before.write(to: URL(fileURLWithPath: broken))
+            storageProbe.run(["db", broken, "personal", "timeline", "first", String(Int64.max)])
+            try await finish(storageProbe)
+            precondition(storageProbe.vaultIssue != nil && storageProbe.output.isEmpty)
+            let unchanged = try Data(contentsOf: URL(fileURLWithPath: broken))
+            precondition(unchanged == before)
+            let serial = storageProbe.runSerial
+            storageProbe.run(["db", broken, "personal", "sessions"])
+            precondition(!storageProbe.active && storageProbe.runSerial == serial)
+            storageProbe.retryVault()
+            storageProbe.run(["init", rawRoot + "/fresh.mars"])
+            try await finish(storageProbe)
+            storageProbe.run(["db", rawRoot + "/fresh.mars", "personal", "timeline", "first", String(Int64.max)])
+            try await finish(storageProbe)
+            precondition(storageProbe.vaultIssue == nil && storageProbe.output.isEmpty)
+            print("Vault failure stays out of chat and valid disposable vault reopens")
             try await checkImageStaging(runner, root: root)
+            let text = root.appendingPathComponent("notes.txt")
+            try Data("sample upload".utf8).write(to: text)
+            runner.stage([text])
+            try await finish(runner)
+            precondition(runner.uploadedFiles.last?.name == "notes.txt" && runner.copies.count == 1)
+            runner.clearAttachment()
+            precondition(runner.uploadedFiles.last?.name == "notes.txt")
             let samples = try sampleDocuments()
             let pdf = root.appendingPathComponent("review.pdf")
             try samples.pdf.write(to: pdf)
@@ -460,6 +534,12 @@ struct RunnerCheck {
         runner.run(["models", provider, "details"])
         try await finish(runner)
         precondition(runner.models == ["fixture"] && runner.modelInfo["fixture"]?.description == "Capabilities unknown")
+        let connections = Runner.connectedCatalogs(addresses: [], routes: [])
+        precondition(connections.contains { $0.route == provider && $0.models == ["fixture"] })
+        let reopenedCatalog = Runner()
+        reopenedCatalog.restoreModels(provider)
+        precondition(reopenedCatalog.canUseCatalog(provider) && reopenedCatalog.models == ["fixture"])
+        precondition(!reopenedCatalog.verifiedSelection(provider, "fixture")) // Catalog is not a chat test.
         runner.clearCatalog()
         precondition(runner.models.isEmpty && runner.modelInfo.isEmpty)
         runner.run(chat, input: "one")
@@ -817,19 +897,57 @@ extension RunnerCheck {
         runner.timeline = try! JSONDecoder().decode([Runner.TimelineMessage].self, from: Data(timeline.utf8))
     }
 
+    @MainActor static func checkThemeContrast() throws {
+        let name = "dev.mars.contrast." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: name)!
+        defer { prefs.removePersistentDomain(forName: name) }
+        let theme = MarsTheme(prefs: prefs)
+        func luminance(_ color: Color) -> Double {
+            let c = NSColor(color).usingColorSpace(.sRGB)!
+            func linear(_ v: CGFloat) -> Double {
+                let n = Double(v)
+                return n <= 0.04045 ? n / 12.92 : pow((n + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(c.redComponent) + 0.7152 * linear(c.greenComponent) + 0.0722 * linear(c.blueComponent)
+        }
+        func ratio(_ foreground: Color, _ surface: Color) -> Double {
+            let a = luminance(foreground), b = luminance(surface)
+            return (max(a,b) + 0.05) / (min(a,b) + 0.05)
+        }
+        var passed = true
+        for style in MarsTheme.Style.allCases {
+            theme.state = MarsTheme.State(style: style)
+            for dark in [false, true] {
+                NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+                    let surfaces = [theme.main, theme.sidebar, theme.composer, DesignTokens.selected, DesignTokens.well]
+                    let primary = surfaces.map { ratio(DesignTokens.primaryText, $0) }.min()!
+                    let secondary = surfaces.map { ratio(DesignTokens.secondaryText, $0) }.min()!
+                    let border = surfaces.map { ratio(DesignTokens.border, $0) }.min()!
+                    let accent = surfaces.map { ratio(theme.accent, $0) }.min()!
+                    print(String(format: "Theme %@ %@: primary %.2f secondary %.2f boundary %.2f accent %.2f", style.rawValue, dark ? "dark" : "light", primary, secondary, border, accent))
+                    passed = passed && primary >= 4.5 && secondary >= 4.5 && border >= 3 && accent >= 4.5
+                }
+            }
+        }
+        fflush(stdout)
+        guard passed else { throw NSError(domain: "MarsThemeContrast", code: 1) }
+    }
+
     @MainActor static func snapshots() async throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
-        let outDir = URL(fileURLWithPath: "target/step4")
+        let focused = CommandLine.arguments.contains("--ui-refresh-snapshots")
+        let outDir = URL(fileURLWithPath: focused ? "target/ui-refresh-screens" : "target/step4")
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         // Every screen x light/dark x 920x620/1280x840, offscreen (window is
         // never ordered front). Long variants additionally seed a long model
         // name so chip truncation is exercised at both sizes.
-        let sections = ["Chat", "Marsian", "Memory", "Images", "Projects", "Plugins", "Models"]
+        let sections = focused ? ["Chat", "Welcome", "SignIn", "Share"] :
+            ["Chat", "Welcome", "StorageRecovery", "Marsian", "Memory", "Files", "Projects", "Plugins", "Models"]
         for section in sections {
             for dark in [false, true] {
-                for (w, h) in [(920, 620), (1280, 840)] {
+                for (w, h) in (focused ? [(920, 620)] : [(920, 620), (1280, 840)]) {
                     Workspace.forcedSection = section
                     UserDefaults.standard.set("local", forKey: "lastProvider")
                     UserDefaults.standard.set(section == "Chat" ? "Ternary-Bonsai-2-9B-PTQ1_0-very-long-variant-name-for-truncation-check" : "", forKey: "lastModel")
@@ -840,7 +958,16 @@ extension RunnerCheck {
                     let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false
                     window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                    let view = NSHostingView(rootView: Workspace(home: root)
+                    let content: AnyView
+                    if section == "SignIn" {
+                        content = AnyView(AccountSignIn(account: MarsAccount.shared, onLocal: {})
+                            .background(DesignTokens.sidebar))
+                    } else if section == "Share" {
+                        content = AnyView(ShareChatSheet(messages: []).background(DesignTokens.sidebar))
+                    } else {
+                        content = AnyView(Workspace(home: root))
+                    }
+                    let view = NSHostingView(rootView: content
                         .environment(\.colorScheme, dark ? .dark : .light)
                         .frame(width: size.width, height: size.height))
                     window.contentView = view
@@ -963,6 +1090,7 @@ extension RunnerCheck {
         runner.stageImage(png)
         try await finish(runner)
         precondition(runner.stagedImages.count == 1 && runner.stagedImages[0].name == "direct.png")
+        precondition(runner.uploadedFiles.last?.name == "direct.png")
         precondition(runner.stagedImages[0].mime == "image/png" && runner.stagedImages[0].data == bytes)
         let notImage = root.appendingPathComponent("direct.txt")
         try Data("not an image".utf8).write(to: notImage)

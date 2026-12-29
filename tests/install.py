@@ -13,7 +13,8 @@ def fixture(root):
     # Never build recursively or touch the user's live applications.
     (root / "scripts/mac.sh").write_text("exit 0\n")
     (root / "assets").symlink_to(Path("assets").resolve())
-    (root / "target/Mars.app").symlink_to(Path("target/Mars.app").resolve())
+    source = Path(os.environ.get("MARS_BUILD_DIR", "target")).resolve() / "Mars.app"
+    (root / "target/Mars.app").symlink_to(source)
     ps = root / "bin/ps"
     ps.write_text('#!/bin/sh\necho "$TEST_LIVE"\n')
     ps.chmod(0o700)
@@ -44,8 +45,9 @@ exec /bin/mv "$@"
     legacy = root / "Applications/.mars-previous.app"
     prev = root / "Library/Application Support/Mars/Backups.noindex/Mars.app"
 
-    def install(live=None, fail="", ok=True):
+    def install(live=None, fail="", ok=True, build_dir=None):
         env = dict(os.environ, HOME=str(root), PATH=f"{root}/bin:{os.environ['PATH']}", MARS_LSREGISTER=str(register),
+                   MARS_BUILD_DIR=str(build_dir or root / "target"),
                    TEST_LIVE=str(live / "Contents/MacOS/Mars") if live else "", TEST_FAIL=fail)
         result = subprocess.run(["bash", "scripts/install.sh"], check=False, cwd=root, env=env,
                                 capture_output=True, timeout=20)
@@ -59,6 +61,9 @@ exec /bin/mv "$@"
 
     install()
     first = dest.stat().st_ino
+    for forbidden in (dest.parent, prev.parent):
+        install(build_dir=forbidden, ok=False)
+        assert dest.stat().st_ino == first
     install(live=dest, ok=False)
     assert dest.stat().st_ino == first
     dest.rename(old)

@@ -505,7 +505,7 @@ impl Store {
     fn open_once(path: &Path, key: &Key) -> Result<Self> {
         let db = connect(path, Some(key), true)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if matches!(version, 5 | 6) {
+        if (1..7).contains(&version) {
             validate(&db)?;
             Self::migrate(&db)?;
         } else if version != 7 {
@@ -573,6 +573,27 @@ fn live_journal_is_private_and_uncommitted_writes_roll_back() {
         ALTER TABLE agent_run DROP COLUMN estimated;
         ALTER TABLE agent_run DROP COLUMN instructions;
         PRAGMA user_version=5;",
+        )
+        .unwrap();
+    drop(store);
+    let store = Store::unlock(&path, &key).unwrap();
+    assert_eq!(validate(&store.0).unwrap(), 7);
+    assert_eq!(store.message("p", 1).unwrap(), marker);
+    // Older encrypted development vaults (before agent tables) were
+    // validated by backup/restore but rejected by ordinary unlock.
+    store
+        .0
+        .execute_batch(
+            "DROP TABLE automation_run;
+         DROP TABLE automation_rule;
+         DROP INDEX task_owner;
+         DROP TABLE agent_call;
+         DROP TABLE agent_step;
+         DROP TABLE agent_run;
+         DROP TABLE policy;
+         DROP TABLE automation;
+         DROP TABLE mcp_server;
+         PRAGMA user_version=4;",
         )
         .unwrap();
     drop(store);

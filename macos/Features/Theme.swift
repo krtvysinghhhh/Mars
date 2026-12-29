@@ -119,16 +119,29 @@ final class MarsTheme: ObservableObject {
         }
         return linear(16) * 0.2126 + linear(8) * 0.7152 + linear(0) * 0.0722
     }
-    func surface(_ value: UInt32, light: UInt32, dark: UInt32) -> Color {
+    private func surfacePair(_ value: UInt32, light: UInt32, dark: UInt32) -> (light: UInt32, dark: UInt32) {
         let level = Self.luminance(value)
-        return DesignTokens.adaptive(light: level >= 0.70 ? value : light, dark: level <= 0.05 ? value : dark)
+        return (level >= 0.70 ? value : light, level <= 0.05 ? value : dark)
+    }
+    func surface(_ value: UInt32, light: UInt32, dark: UInt32) -> Color {
+        let pair = surfacePair(value, light: light, dark: dark)
+        return DesignTokens.adaptive(light: pair.light, dark: pair.dark)
     }
     var main: Color { surface(palette.main, light: 0xFCFBFA, dark: 0x141313) }
     var sidebar: Color { surface(palette.sidebar, light: 0xF5F3F2, dark: 0x191819) }
     var composer: Color { surface(palette.composer, light: 0xF2F0F1, dark: 0x222124) }
     var accent: Color {
         let value = palette.accent, level = Self.luminance(value)
-        return DesignTokens.adaptive(light: level < 0.20 ? value : 0xA43655, dark: level > 0.26 ? value : 0xFA8DA2)
+        let surfaces = [surfacePair(palette.main, light: 0xFCFBFA, dark: 0x141313),
+                        surfacePair(palette.sidebar, light: 0xF5F3F2, dark: 0x191819),
+                        surfacePair(palette.composer, light: 0xF2F0F1, dark: 0x222124),
+                        (light: DesignTokens.selectedLight, dark: DesignTokens.selectedDark)]
+        let lightFloor = surfaces.map { Self.luminance($0.light) }.min()!
+        let darkCeiling = surfaces.map { Self.luminance($0.dark) }.max()!
+        // Accent is also used for text, so preserve a chosen hue only when it
+        // meets 4.5:1 against every resolved base and selected surface.
+        return DesignTokens.adaptive(light: (lightFloor + 0.05) / (level + 0.05) >= 4.5 ? value : 0xA43655,
+                                     dark: (level + 0.05) / (darkCeiling + 0.05) >= 4.5 ? value : 0xFA8DA2)
     }
     var text: Color { Color.primary.opacity(min(1, max(0.82, palette.contrast))) }
     var spacing: CGFloat { min(1.25, max(0.8, palette.density)) }
@@ -218,10 +231,12 @@ enum DesignTokens {
     static let well = adaptive(light: 0xFFFFFF, dark: 0x0E0E0E)
     static let elevated = sidebar
     static let hover = adaptive(light: 0xF1EDED, dark: 0x201F20)
-    static let selected = adaptive(light: 0xEBE7E7, dark: 0x2B2A2A)
-    // Control boundaries: >=3:1 against every surface (light 0x8E8A8F is
-    // 3.08:1 on sidebar-light; dark 0x737075 is 3.28:1 on composer-dark).
-    static let border = adaptive(light: 0x8E8A8F, dark: 0x737075, contrast: true)
+    static let selectedLight: UInt32 = 0xEBE7E7
+    static let selectedDark: UInt32 = 0x2B2A2A
+    static let selected = adaptive(light: selectedLight, dark: selectedDark)
+    // Essential boundaries have margin beyond 3:1 on the allowed base surface
+    // luminance range. Decorative message bubbles still use the quieter hairline.
+    static let border = adaptive(light: 0x77737A, dark: 0x918D93, contrast: true)
     // Decorative separators only (message bubbles): intentionally quieter.
     static let hairline = adaptive(light: 0xCBC6CD, dark: 0x514D53, contrast: true)
     static let primaryText = adaptive(light: 0x1C1B1C, dark: 0xE5E2E1)

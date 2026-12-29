@@ -115,13 +115,26 @@ class Vault(unittest.TestCase):
         self.assertEqual(self.db("automation-tick")["queued"], 1)
         board = self.db("automation-dashboard")
         repeat = next(r for r in board["schedules"] if r["id"] == "repeat")
-        self.assertGreater(repeat["due"], time.time() - 1)
+        run = next(r for r in board["runs"] if r["name"] == "repeat")
+        self.assertEqual(repeat["due"], run["due"] + 300)
+        self.assertLessEqual(run["due"], run["at"])
+        self.assertLess(run["at"], repeat["due"])
         self.assertEqual(repeat["due"] % 300, 0)
         self.db("automation-set", "repeat", "-", "0")
         self.assertEqual(self.db("automation-tick")["queued"], 0)
-        task = str(next(r for r in board["runs"] if r["name"] == "repeat")["task"])
-        self.assertTrue(self.db("finish", task, "cancelled", data="cancelled"))
-        self.assertEqual(self.db("automation-tick")["queued"], 0)
+        self.assertTrue(self.db("finish", str(run["task"]), "cancelled", data="cancelled"))
+        # A real clock can cross an interval boundary between CLI invocations.
+        # A later occurrence is valid; the same occurrence must never repeat.
+        queued = self.db("automation-tick")["queued"]
+        runs = [r for r in self.db("automation-dashboard")["runs"] if r["name"] == "repeat"]
+        self.assertIn(queued, (0, 1))
+        self.assertEqual(len(runs), 1 + queued)
+        self.assertEqual(runs[-1]["id"], run["id"])
+        if queued:
+            self.assertGreater(runs[0]["due"], run["due"])
+            self.assertEqual(runs[0]["due"] % 300, 0)
+            self.assertLessEqual(runs[0]["due"], runs[0]["at"])
+            self.assertLess(runs[0]["at"], runs[0]["due"] + 300)
         self.db("automation-create", "bad", "bad", "shell", "300", "0", "UTC",
                 "coalesce", "1", "true", data=MARK, fail=True)
 
