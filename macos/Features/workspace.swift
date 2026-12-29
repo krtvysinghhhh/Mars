@@ -182,6 +182,11 @@ struct Workspace: View {
     @ViewState var showGitActions = false
     @ViewState var showDoctor = false
     @ViewState var showEcosystemBridge = false
+    @ViewState var showPromptStash = false
+    @ViewState var showBtw = false
+    @ViewState var showBrowser = false
+    @ViewState var showMemoryCodeMode = false
+    @ViewState var showSiliconWizard = false
     @ViewState var showHandoff = false
     @ViewState var showSchedules = false
     @ViewState var showFileCommands = false
@@ -339,6 +344,26 @@ struct Workspace: View {
         .sheet(isPresented: $showDoctor) { DoctorAndResourceSheet(runner: discovery) }
         .sheet(isPresented: $showEcosystemBridge) {
             EcosystemBridgeSheet(runner: discovery, workspace: agentFolder)
+        }
+        .sheet(isPresented: $showPromptStash) {
+            PromptStashSheet(composerText: $input)
+        }
+        .sheet(isPresented: $showBtw) {
+            BtwSideChatSheet(runner: discovery, provider: provider, model: model)
+        }
+        .sheet(isPresented: $showBrowser) {
+            EmbeddedBrowserSheet()
+        }
+        .sheet(isPresented: $showMemoryCodeMode) {
+            MemoryAndCodeModeSheet(runner: discovery, workspace: agentFolder) { text in
+                input = input.isEmpty ? text : input + "\n\n" + text
+            }
+        }
+        .sheet(isPresented: $showSiliconWizard) {
+            AppleSiliconOnboardingSheet(
+                onOpenHub: { section = "Models" },
+                onOpenLocalServer: { showLocalServer = true }
+            )
         }
         .sheet(isPresented: $showSchedules) {
             ProjectSchedules(database: db, clock: false, composer: $input).id(db)
@@ -2142,6 +2167,11 @@ struct Workspace: View {
         Button("SKILL.md studio…") { showSkillsStudio = true }
         Button("Local API server & RAG…") { showLocalApiRag = true }
         Button("Harnesses, remote pairing & gateways…") { showEcosystemBridge = true }
+        Button("Prompt stash…") { showPromptStash = true }
+        Button("Side question (/btw)…") { showBtw = true }
+        Button("Memory files, Code Mode & web fetch…") { showMemoryCodeMode = true }
+        Button("Embedded browser preview…") { showBrowser = true }
+        Button("Apple Silicon setup & tray…") { showSiliconWizard = true }
         Button("Mars Doctor & resources…") { showDoctor = true }
         Button("Chat usage and pricing…") { showUsage = true }
         Button("Tasks and activity") { section = "Tasks" }
