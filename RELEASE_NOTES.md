@@ -1,36 +1,45 @@
-# Release notes — development builds (not a release)
+# Mars 0.2.0
 
-Mars is published only as draft-PR development builds. Nothing here is a signed
-or notarized release; see REMEDIATION_STATUS.md for gates.
+First integrated desktop release: the primary interface work and the
+secondary coding-workspace/account work combined into one build.
 
-## 0.1.0-dev — current development head (`d437fea`, 2026-12-25)
+## Highlights
 
-### Highlights
+- Text sizes Small / Medium / Large / Extra Large (Medium default), persisted
+  and applied across chat, sidebar, composer and settings.
+- Clean unboxed user messages; Return sends, Shift+Return for a new line;
+  uppercase model display in the composer (stored model IDs unchanged).
+- Fully aligned expanded/collapsed sidebar, borderless conversation search.
+- Local account profile with versioned `.marsbackup` and plain JSON
+  export/restore (no cloud sign-in required). Backups contain unencrypted
+  conversation text — SHA-256 checksums verify integrity only; they are not
+  encryption. Backups never include provider keys or Keychain items.
+- Coding workspace: projects/folders, context references, Plan/Build agent
+  modes with approvals, diff review, Git inspection, MCP and scheduling,
+  revocation-capable chat sharing via the optional identity service.
 
-- Obsidian Precision design system applied across workspaces, composer, Settings
-  (dark/light semantic tokens, 720 pt reading column, 680 pt composer).
-- Full conversation workflows: searchable history (FTS), pin/archive/rename,
-  branching/regeneration review, bounded timeline rendering (markdown, code,
-  tables, math; links rendered inert).
-- Providers: searchable model selector with favorites/recents, loopback ports
-  (`local:<port>`), explicit HTTPS gateways, Keychain-only credentials,
-  per-message network consent.
-- Local inference: GGUF folder discovery (canonical, no-follow), memory-aware
-  plan/select, one direct worker at a time, loopback server streaming.
-- Coding-adjacent tools: scoped file review, reviewed multi-file attachments,
-  save-new-only code export, editable project memory, task scheduling/priority
-  (execution intentionally disabled).
+## Signing
 
-### Known limitations
+This build is **ad-hoc signed** (no Developer ID identity was available).
+macOS Gatekeeper will warn on first launch ("unidentified developer" /
+cannot verify). Right-click → Open, or remove quarantine manually if you
+trust the source. It is published as a prerelease, not a notarized release.
 
-- Automatic task/agent execution, terminal, MCP/plugins: not implemented.
-- Slash commands, @-mentions, prompt history, image/PDF attachments: not implemented.
-- Qwen 35B shards on this machine are incomplete (part 1 of 2); Bonsai 9B requires
-  the existing patched llama-server runtime (stock llama.cpp rejects its tensors).
-- 60-minute soak and the final physical acceptance pass at this head are pending.
-- Ad-hoc signed development bundle only; Developer ID/notarization outstanding.
+Requires macOS 13.0 or later, Apple silicon (arm64).
 
-### Verification
+## Install
 
-See TEST_REPORT.md and PHYSICAL_ACCEPTANCE_REPORT.md for exact commands, counts
-and CI runs per head. PR #1 stays draft until explicit release approval.
+```sh
+brew tap krtvysinghhhh/mars
+brew install --cask krtvysinghhhh/mars/mars
+```
+
+Or download `Mars-0.2.0-arm64.zip`, unzip, and move `Mars.app` to
+Applications. Verify with `shasum -a 256 -c SHA256SUMS`.
+
+## Upgrade / rollback
+
+Upgrading with Homebrew (`brew upgrade --cask mars`) replaces only the app
+bundle; your vault, conversations, models and Keychain items are untouched.
+To roll back, reinstall the previous version from its GitHub release page
+or restore the previous app bundle you kept aside.

@@ -323,7 +323,7 @@ struct RunnerCheck {
             } catch { return true }
         }
         var bad = sampleConversations
-        bad.schema = 8
+        bad.schema = 9
         precondition(rejects(bad))
         bad = sampleConversations
         bad.projects = [.init(id: "../escape", name: "bad")]

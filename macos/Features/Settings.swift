@@ -191,7 +191,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 BrandMark(width: 48)
                 Text("Mars").font(.title3.weight(.semibold))
-                Text("Version 0.1.0-dev").foregroundColor(.secondary)
+                Text("Version 0.2.0").foregroundColor(.secondary)
                 Text("Native SwiftUI client · Rust helper").foregroundColor(.secondary)
                 Spacer()
             }

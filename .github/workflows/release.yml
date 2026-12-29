@@ -1,0 +1,92 @@
+name: Release Mars
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches Cargo version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          cargo_version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if [ "$tag" != "$cargo_version" ]; then
+            echo "Tag $tag does not match Cargo.toml version $cargo_version" >&2
+            exit 1
+          fi
+
+      - run: rustup toolchain install 1.88.0 --profile minimal --component rustfmt,clippy
+      - run: sh scripts/verify.sh
+        env:
+          RUSTUP_TOOLCHAIN: 1.88.0
+
+      - name: Build Mars.app
+        run: sh scripts/mac.sh
+        env:
+          RUSTUP_TOOLCHAIN: 1.88.0
+          # Optional: set MARS_SIGN_IDENTITY / Developer ID secrets for a
+          # notarized build. Without them the build is ad-hoc signed and
+          # published as a prerelease (Gatekeeper will warn on first launch).
+          MARS_SIGN_IDENTITY: ${{ secrets.MARS_SIGN_IDENTITY || '-' }}
+
+      - name: Package release archive
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          test -x target/Mars.app/Contents/MacOS/Mars
+          file target/Mars.app/Contents/MacOS/Mars
+          codesign --verify --strict --deep target/Mars.app || \
+            codesign --verify --strict target/Mars.app/Contents/MacOS/mars-core
+          ditto -c -k --sequesterRsrc --keepParent target/Mars.app "Mars-${version}-arm64.zip"
+          shasum -a 256 "Mars-${version}-arm64.zip" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [ -n "${{ secrets.MARS_SIGN_IDENTITY }}" ]; then
+            gh release create "$GITHUB_REF_NAME" \
+              --title "Mars $version" \
+              --notes-file RELEASE_NOTES.md \
+              "Mars-${version}-arm64.zip" SHA256SUMS
+          else
+            gh release create "$GITHUB_REF_NAME" --prerelease \
+              --title "Mars $version (ad-hoc signed development build)" \
+              --notes-file RELEASE_NOTES.md \
+              "Mars-${version}-arm64.zip" SHA256SUMS
+          fi
+
+      - name: Update Homebrew tap (requires TAP_TOKEN secret)
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::TAP_TOKEN secret not set; Homebrew cask not updated. See RELEASE.md."
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          sha="$(cut -d' ' -f1 SHA256SUMS)"
+          work="$(mktemp -d)"
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/krtvysinghhhh/homebrew-mars.git" "$work/tap"
+          sed -i '' -E "s/version \"[^\"]+\"/version \"${version}\"/; s/sha256 \"[0-9a-f]{64}\"/sha256 \"${sha}\"/" "$work/tap/Casks/mars.rb"
+          cd "$work/tap"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -am "mars ${version}"
+          git push
