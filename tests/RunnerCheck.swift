@@ -253,6 +253,10 @@ struct RunnerCheck {
         precondition(SpeechDictation.insert("  world ", into: "hello") == "hello world")
         precondition(SpeechDictation.insert("word", into: "Line\n") == "Line\nword")
         precondition(SpeechDictation.insert("! ", into: "Hello") == "Hello!")
+        let languages = ["ar-SA", "en-US", "en-IN"]
+        precondition(SpeechDictation.localeID(["en_IN"], available: languages) == "en-IN")
+        precondition(SpeechDictation.localeID(["ar-SA", "en-IN"], available: languages) == "ar-SA")
+        precondition(SpeechDictation.localeID(["xx"], available: languages) == "en-US")
         let recorder = SpeechDictation()
         recorder.transcript = "Discard me"
         recorder.cancel()

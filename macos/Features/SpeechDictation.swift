@@ -22,6 +22,19 @@ import SwiftUI
     private var generation = UUID()
     var busy: Bool { phase == .requesting || phase == .listening || phase == .finishing }
 
+    static func localeID(_ preferences: [String], available: [String]) -> String {
+        func tag(_ value: String) -> String {
+            value.split(separator: "@").first.map(String.init)?.replacingOccurrences(of: "_", with: "-").lowercased() ?? ""
+        }
+        for candidate in preferences where !candidate.isEmpty {
+            let key = tag(candidate)
+            if let exact = available.first(where: { tag($0) == key }) { return exact }
+            if let base = key.split(separator: "-").first,
+               let sibling = available.first(where: { tag($0).hasPrefix(String(base) + "-") }) { return sibling }
+        }
+        return available.first(where: { tag($0) == "en-us" }) ?? available.first ?? ""
+    }
+
     static func insert(_ fragment: String, into text: String) -> String {
         let clean = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return text }
@@ -162,7 +175,11 @@ private struct DictationPanel: View {
     @Binding var text: String
     @Environment(\.dismiss) private var dismiss
     @StateObject private var speech = SpeechDictation()
-    @AppStorage("mars.speech.locale") private var language = Locale.current.identifier
+    @AppStorage("mars.speech.locale.v2") private var preferredLanguage = ""
+    private var language: String {
+        SpeechDictation.localeID([preferredLanguage] + Locale.preferredLanguages + [Locale.current.identifier],
+                                 available: Self.languages)
+    }
     @ViewState private var vocabulary = ""
     private static let languages = SFSpeechRecognizer.supportedLocales().map(\.identifier).sorted()
     var body: some View {
@@ -173,7 +190,7 @@ private struct DictationPanel: View {
                 Spacer()
                 Button("Cancel") { speech.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Picker("Language", selection: $language) {
+            Picker("Language", selection: Binding(get: { language }, set: { preferredLanguage = $0 })) {
                 ForEach(Self.languages, id: \.self) { id in
                     Text(Locale.current.localizedString(forIdentifier: id) ?? id).tag(id)
                 }
@@ -202,9 +219,6 @@ private struct DictationPanel: View {
                     .disabled(speech.busy || speech.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }.padding(16).frame(width: 350)
-        .onAppear {
-            if !Self.languages.contains(language) { language = Self.languages.first(where: { $0.hasPrefix("en_US") }) ?? Self.languages.first ?? "" }
-        }
         .onDisappear { speech.cancel() }
     }
 }
@@ -223,7 +237,7 @@ private struct DictationPanel: View {
     func read(_ text: String, id: UUID) {
         stop()
         let item = AVSpeechUtterance(string: text)
-        let locale = UserDefaults.standard.string(forKey: "mars.speech.locale") ?? Locale.current.identifier
+        let locale = UserDefaults.standard.string(forKey: "mars.speech.locale.v2") ?? Locale.current.identifier
         item.voice = AVSpeechSynthesisVoice(language: locale.replacingOccurrences(of: "_", with: "-"))
         utterance = item
         current = id
