@@ -99,6 +99,7 @@ struct MarsianFiles: View {
     @ViewState private var create = false
     @ViewState private var review: ProjectFileResult?
     @ViewState private var commands = false
+    @ViewState private var inspectingSwift = false
     @ViewState private var gitChange: GitChange?
     @ViewState private var closing: UUID?
     @ViewState private var discard = false
@@ -217,6 +218,22 @@ struct MarsianFiles: View {
                     dismiss()
                 }.disabled(dirty || file.buffer.isEmpty || file.buffer.utf8.count > 65536)
                     .help("Attach this saved snapshot to the next prompt. Save all tabs first. Maximum 64 KiB.")
+                if file.path.lowercased().hasSuffix(".swift") {
+                    Button("Inspect Swift…") { inspectingSwift = true }
+                        .help("Inspect this buffer with the local Swift language server")
+                        .sheet(isPresented: $inspectingSwift) {
+                            SwiftInspection(source: file.buffer, writable: !readOnly, jump: { line in
+                                jump = line
+                                inspectingSwift = false
+                            }, replace: { newValue in
+                                guard !readOnly, !editor.active, selected == id,
+                                      value.wrappedValue.utf8.elementsEqual(file.buffer.utf8) else { return }
+                                value.wrappedValue = newValue
+                                inspectingSwift = false
+                                note = "Updated the draft. Review changes before saving."
+                            })
+                        }
+                }
                 if !readOnly { Button("Commands…") { commands = true }.disabled(file.dirty) }
                 Spacer()
                 if !readOnly {
