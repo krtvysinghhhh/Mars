@@ -97,7 +97,10 @@ struct HubChoice: Identifiable {
 extension HubFile {
     var standalone: Bool {
         let lower = name.lowercased()
-        return lower.hasSuffix(".gguf") && !lower.contains("mmproj") &&
+        let parts = Set(lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+        let companions: Set<String> = ["mtp", "dflash", "lora", "adapter", "draft", "patch", "ngram",
+                                       "projector", "mmproj", "imatrix", "tokenizer", "vocab", "controlvector"]
+        return parts.isDisjoint(with: companions) && lower.hasSuffix(".gguf") && !lower.contains("mmproj") &&
             lower.range(of: #"-[0-9]+-of-[0-9]+\.gguf$"#, options: .regularExpression) == nil
     }
     var downloadable: Bool {
@@ -176,13 +179,13 @@ struct HubDetailView: View {
             Text("Estimated fit at 4,096 tokens. Format and architecture still need validation.")
                 .font(.caption).foregroundColor(DesignTokens.secondaryText)
             Text("GGUF files").font(.headline)
-            if (detail.files ?? []).isEmpty {
-                Text("No downloadable GGUF variants. Try a quantized model.")
+            if !(detail.files ?? []).contains(where: \.standalone) {
+                Text("No standalone GGUF variants. Try a quantized model.")
                     .font(.callout).foregroundColor(DesignTokens.secondaryText)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(detail.files ?? []) { file in
+                    ForEach((detail.files ?? []).filter(\.standalone)) { file in
                         fileRow(file)
                         Divider()
                     }

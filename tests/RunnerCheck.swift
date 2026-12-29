@@ -266,6 +266,10 @@ struct RunnerCheck {
         let metadata = HubSidecar(url: "https://huggingface.co/a/b/resolve/main/model.gguf", sha256: digest,
                                   size: 128, repo: "a/b", file: "model.gguf")
         let sampleHub = try JSONDecoder().decode(HubDetail.self, from: Data(#"{"id":"a/b","files":[{"name":"x-00001-of-00002.gguf","size":240,"sha256":"\#(digest)"},{"name":"x-Q4_K_M.gguf","size":3200000000,"sha256":"\#(digest)"},{"name":"x-Q8.gguf","size":9000000000,"sha256":"\#(digest)"}]}"#.utf8))
+        for name in ["MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf", "mtp-RVN.gguf", "Qwen4-LoRA.gguf",
+                     "patch-unsloth/patch-all-5.gguf", "ngram/Qwen4-ngram-Q8_0.gguf", "mmproj-F16.gguf"] {
+            precondition(!HubFile(name: name, size: 1000, sha256: digest, paramsB: nil).downloadable)
+        }
         precondition(sampleHub.files?.first?.downloadable == false)
         precondition(sampleHub.suggested(memory: 8_000_000_000, disk: 30_000_000_000)?.name == "x-Q4_K_M.gguf")
         precondition(metadata.matches(digest) && !metadata.matches(String(repeating: "b", count: 64)))
