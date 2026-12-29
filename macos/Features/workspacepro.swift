@@ -131,6 +131,7 @@ struct EmbeddedBrowserSheet: View {
 
 /// Interactive macOS region SnapShot (`screencapture -i -c`) -> PNG data.
 enum ScreenSnapShotHelper {
+    @MainActor
     static func captureRegionToClipboard() -> Data? {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
