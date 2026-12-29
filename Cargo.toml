@@ -4,6 +4,7 @@
 name = "mars-core"
 version = "0.1.0-dev"
 edition = "2021"
+license = "MIT"
 publish = false
 
 [lib]
