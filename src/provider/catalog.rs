@@ -360,7 +360,9 @@ fn gemini_discovery_preserves_generation_models_across_sparse_pages() {
     assert_eq!(pages.add(Format::Gemini, last, &base), Ok(None));
     assert_eq!(pages.models.len(), 2);
     assert_eq!(pages.models["gemini-2.5-flash"]["input"], 1048576);
-    assert_eq!(pages.models["gemini-2.5-pro"], serde_json::json!({}));
+    assert_eq!(pages.models["gemini-2.5-pro"]["context"], 1_048_576);
+    assert_eq!(pages.models["gemini-2.5-pro"]["tools"], true);
+    assert_eq!(pages.models["gemini-2.5-pro"]["reasoning"], true);
     for id in pages.models.keys() {
         let route = Endpoint::named("gemini", id).unwrap();
         assert_eq!(
@@ -524,6 +526,7 @@ fn records(format: Format, body: &Value) -> Result<BTreeMap<String, Value>, Erro
                     }
                 }
             }
+            super::registry::enrich_metadata(id, &mut metadata);
             ids.entry(id.to_owned()).or_insert(Value::Object(metadata));
             if ids.len() > 1024 {
                 return Err(Error::Oversize);

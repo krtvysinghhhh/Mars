@@ -28,6 +28,25 @@ fn now() -> Result<i64, String> {
         .map_err(|_| "Clock error")?
         .as_secs() as i64)
 }
+fn read_piped_token() -> Result<Zeroizing<String>, String> {
+    let n = u16::from_be_bytes(*secret::<2>()?) as usize;
+    if !(1..=8192).contains(&n) {
+        return Err("Invalid credential length".into());
+    }
+    let mut token = Zeroizing::new(vec![0u8; n]);
+    io::stdin()
+        .read_exact(&mut token)
+        .map_err(|_| "Missing credential")?;
+    if !token.iter().all(u8::is_ascii_graphic) {
+        return Err("Invalid credential".into());
+    }
+    Ok(Zeroizing::new(
+        std::str::from_utf8(&token)
+            .map_err(|_| "Invalid credential")?
+            .to_owned(),
+    ))
+}
+
 fn credential(
     provider: &str,
     endpoint: &Endpoint,
@@ -37,22 +56,7 @@ fn credential(
         if endpoint.is_local() {
             return Err("Credentials forbidden for loopback".into());
         }
-        let n = u16::from_be_bytes(*secret::<2>()?) as usize;
-        if !(1..=8192).contains(&n) {
-            return Err("Invalid credential length".into());
-        }
-        let mut token = Zeroizing::new(vec![0u8; n]);
-        io::stdin()
-            .read_exact(&mut token)
-            .map_err(|_| "Missing credential")?;
-        if !token.iter().all(u8::is_ascii_graphic) {
-            return Err("Invalid credential".into());
-        }
-        return Ok(Zeroizing::new(
-            std::str::from_utf8(&token)
-                .map_err(|_| "Invalid credential")?
-                .to_owned(),
-        ));
+        return read_piped_token();
     }
     if provider.starts_with("https://") {
         return Err("Gateway requires an explicitly supplied credential".into());
@@ -62,6 +66,26 @@ fn credential(
     }
     Ok(Zeroizing::new(credential_env(provider, endpoint)?))
 }
+
+fn credential_ring(
+    provider: &str,
+    endpoint: &Endpoint,
+    piped: bool,
+    key_count: usize,
+) -> Result<mars_core::provider::failover::KeyRing, String> {
+    let primary = credential(provider, endpoint, piped)?;
+    if !piped || key_count <= 1 {
+        return Ok(mars_core::provider::failover::KeyRing::single(primary));
+    }
+    let mut keys = Vec::with_capacity(key_count);
+    keys.push(primary);
+    for _ in 1..key_count {
+        keys.push(read_piped_token()?);
+    }
+    mars_core::provider::failover::KeyRing::from_keys(keys)
+        .map_err(|_| "Invalid credential ring".into())
+}
+
 fn credential_env(provider: &str, endpoint: &Endpoint) -> Result<String, String> {
     Ok(if endpoint.is_local() {
         String::new()
@@ -96,9 +120,17 @@ fn input() -> Result<String, String> {
     }
     Ok(s)
 }
-fn usage_report(usage: mars_core::provider::Usage, plan: Option<&Plan>) {
+fn usage_report_ex(
+    usage: mars_core::provider::Usage,
+    plan: Option<&Plan>,
+    model_used: Option<&str>,
+    key_index: Option<usize>,
+) {
     if env::args().nth(1).as_deref() == Some("--native")
-        && (usage != Default::default() || plan.is_some())
+        && (usage != Default::default()
+            || plan.is_some()
+            || model_used.is_some()
+            || key_index.is_some_and(|i| i > 0))
     {
         let mut report = serde_json::Map::new();
         if usage != Default::default() {
@@ -107,6 +139,12 @@ fn usage_report(usage: mars_core::provider::Usage, plan: Option<&Plan>) {
             report.insert("total".into(), json!(usage.total));
             report.insert("cache_read".into(), json!(usage.cache_read));
             report.insert("cache_write".into(), json!(usage.cache_write));
+        }
+        if let Some(model) = model_used {
+            report.insert("model_used".into(), json!(model));
+        }
+        if let Some(idx) = key_index.filter(|i| *i > 0) {
+            report.insert("key_index".into(), json!(idx));
         }
         if let Some(plan) = plan {
             // Preserve the v2 text-only estimate, reporting additional costs separately.
@@ -198,6 +236,10 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
     let native = args == ["--native"];
     let mut effort: Option<String> = None;
     let mut limits: Option<Limits> = None;
+    let mut samplers: Option<mars_core::provider::registry::SamplerParams> = None;
+    let mut fallback_raw: Option<String> = None;
+    let mut key_count = 1usize;
+    let mut keys_seen = false;
     let mut image_count = 0usize;
     let mut images_seen = false;
     let mut framed = false;
@@ -230,6 +272,30 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                         limits = Some(
                             Limits::parse(value).map_err(|_| "Invalid model limits".to_string())?,
                         );
+                        args.remove(2);
+                    } else if let Some(value) = flag.strip_prefix("--samplers=") {
+                        if samplers.is_some() {
+                            return Err("Duplicate option".into());
+                        }
+                        samplers = Some(
+                            mars_core::provider::registry::SamplerParams::parse(value)
+                                .map_err(|_| "Invalid sampling parameters".to_string())?,
+                        );
+                        args.remove(2);
+                    } else if let Some(value) = flag.strip_prefix("--fallback=") {
+                        if fallback_raw.replace(value.to_owned()).is_some() {
+                            return Err("Duplicate option".into());
+                        }
+                        args.remove(2);
+                    } else if let Some(value) = flag.strip_prefix("--keys=") {
+                        if keys_seen {
+                            return Err("Duplicate option".into());
+                        }
+                        keys_seen = true;
+                        key_count = value.parse().map_err(|_| "Invalid key count".to_string())?;
+                        if !(1..=mars_core::provider::failover::MAX_KEY_RING).contains(&key_count) {
+                            return Err("Invalid key count".into());
+                        }
                         args.remove(2);
                     } else if let Some(value) = flag.strip_prefix("--images=") {
                         if images_seen {
@@ -265,9 +331,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 rest
             };
             if rest.first().is_some_and(|s| s == "--token") {
-                if effort.is_some()
-                    && (destination != "openrouter" || rest.get(1).is_some_and(|s| s == "models"))
-                {
+                if effort.is_some() && rest.get(1).is_some_and(|s| s == "models") {
                     return Err("Unsupported reasoning option".into());
                 }
                 let route = match rest.get(1).map(String::as_str) {
@@ -279,8 +343,15 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 if destination.is_empty() || route != Some(destination) {
                     return Err("Credential destination mismatch".into());
                 }
-            } else if !destination.is_empty() || effort.is_some() {
+            } else if !destination.is_empty() || key_count > 1 {
                 return Err("Missing route credential".into());
+            } else if effort.is_some()
+                && !matches!(
+                    rest.first().map(String::as_str),
+                    Some("chat" | "ask" | "agent")
+                )
+            {
+                return Err("Unsupported reasoning option".into());
             }
             versioned = true;
             args.drain(..2);
@@ -293,8 +364,13 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         if image_count > 0 && !matches!(operation, Some("chat" | "ask")) {
             return Err("Images are only supported for chat and ask".into());
         }
-        if limits.is_some() && !matches!(operation, Some("chat" | "ask" | "agent")) {
+        if (limits.is_some() || samplers.is_some())
+            && !matches!(operation, Some("chat" | "ask" | "agent"))
+        {
             return Err("Limits are only supported for chat, ask and agent".into());
+        }
+        if fallback_raw.is_some() && !matches!(operation, Some("chat" | "ask")) {
+            return Err("Fallback models are only supported for chat and ask".into());
         }
         match operation {
             Some(
@@ -303,9 +379,9 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             Some(
                 "models" | "ask" | "download" | "preview" | "attachments" | "attachment" | "image"
                 | "document" | "gguf-select" | "local-catalog" | "gguf-plan" | "providers"
-                | "hub-search" | "hub-model" | "hub-compat" | "plugin-validate" | "plugin-test"
-                | "plugin-install" | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove"
-                | "plugin-rollback",
+                | "catalog-sync" | "model-registry" | "hub-search" | "hub-model" | "hub-compat"
+                | "plugin-validate" | "plugin-test" | "plugin-install" | "plugin-list"
+                | "plugin-run" | "plugin-set" | "plugin-remove" | "plugin-rollback",
             ) if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
@@ -418,8 +494,14 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             let endpoint = Endpoint::named(provider, model)
                 .and_then(|ep| ep.with_effort(effort.as_deref()))
                 .map_err(|_| "Unknown destination or reasoning option")?
-                .with_limits(limits);
-            let key = credential(provider, &endpoint, piped)?;
+                .with_limits(limits.clone())
+                .with_samplers(samplers.clone());
+            let fallbacks = match fallback_raw.as_deref() {
+                Some(raw) => mars_core::provider::failover::parse_same_provider_fallbacks(provider, raw)
+                    .map_err(|_| "Invalid fallback model list")?,
+                None => Vec::new(),
+            };
+            let ring = credential_ring(provider, &endpoint, piped, key_count)?;
             let (request, images) = if framed {
                 framed_prompt(image_count)?
             } else {
@@ -441,37 +523,85 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             let mut last = std::time::Instant::now();
             let mut out = io::stdout().lock();
             let mut failed = false;
-            let result = endpoint.stream_metered_parts(
-                model,
-                &key,
-                mars_core::provider::Content {
-                    prompt: &request,
-                    history: &history,
-                    images: &images,
-                },
-                &cancel,
-                |delta| {
-                    if answer.len() + delta.len() > 1048576 {
-                        failed = true;
-                        cancel.store(true, std::sync::atomic::Ordering::Release);
-                        return;
+            let mut models_to_try: Vec<String> = Vec::with_capacity(1 + fallbacks.len());
+            models_to_try.push((*model).to_owned());
+            for target in fallbacks {
+                if target.model != *model {
+                    models_to_try.push(target.model);
+                }
+            }
+            let mut active_model = (*model).to_owned();
+            let mut used_key_index = 0usize;
+            let mut result: Result<(mars_core::provider::Usage, Option<Plan>), mars_core::provider::Error> =
+                Err(mars_core::provider::Error::Invalid);
+            let emitted_any = std::cell::Cell::new(false);
+            for (model_idx, candidate_model) in models_to_try.iter().enumerate() {
+                let candidate_ep = if model_idx == 0 {
+                    endpoint.with_limits_ref(limits.clone())
+                } else {
+                    Endpoint::named(provider, candidate_model)
+                        .and_then(|ep| ep.with_effort(effort.as_deref()))
+                        .map_err(|_| "Unknown destination or reasoning option")?
+                        .with_limits(limits.clone())
+                        .with_samplers(samplers.clone())
+                };
+                let attempt = mars_core::provider::failover::run_with_key_ring(
+                    &ring,
+                    || emitted_any.get(),
+                    |k| {
+                        candidate_ep.stream_metered_parts(
+                            candidate_model,
+                            k,
+                            mars_core::provider::Content {
+                                prompt: &request,
+                                history: &history,
+                                images: &images,
+                            },
+                            &cancel,
+                            |delta| {
+                                if answer.len() + delta.len() > 1048576 {
+                                    failed = true;
+                                    cancel.store(true, std::sync::atomic::Ordering::Release);
+                                    return;
+                                }
+                                let first = answer.is_empty();
+                                emitted_any.set(true);
+                                answer.push_str(delta);
+                                if first || last.elapsed() >= std::time::Duration::from_millis(500) {
+                                    if !matches!(db.checkpoint(p, s, turn, &answer), Ok(true)) {
+                                        failed = true;
+                                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                                        return;
+                                    }
+                                    last = std::time::Instant::now();
+                                }
+                                if !output(&mut out, delta) {
+                                    failed = true;
+                                    cancel.store(true, std::sync::atomic::Ordering::Release)
+                                }
+                            },
+                        )
+                    },
+                );
+                match attempt {
+                    Ok((metered, k_idx)) => {
+                        active_model = candidate_model.clone();
+                        used_key_index = k_idx;
+                        result = Ok(metered);
+                        break;
                     }
-                    let first = answer.is_empty();
-                    answer.push_str(delta);
-                    if first || last.elapsed() >= std::time::Duration::from_millis(500) {
-                        if !matches!(db.checkpoint(p, s, turn, &answer), Ok(true)) {
-                            failed = true;
-                            cancel.store(true, std::sync::atomic::Ordering::Release);
-                            return;
+                    Err(err) => {
+                        let can_failover = model_idx + 1 < models_to_try.len()
+                            && answer.is_empty()
+                            && !failed
+                            && mars_core::provider::failover::should_failover_model(&err);
+                        result = Err(err);
+                        if !can_failover {
+                            break;
                         }
-                        last = std::time::Instant::now();
                     }
-                    if !output(&mut out, delta) {
-                        failed = true;
-                        cancel.store(true, std::sync::atomic::Ordering::Release)
-                    }
-                },
-            );
+                }
+            }
             if !db
                 .checkpoint(p, s, turn, &answer)
                 .map_err(|e| e.to_string())?
@@ -485,7 +615,8 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             }
             db.close_turn(p, s, Some(turn), true)
                 .map_err(|e| e.to_string())?;
-            usage_report(usage, plan.as_ref());
+            let model_used = (active_model != *model).then_some(active_model.as_str());
+            usage_report_ex(usage, plan.as_ref(), model_used, Some(used_key_index));
         }
 
         #[cfg(unix)]
@@ -596,6 +727,12 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             );
         }
         ["providers"] => println!("{}", mars_core::provider::provider_manifest()),
+        ["model-registry"] => println!("{}", mars_core::provider::registry::bundled_summary()),
+        ["catalog-sync", dir] => {
+            let status = mars_core::provider::registry::sync_models_dev(dir.as_ref())
+                .map_err(|e| failure(e, "models", false))?;
+            println!("{status}");
+        }
         ["models","opencode","public"] if !piped=>{
             let ids=Endpoint::public_opencode_ids().map_err(|e|failure(e,"models",false))?;
             println!("{}",json!(ids));
@@ -620,8 +757,14 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             let endpoint = Endpoint::named(provider, model)
                 .and_then(|ep| ep.with_effort(effort.as_deref()))
                 .map_err(|_| "Invalid provider or model")?
-                .with_limits(limits);
-            let key = credential(provider, &endpoint, piped)?;
+                .with_limits(limits.clone())
+                .with_samplers(samplers.clone());
+            let fallbacks = match fallback_raw.as_deref() {
+                Some(raw) => mars_core::provider::failover::parse_same_provider_fallbacks(provider, raw)
+                    .map_err(|_| "Invalid fallback model list")?,
+                None => Vec::new(),
+            };
+            let ring = credential_ring(provider, &endpoint, piped, key_count)?;
             let (request, images) = if framed {
                 framed_prompt(image_count)?
             } else {
@@ -630,24 +773,71 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             endpoint.preflight(&request,&images).map_err(|e|failure(e,"ask",false))?;
             let cancel = AtomicBool::new(false);
             let mut out = io::stdout().lock();
-            let (usage, plan) = endpoint
-                .stream_metered_parts(
-                    model,
-                    &key,
-                    mars_core::provider::Content {
-                        prompt: &request,
-                        history: &[],
-                        images: &images,
+            let emitted = std::cell::Cell::new(false);
+            let mut models_to_try: Vec<String> = Vec::with_capacity(1 + fallbacks.len());
+            models_to_try.push((*model).to_owned());
+            for target in fallbacks {
+                if target.model != *model {
+                    models_to_try.push(target.model);
+                }
+            }
+            let mut active_model = (*model).to_owned();
+            let mut used_key_index = 0usize;
+            let mut result: Result<(mars_core::provider::Usage, Option<Plan>), mars_core::provider::Error> =
+                Err(mars_core::provider::Error::Invalid);
+            for (model_idx, candidate_model) in models_to_try.iter().enumerate() {
+                let candidate_ep = if model_idx == 0 {
+                    endpoint.with_limits_ref(limits.clone())
+                } else {
+                    Endpoint::named(provider, candidate_model)
+                        .and_then(|ep| ep.with_effort(effort.as_deref()))
+                        .map_err(|_| "Invalid provider or model")?
+                        .with_limits(limits.clone())
+                        .with_samplers(samplers.clone())
+                };
+                let attempt = mars_core::provider::failover::run_with_key_ring(
+                    &ring,
+                    || emitted.get(),
+                    |k| {
+                        candidate_ep.stream_metered_parts(
+                            candidate_model,
+                            k,
+                            mars_core::provider::Content {
+                                prompt: &request,
+                                history: &[],
+                                images: &images,
+                            },
+                            &cancel,
+                            |s| {
+                                emitted.set(true);
+                                if !output(&mut out, s) {
+                                    cancel.store(true, std::sync::atomic::Ordering::Release)
+                                }
+                            },
+                        )
                     },
-                    &cancel,
-                    |s| {
-                        if !output(&mut out, s) {
-                            cancel.store(true, std::sync::atomic::Ordering::Release)
+                );
+                match attempt {
+                    Ok((metered, k_idx)) => {
+                        active_model = candidate_model.clone();
+                        used_key_index = k_idx;
+                        result = Ok(metered);
+                        break;
+                    }
+                    Err(err) => {
+                        let can_failover = model_idx + 1 < models_to_try.len()
+                            && !emitted.get()
+                            && mars_core::provider::failover::should_failover_model(&err);
+                        result = Err(err);
+                        if !can_failover {
+                            break;
                         }
-                    },
-                )
-                .map_err(|e| failure(e, "ask", false))?;
-            usage_report(usage, plan.as_ref());
+                    }
+                }
+            }
+            let (usage, plan) = result.map_err(|e| failure(e, "ask", false))?;
+            let model_used = (active_model != *model).then_some(active_model.as_str());
+            usage_report_ex(usage, plan.as_ref(), model_used, Some(used_key_index));
             // Only the terminal CLI adds its own line ending. Swift consumes raw deltas.
             if !native {
                 writeln!(out).map_err(|e| e.to_string())?;
@@ -661,7 +851,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             let build = || -> Result<Endpoint, String> {
                 Endpoint::named(provider, model)
                     .and_then(|ep| ep.with_effort(effort.as_deref()))
-                    .map(|ep| ep.with_limits(limits.clone()))
+                    .map(|ep| ep.with_limits(limits.clone()).with_samplers(samplers.clone()))
                     .map_err(|_| "Unknown destination or reasoning option".to_string())
             };
             if *sub == "runs" && rest.is_empty() {

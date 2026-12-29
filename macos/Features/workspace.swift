@@ -174,6 +174,7 @@ struct Workspace: View {
     @ViewState var restoring: Runner.Activity?
     // A folder chosen in another project or window is never implicit consent.
     @ViewState var showUsage = false
+    @ViewState var showSamplers = false
     @ViewState var showHandoff = false
     @ViewState var showSchedules = false
     @ViewState var showFileCommands = false
@@ -304,6 +305,7 @@ struct Workspace: View {
         }
         .sheet(isPresented: $reviewFiles) { fileReview }
         .sheet(isPresented: $showUsage) { UsagePanel(runner: runner, project: project) }
+        .sheet(isPresented: $showSamplers) { SamplingSettingsSheet() }
         .sheet(isPresented: $showSchedules) {
             ProjectSchedules(database: db, clock: false, composer: $input).id(db)
         }
@@ -2098,6 +2100,7 @@ struct Workspace: View {
         }
         Button("Project automation…") { showSchedules = true }
             .disabled(runner.active || !vaultExists || runner.vaultIssue != nil || db == marsianDB)
+        Button("Sampling parameters…") { showSamplers = true }
         Button("Chat usage and pricing…") { showUsage = true }
         Button("Tasks and activity") { section = "Tasks" }
         Button("Load timeline") { loadTimeline() }

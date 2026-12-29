@@ -389,7 +389,7 @@ enum ComposerModel {
         return words.count > 4 ? short + "…" : short
     }
     static func efforts(route: String, advertised: [String]?) -> [String] {
-        guard route == "openrouter", let advertised else { return [] }
+        guard !route.isEmpty, let advertised else { return [] }
         return ["none", "minimal", "low", "medium", "high", "xhigh", "max"].filter { advertised.contains($0) }
     }
 }
