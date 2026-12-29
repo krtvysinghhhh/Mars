@@ -273,6 +273,7 @@ static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 mod catalog;
 mod complete;
 pub mod failover;
+pub mod oauth;
 pub mod registry;
 mod responses;
 
@@ -1829,11 +1830,20 @@ fn payload_agent(
                             } else {
                                 json!(text)
                             };
-                            items.push(json!({
+                            let mut msg = json!({
                                 "role": "assistant",
                                 "content": content,
                                 "tool_calls": calls
-                            }));
+                            });
+                            let lower_model = model.to_ascii_lowercase();
+                            if lower_model.contains("deepseek-reasoner")
+                                || lower_model.contains("deepseek-r1")
+                                || lower_model.contains("kimi-k")
+                                || lower_model.contains("mimo")
+                            {
+                                msg["reasoning_content"] = json!(" ");
+                            }
+                            items.push(msg);
                         }
                     }
                     TurnMessage::ToolResults(results) => {
