@@ -1,15 +1,13 @@
 # Audit report — Mars at `d437fea` (2026-12-25)
 
-Scope: repository state, build health, tests, security-relevant paths, performance
-evidence and documentation accuracy. Method: source inspection plus executed
-commands on the physical M2; no GUI automation this session until the consolidated
-final pass. Prior physical evidence (2026-12-24) is cited where it exists.
+This audit covered build health, security-sensitive paths, tests, performance
+measurements and documentation at `d437fea`. Checks ran on an M2 Mac. UI
+observations came from 24 December and did not cover the later changes.
 
 ## Repository state
 
-- Branch `dev/headless-core`, clean tree at takeover after fast-forward
-  `88aac6b → d437fea` (2 Codex commits). No stashes. No Codex process was modifying
-  the tree (only the ChatGPT/Codex desktop app itself was running).
+- Branch `dev/headless-core` advanced from `88aac6b` to `d437fea` by fast-forward.
+  The working tree was clean and the stash was empty.
 - PR #1 remains a draft. CI for `d437fea`: Ubuntu passed on both runs; macOS jobs
   were still queued at audit time (GitHub arm64 capacity delays are common; two
   earlier cancellations at `558a368` never acquired a runner and passed on rerun).
@@ -31,17 +29,17 @@ directory-alias rejection, GGUF plan/select, second-worker refusal, vault verify
 ## Defects found in this audit
 
 1. **Documentation duplication**: `FEATURE_PARITY.md` (2026-12-24, v2.6.7 ref
-   `e78283a`) and `OPENCODE_PARITY_MATRIX.md` (Codex, upstream `990ce89a`) overlap.
+   `e78283a`) and `OPENCODE_PARITY_MATRIX.md` (upstream `990ce89a`) overlap.
    Disposition: keep both, cross-referenced; the latter is canonical for capability
    detail, the former for the release-tag snapshot. No code impact.
 2. **Missing handoff/design docs**: HANDOFF.md, DESIGN_PARITY_MATRIX.md,
-   AUDIT_REPORT.md and RELEASE_NOTES.md did not exist. Created this session.
+   AUDIT_REPORT.md and RELEASE_NOTES.md were added during the audit.
 3. **Spec deviations** (documented, not silently "fixed"): window default/min sizes
    and inspector width differ from the Stitch spec; no airgap toggle (per-message
    network consent instead); no divider double-click reset. See DESIGN_PARITY_MATRIX.md.
-4. **Known inherited defect, reproduced 2026-12-24 and queued-fixed**: timeline load
+4. **Timeline refresh**: timeline load
    dropped while a helper was active. Fix (`pendingTimeline`) is in `e921b4d`;
-   physical recheck at HEAD is part of the final pass.
+   the fix still needed a desktop retest at the time of the audit.
 5. **Open by design/disabled**: automatic task execution, agent registry, terminal,
    MCP/plugins — controls that exist are wired to real (non-executing) operations;
    nothing is simulated.

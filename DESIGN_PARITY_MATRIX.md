@@ -23,7 +23,7 @@ MARS logo without template tinting.
 | 5 | New conversation + @ autocomplete | Empty state + composer; file attach with review; Tools menu | partial | `@` mention popover and `/` commands not implemented (see OPENCODE_PARITY_MATRIX.md) |
 | 6 | Long conversation (markdown/math/tables/code) | Bounded `MessageBlock` renderer, LazyVStack, jump-to-latest | implemented | Verified physically 2026-12-24 on earlier build; recheck at HEAD in final pass |
 | 7 | Onboarding / provider setup | Onboarding sheet (Private storage + Provider setup), key-prefix hint, Keychain save | partial | No endpoint auto-detection beyond prefix hint + gateway field; no discovered-model pricing rows |
-| 8 | Global search + command palette (⌘K) | Cmd+K sheet (sections/actions), ⌘F sidebar FTS search | implemented | Palette verified physically 2026-12-24; fuzzy filtering added by Codex, recheck pending |
+| 8 | Global search + command palette (⌘K) | Cmd+K sheet (sections/actions), ⌘F sidebar FTS search | implemented | Palette tested on 2026-12-24. Fuzzy filtering was added later and needs a separate test. |
 | 9 | Searchable model selector (local/MLX) | Model chip popover: search field, provider sections, favorites/recents, custom ID, loopback ports | implemented | Physical recheck at HEAD pending |
 | 10 | Local model discovery + downloads | Settings → Local models folder scan (canonical paths), Downloads workspace, GGUF plan/select | partial | Download progress exists for the download op; no in-app model store |
 | 11 | Agentic coding + tool approval | Code workspace: scoped preview, reviewed export (save-new-only), approval dialogs for attachments/removal | partial | No in-place patch application, terminal, or agent executor (deliberately disabled) |

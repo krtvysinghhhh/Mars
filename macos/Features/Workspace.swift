@@ -116,7 +116,6 @@ struct Workspace: View {
     @ViewState var chosenDownload: HubChoice?
     @ViewState var hubResults: [HubSummary] = []
     @ViewState var hubDetail: HubDetail?
-    @ViewState var hubCompatText = ""
     @ViewState var hubPending = ""
     @ViewState var modelTab = "Discover"
     @ViewState var planningModel = ""

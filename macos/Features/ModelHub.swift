@@ -33,8 +33,6 @@ extension Workspace {
             case "detail":
                 hubDetail = try? JSONDecoder().decode(HubDetail.self, from: Data(hubRunner.output.utf8))
                 if let id = hubDetail?.id { variants[id] = hubDetail }
-            case "compat":
-                hubCompatText = hubRunner.output
             default: break
             }
             hubPending = ""
@@ -151,17 +149,7 @@ extension Workspace {
         if let cached = variants[id] { hubDetail = hubDetail?.id == id ? nil : cached; return }
         hubPending = "detail"
         hubDetail = nil
-        hubCompatText = ""
         hubRunner.run(["hub-model", id])
-    }
-
-    func checkCompat(_ file: HubFile) {
-        guard let size = file.size else { return }
-        let memory = ProcessInfo.processInfo.physicalMemory
-        let available = (try? FileManager.default.attributesOfFileSystem(forPath: home.path))?[.systemFreeSize] as? NSNumber
-        hubPending = "compat"
-        hubRunner.run(["hub-compat", String(size), String(memory),
-                       String(available?.uint64Value ?? 0), "4096"])
     }
 
     func startDownload(_ file: HubFile, detail: HubDetail) {
