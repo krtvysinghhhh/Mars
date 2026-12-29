@@ -1,179 +1,199 @@
 <p align="center">
-  <img src="assets/brand/mars-logo-master.png" alt="MARS" width="128">
+  <img src="assets/brand/mars-logo-master.png" alt="Mars app icon" width="112" height="112">
 </p>
 
 <h1 align="center">Mars</h1>
 
 <p align="center">
-  A native, local-first AI workspace for Apple Silicon.
+  A native macOS workspace for local models, cloud chat and coding on Apple silicon.
 </p>
 
 <p align="center">
-  <a href="https://github.com/krtvysinghhhh/Mars/actions/workflows/core.yml"><img src="https://github.com/krtvysinghhhh/Mars/actions/workflows/core.yml/badge.svg?branch=dev%2Fheadless-core" alt="Headless checks"></a>
-  <a href="https://github.com/krtvysinghhhh/Mars/pull/1"><img src="https://img.shields.io/badge/development-dev%2Fheadless--core-2f3a4a" alt="Active development branch"></a>
-  <img src="https://img.shields.io/badge/platform-macOS%20(Apple%20Silicon)-555555" alt="Platform">
-  <img src="https://img.shields.io/badge/status-in%20development-7a5c2e" alt="Status">
+  <a href="https://github.com/krtvysinghhhh/Mars/releases/tag/v0.2.0"><img alt="Preview 0.2.0" src="https://img.shields.io/badge/preview-0.2.0-d97745"></a>
+  <img alt="macOS 13 and later" src="https://img.shields.io/badge/macOS-13%2B-343842">
+  <img alt="Apple silicon" src="https://img.shields.io/badge/Apple_silicon-arm64-343842">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-287760"></a>
 </p>
 
-## Overview
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#first-conversation">First conversation</a> ·
+  <a href="#coding-with-marsian">Marsian</a> ·
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="#privacy-and-backups">Privacy</a>
+</p>
 
-Mars is an offline-first AI workspace built around a Rust core and a native SwiftUI interface. The project is designed for private, project-scoped work on Apple Silicon: local model execution, explicit cloud routing, encrypted local history, and a small native surface instead of an Electron shell.
+Mars keeps conversations, files and reusable instructions together by project.
+Run a model on your Mac or choose a cloud provider for a conversation. When
+working on code, you can attach selected context, inspect a proposed change
+and review the diff before it reaches your project.
 
-## Current status
+> **Which version should I use?** Homebrew and the ZIP install the
+> [0.2.0 preview](https://github.com/krtvysinghhhh/Mars/releases/tag/v0.2.0).
+> The [desktop branch](https://github.com/krtvysinghhhh/Mars/tree/release/mars-desktop-integration)
+> includes newer features such as model fit indicators in search, the interactive
+> terminal, dictation and Swift inspection. [Build from source](#build-from-source)
+> to try those features.
 
-The `main` branch contains the initial storage prototype and engineering specification. Active development and verification evidence are on [`dev/headless-core`](https://github.com/krtvysinghhhh/Mars/tree/dev/headless-core), tracked in [PR #1](https://github.com/krtvysinghhhh/Mars/pull/1). This is not a release-ready distribution.
+## Install
 
-## What is implemented on `dev/headless-core`
+Requires an Apple silicon Mac running macOS 13 Ventura or later. Local model
+memory and disk requirements vary by model, quantization and context length.
 
-| Area | Status | Notes |
-| --- | --- | --- |
-| Rust core library and CLI | Implemented | Storage, provider routing, local inference planning, context budgeting, attachment handling. |
-| Native SwiftUI/AppKit macOS app | Implemented (development build) | Native workspace with project sidebar, conversation view, settings, and command/menu actions. |
-| Encrypted local storage | Implemented | SQLCipher-backed vault with migration, verification, backup, restore, and export flows. |
-| Project-scoped conversations | Implemented | Separate projects/sessions, history, drafts, recovery, and explicit deletion/export. |
-| Local inference | Implemented (experimental) | GGUF/llama.cpp, optional offline MLX via an installed `mlx-lm` environment, explicit port selection, streaming and cancellation. |
-| Cloud provider routing | Implemented (experimental) | Explicit provider selection, Keychain-stored credentials, bounded catalog checks, no automatic fallback. |
-| Streaming and cancellation | Implemented | Streamed responses with stop/cancel and draft recovery paths. |
-| Image input | Implemented (gated) | Vision/OCR and direct image-input paths are present; availability depends on model/provider support. |
-| Memory and task records | Implemented (development) | Project-scoped memory, task review, and literal research over stored documents. |
-| MCP / sandboxed agent execution | Partial | Read-only child tasks, reviewed writes, sandboxed macOS filters and project MCP settings. MCP OAuth and live server acceptance remain open. |
+### Homebrew
 
-## Open acceptance gates
-
-- Physical Apple Silicon end-to-end acceptance (native conversation, cancellation/history/recovery/switching/multi-window, accessibility).
-- Live cloud-provider verification through the native composer.
-- Aggregate non-inference memory validation under active workload. The historical 43 MB idle physical footprint does not establish a 100 MB active-workload target.
-- Signed/notarized release packaging.
-
-## Architecture
-
-```mermaid
-flowchart LR
-    UI[SwiftUI macOS app] -->|framed JSON over stdio| Core[mars-core CLI / worker]
-    Core --> Store[(SQLCipher vault)]
-    Core --> Policy[Credential and routing policy]
-    Core --> Local[Local llama.cpp / GGUF or MLX worker]
-    Core --> Cloud[Explicit cloud provider APIs]
-    Core --> Attach[Reviewed text / image / PDF extraction]
-    Store --> Projects[Projects, sessions, messages, drafts, memory]
-```
-
-The native app owns presentation and user intent. The Rust core owns storage, routing, provider requests, local runtime planning, and safety checks. The two layers communicate through a bounded local protocol.
-
-## Technology stack
-
-- Rust 1.88 for the core library, CLI, storage, routing, and provider/runtime logic.
-- SwiftUI and AppKit for the native macOS interface.
-- SQLCipher (bundled) for encrypted local storage.
-- llama.cpp-compatible local inference paths for GGUF models.
-- Python 3 for development checks and measurement scripts.
-
-## Build and verify
-
-Requirements: Rust (rustfmt + clippy), Python 3 with SQLite FTS5, a C toolchain. Linux bundled-SQLCipher builds also require OpenSSL development headers/libcrypto.
+Mars ships as a [Homebrew cask](https://github.com/krtvysinghhhh/homebrew-mars/blob/main/Casks/mars.rb)
+for the desktop application. Use the fully qualified name to select the Mars tap.
 
 ```sh
-git clone --branch dev/headless-core https://github.com/krtvysinghhhh/Mars.git
+brew tap krtvysinghhhh/mars
+brew install --cask krtvysinghhhh/mars/mars
+open -a Mars
+```
+
+<details>
+<summary>Check the version, upgrade or uninstall</summary>
+
+Inspect the package and its installation path.
+
+```sh
+brew info --cask krtvysinghhhh/mars/mars
+```
+
+Quit Mars before upgrading.
+
+```sh
+brew update
+brew upgrade --cask krtvysinghhhh/mars/mars
+```
+
+To remove the application while keeping your local data, run this separately.
+
+```sh
+brew uninstall --cask krtvysinghhhh/mars/mars
+```
+
+</details>
+
+### Manual installation
+
+1. Download [Mars-0.2.0-arm64.zip](https://github.com/krtvysinghhhh/Mars/releases/download/v0.2.0/Mars-0.2.0-arm64.zip) and [SHA256SUMS](https://github.com/krtvysinghhhh/Mars/releases/download/v0.2.0/SHA256SUMS) into the same folder.
+2. In Terminal, open that folder and run the command below. Continue only if the ZIP reports `OK`.
+3. Unzip the archive and move `Mars.app` into Applications.
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
+The preview is **ad-hoc signed and has not been notarized by Apple**. macOS
+may block the first launch. Check the release source and checksum before
+deciding whether to open it. Avoid installing a second copy if you already
+manage Mars with Homebrew.
+
+## First conversation
+
+| To use | Start here |
+| --- | --- |
+| A local server | Start your model in Ollama, LM Studio or a compatible local server. Open Chat, select the matching connection and choose a loaded model. |
+| A GGUF file | Open **Models → Discover**, search for a model and inspect its variants. Confirm the file size and license before downloading. Select the file in **Installed** and configure a compatible local runtime. |
+| A cloud model | Open the model picker in Chat, choose a provider, save its API key and select a model. Provider charges may apply. |
+
+Try a short prompt such as *Explain how a Swift actor protects mutable state.*
+Press **Return** to send or **Shift–Return** for a new line. Use **Stop** to
+interrupt a response. A model appearing in the catalog only confirms discovery.
+A successful reply verifies the connection.
+
+### Choosing a local model
+
+On the desktop branch, each supported search result suggests a specific GGUF
+file. Select the repository name to compare other variants. Mars checks the
+published size against disk space and estimates memory use for a 4,096-token
+context, including a runtime reserve.
+
+| Indicator | Meaning |
+| --- | --- |
+| ✓ Recommended or likely fits | The estimated footprint leaves memory available for macOS and other apps. |
+| ✕ Limited headroom or too large | Try a smaller model or a lower-bit quantization. |
+| ✕ Not enough disk | Free space or choose a smaller download. |
+| ? Unknown | Mars lacks enough information to estimate fit. |
+
+Fit is an estimate. The runtime must also support the model architecture.
+Downloaded weights have their own licenses. See [model compatibility](MODEL_COMPATIBILITY.md)
+and the [provider matrix](PROVIDER_MATRIX.md).
+
+## Coding with Marsian
+
+A typical workflow on the desktop branch starts with a question about a
+trusted folder and ends with a reviewed change.
+
+1. Open **Marsian**, choose a project folder and select a model with tool support.
+2. Start in **Plan** to investigate the project. Use `/files` or `/find` to locate relevant code.
+3. Put `@file:src/main.rs` on its own line to preview that file before including it.
+4. Switch to **Build** when ready to make changes. Review tool requests and inspect file diffs before approving.
+5. Use `/changes` to inspect staged and working changes. Run your tests in **Terminal**.
+
+Press **⌘K** in Marsian for the command palette. Use `/sessions` to find a
+conversation, `/library` to reuse a prompt or assistant, and `/compact` to
+prepare an editable summary of the loaded messages.
+
+The Git inspector is read-only. Swift inspection uses local SourceKit on one
+editor buffer. Interactive terminals run with your account permissions.
+Agent tools cannot type into those shells.
+
+## Privacy and backups
+
+- Mars stores private history in a SQLCipher vault and uses macOS Keychain for credentials. Keep the corresponding vault key available when planning recovery.
+- Local inference can work offline once the model and runtime are installed. Catalog searches, downloads, cloud inference and configured remote tools use the network.
+- Review attachments, previous messages and project instructions before sending them to a cloud provider.
+- **Account exports can contain unencrypted conversation text.** Protect exported files separately. A checksum detects changes but does not encrypt the contents.
+
+Read the [storage guide](PRIVATE_STORAGE.md), [backup format](https://github.com/krtvysinghhhh/Mars/blob/release/mars-desktop-integration/BACKUP_FORMAT.md)
+and [security policy](SECURITY.md) before moving data between Macs.
+
+## Build from source
+
+Use an Apple silicon Mac with Xcode and its command-line tools, Rust with
+Cargo, rustfmt and Clippy, and Python 3 with SQLite FTS5 support.
+
+```sh
+git clone --branch release/mars-desktop-integration https://github.com/krtvysinghhhh/Mars.git
 cd Mars
-sh scripts/verify.sh
-```
-
-Run a local CLI smoke flow on a disposable database:
-
-```sh
-bin=target/release/mars-core
-db=$(mktemp -d)/demo.sqlite
-"$bin" db "$db" demo create first
-printf 'Which model is loaded?' | "$bin" db "$db" demo append first user
-"$bin" db "$db" demo history first
-"$bin" db "$db" demo find model
-```
-
-macOS development app (requires Xcode and Rust 1.88):
-
-```sh
 sh scripts/mac.sh
 open target/Mars.app
 ```
 
-The macOS script creates an ad hoc signed local development app. Use disposable data until you have reviewed the storage and recovery behavior for your environment.
+To install a source build in `~/Applications`, quit Mars and run
+`bash scripts/install.sh`. The installer rebuilds and verifies the app and
+keeps the previous user installation in
+`~/Library/Application Support/Mars/Backups.noindex/Mars.app`.
 
-## Quick start (storage prototype on `main`)
+### Architecture and verification
 
-The original storage prototype requires Python 3.9+ with SQLite FTS5.
+| Component | Responsibility |
+| --- | --- |
+| [macos](https://github.com/krtvysinghhhh/Mars/tree/release/mars-desktop-integration/macos) | SwiftUI and AppKit interface, editor, terminal, speech and Keychain integration |
+| [src](https://github.com/krtvysinghhhh/Mars/tree/release/mars-desktop-integration/src) | Rust core, encrypted storage, provider requests, model downloads and workspace permissions |
+| [tests](https://github.com/krtvysinghhhh/Mars/tree/release/mars-desktop-integration/tests) | Rust, Python and Swift tests using disposable projects and local provider fixtures |
+
+Run the core checks from the repository root.
 
 ```sh
-python3 tests/storage.py -v
-python3 tests/storage.py bench
+sh scripts/verify.sh
 ```
 
-The benchmark uses a fresh temporary WAL database with 100,000 short synthetic messages and measures warm query behavior. It excludes rendering, inference, startup, and full client memory.
-
-## Supported platforms
-
-| Platform | Status |
-| --- | --- |
-| macOS (Apple Silicon) | Primary development target. Native app build is validated in CI; physical device acceptance remains open. |
-| macOS (Intel) | Not a verified target. |
-| Linux | Rust core checks run in CI; native SwiftUI app is macOS-only. |
-| Windows | Not supported. |
-
-## Configuration
-
-- Local models: managed outside Mars. Point the app/CLI at a trusted local OpenAI-compatible server or a trusted `llama.cpp` binary and GGUF file.
-- Cloud providers: credentials are provided explicitly (environment variables for CLI, Keychain flow in the macOS app). No automatic cloud fallback.
-- Storage: the development app stores data under `~/Library/Application Support/MarsDevelopment/` and uses a separate encrypted vault.
-- Network: configure trusted providers, MCP endpoints and local loopback addresses explicitly.
-
-## Performance and evidence
-
-Measured evidence is recorded in this branch (`PERFORMANCE_REPORT.md`, `TEST_REPORT.md`, `reports/`). The repository includes Linux query benchmarks, encrypted-search measurements, and RSS probes for selected workflows.
-
-- The 100,000-message SQLite benchmark on `main` measures warm database query time only.
-- Application memory and model inference memory are separate concerns. Model weights and inference runtime memory are not counted as "small app memory".
-- No claim is made that the aggregate non-inference 100 MB target has been achieved under active workload.
-
-## Security and privacy
-
-- Local-first by default; cloud requests require explicit configuration and action.
-- Credentials are intended to be stored in macOS Keychain in the native app flow; CLI uses explicit environment variables.
-- Encrypted vault data requires the corresponding device key; backup files alone are not sufficient for recovery on another Mac.
-- Model output and attachment contents are treated as untrusted data, not instructions.
-- See [SECURITY_REPORT.md](SECURITY_REPORT.md), [PRIVATE_STORAGE.md](PRIVATE_STORAGE.md), and [DEPENDENCY_AUDIT.md](DEPENDENCY_AUDIT.md).
-
-## Known limitations
-
-- No signed, notarized, or release-ready macOS distribution artifact is published.
-- Physical Apple Silicon acceptance (end-to-end native app soak, live cloud verification, accessibility pass) is not complete.
-- Local GGUF/llama.cpp workflows require trusted binaries/models and sufficient device memory.
-- No software license has been selected for this repository yet.
-
-## Roadmap
-
-Near-term work is tracked in [PR #1](https://github.com/krtvysinghhhh/Mars/pull/1) and the development-branch reports. Priorities include physical Mac acceptance, provider verification, memory measurement under active use, and release packaging discipline.
-
-## Documentation
-
-- [Development branch](https://github.com/krtvysinghhhh/Mars/tree/dev/headless-core)
-- [PR #1: development workspace](https://github.com/krtvysinghhhh/Mars/pull/1)
-- [Engineering specification](SPEC.md)
-- [Architecture](ARCHITECTURE.md)
-- [Native app architecture](NATIVE_APP_ARCHITECTURE.md)
-- [Development](DEVELOPMENT.md)
-- [Private storage](PRIVATE_STORAGE.md)
-- [Model compatibility](MODEL_COMPATIBILITY.md)
-- [Provider matrix](PROVIDER_MATRIX.md)
-- [Test report](TEST_REPORT.md)
-- [Performance report](PERFORMANCE_REPORT.md)
-- [Security report](SECURITY_REPORT.md)
-- [Remediation/status](REMEDIATION_STATUS.md)
-- [Release guide](RELEASE_GUIDE.md)
-- [Roadmap / handoff](HANDOFF.md)
+The macOS build script also runs native integration tests. See the
+[architecture](ARCHITECTURE.md), [development guide](DEVELOPMENT.md),
+[test report](TEST_REPORT.md) and [performance measurements](PERFORMANCE_REPORT.md).
 
 ## Contributing
 
-The project is in active development. If you open an issue or PR, include the branch/commit, reproduction steps, and exact verification commands or logs. Do not include secrets, private keys, or personal data.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+For desktop changes, target `release/mars-desktop-integration`. Include the
+macOS version, chip, memory, steps to reproduce and the checks you ran.
+Remove credentials, private paths and conversation contents from logs.
+Report vulnerabilities through the [security policy](SECURITY.md).
 
 ## License
 
-No license has been selected yet. All rights are reserved by default until a license is added.
+Mars is available under the [MIT License](LICENSE). Third-party dependencies
+and model weights remain subject to their respective licenses.
