@@ -2,7 +2,7 @@
 
 ## Current shape
 
-- One SwiftUI app (`macos/Mars.swift`, compiled directly by `scripts/mac.sh`; there is no Xcode project).
+- One SwiftUI app (`macos/mars.swift`, compiled directly by `scripts/mac.sh`; there is no Xcode project).
 - Each action launches the sibling Rust `mars-core` helper with an empty environment.
   Framed requests carry a JSON argv header (≤65,536 bytes), the 32-byte vault key when the
   operation is storage-backed, and at most one provider credential (≤8,192 bytes) when the

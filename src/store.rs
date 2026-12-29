@@ -568,7 +568,7 @@ impl Store {
 
 impl Store {
     /// Secret-free conversation snapshot for a local account backup.
-    /// Mirrored by `macos/Features/LocalAccount.swift` and BACKUP_FORMAT.md.
+    /// Mirrored by `macos/Features/localaccount.swift` and BACKUP_FORMAT.md.
     pub fn account_export(&self) -> Result<serde_json::Value, String> {
         use serde_json::{json, Map, Value};
         let fail = |_| "Could not read conversations for backup.".to_string();

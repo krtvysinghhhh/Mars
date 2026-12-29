@@ -1,6 +1,6 @@
 # Memory audit — native slice
 
-Method: source inspection of `macos/Mars.swift` and `src/`. No Instruments trace exists yet;
+Method: source inspection of `macos/mars.swift` and `src/`. No Instruments trace exists yet;
 numbers below are structural facts, not measurements. Physical gates are listed at the end.
 
 ## Retention risks found
