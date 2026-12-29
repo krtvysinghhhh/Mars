@@ -736,8 +736,9 @@ struct Workspace: View {
                 settingsAccess(compact: true).padding(2)
             } else {
                 HStack(alignment: .center, spacing: 6) {
-                    profileAccess(compact: false)
+                    profileAccess(compact: false).frame(maxWidth: .infinity, alignment: .leading)
                     SidebarCompactButton(title: "Settings", symbol: "gearshape") { section = "Settings" }
+                        .frame(width: SidebarMetrics.iconColumn)
                 }
             }
         }
