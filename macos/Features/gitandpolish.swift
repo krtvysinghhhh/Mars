@@ -47,9 +47,43 @@ struct GitActionsSheet: View {
     @ViewState private var commitMessage = ""
     @ViewState private var newBranch = ""
     @ViewState private var allowDefaultBranch = false
-    @ViewState private var splitDiff = false
+    @ViewState private var showSplitDiff = false
     @ViewState private var commentText = ""
     @ViewState private var status = ""
+
+    private struct GitFileRow: Identifiable {
+        let id: String
+        let code: String
+        let path: String
+        let staged: Bool
+        let unstaged: Bool
+        let untracked: Bool
+    }
+
+    private var parsedFiles: [GitFileRow] {
+        guard let data = runner.output.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let arr = obj["files"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { row in
+            guard let path = row["path"] as? String else { return nil }
+            let code = row["code"] as? String ?? "??"
+            return GitFileRow(
+                id: code + "|" + path,
+                code: code,
+                path: path,
+                staged: row["staged"] as? Bool ?? false,
+                unstaged: row["unstaged"] as? Bool ?? false,
+                untracked: row["untracked"] as? Bool ?? (code == "??")
+            )
+        }
+    }
+
+    private var parsedDiffText: String {
+        guard let data = runner.output.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let diff = obj["diff"] as? String else { return runner.output }
+        return diff
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -64,12 +98,36 @@ struct GitActionsSheet: View {
             HStack(spacing: 8) {
                 Button("Status") { runner.run(["git-status", workspace]) }.disabled(workspace.isEmpty || runner.active)
                 Button("Diff HEAD") { runner.run(["git-diff", workspace]) }.disabled(workspace.isEmpty || runner.active)
-                Toggle("Split view", isOn: $splitDiff).toggleStyle(.switch).controlSize(.small)
+                Button("Split Diff…") { showSplitDiff = true }
+                    .disabled(parsedDiffText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Spacer()
                 Button("Push") {
                     runner.run(["git-push", workspace])
                     status = "Pushing current branch to origin…"
                 }.disabled(workspace.isEmpty || runner.active)
+            }
+
+            if !parsedFiles.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(parsedFiles) { file in
+                            HStack(spacing: 8) {
+                                Text(file.code).font(.system(.caption, design: .monospaced)).frame(width: 24)
+                                Text(file.path).font(.caption).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                if file.staged {
+                                    Button("Unstage") { runner.run(["git-unstage", workspace, file.path]) }
+                                        .controlSize(.small).disabled(runner.active)
+                                }
+                                if file.unstaged || file.untracked {
+                                    Button("Stage") { runner.run(["git-stage", workspace, file.path]) }
+                                        .controlSize(.small).disabled(runner.active)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }.frame(maxHeight: 130)
             }
 
             HStack {
@@ -82,8 +140,8 @@ struct GitActionsSheet: View {
 
             HStack {
                 TextField("Commit message…", text: $commitMessage).textFieldStyle(.roundedBorder)
-                Toggle("Allow main", isOn: $allowDefaultBranch).controlSize(.small)
-                Button("Stage & Commit") {
+                Toggle("Allow default branch", isOn: $allowDefaultBranch).controlSize(.small)
+                Button("Commit staged") {
                     runner.run(["git-commit", workspace, allowDefaultBranch ? "1" : "0"], input: commitMessage)
                     commitMessage = ""
                 }.buttonStyle(.borderedProminent).disabled(workspace.isEmpty || commitMessage.isEmpty || runner.active)
@@ -110,12 +168,17 @@ struct GitActionsSheet: View {
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(height: 190)
+            }.frame(height: 170)
         }
         .padding(20)
-        .frame(width: 620)
+        .frame(width: 660)
         .onAppear {
             if !workspace.isEmpty && !runner.active { runner.run(["git-status", workspace]) }
+        }
+        .sheet(isPresented: $showSplitDiff) {
+            SplitDiffSheet(diffText: parsedDiffText) { lineComment in
+                onAddComment?(lineComment)
+            }
         }
     }
 }
