@@ -412,6 +412,54 @@ fn parse(format: Format, data: &[u8]) -> Result<BTreeMap<String, Value>, Error> 
     records(format, &body)
 }
 
+/// Filter out specialized non-chat models (embeddings, image/video/audio
+/// generation, live/realtime, computer-use, research agents, TTS, moderation)
+/// that reject ordinary text chat requests with HTTP 400.
+pub fn is_chat_compatible(format: Format, id: &str) -> bool {
+    let name = id.to_ascii_lowercase();
+    if format == Format::Gemini {
+        const BLOCKED_GEMINI: &[&str] = &[
+            "antigravity",
+            "deep-research",
+            "computer-use",
+            "robotics",
+            "live-",
+            "native-audio",
+            "image",
+            "imagen",
+            "veo",
+            "tts",
+            "embedding",
+            "aqa",
+            "learnlm",
+        ];
+        if BLOCKED_GEMINI.iter().any(|needle| name.contains(needle)) {
+            return false;
+        }
+    }
+    const BLOCKED_PREFIXES: &[&str] = &[
+        "text-embedding-",
+        "embedding-",
+        "whisper-",
+        "dall-e-",
+        "gpt-image-",
+        "tts-",
+        "omni-moderation-",
+        "text-moderation-",
+        "sora-",
+        "gpt-realtime",
+        "gpt-4o-realtime",
+        "gpt-4o-audio",
+    ];
+    if BLOCKED_PREFIXES.iter().any(|p| name.starts_with(p)) {
+        return false;
+    }
+    if name.contains("rerank") || (name.contains("embed") && !name.contains("chat")) {
+        return false;
+    }
+    true
+}
+
 fn records(format: Format, body: &Value) -> Result<BTreeMap<String, Value>, Error> {
     let gemini = format == Format::Gemini;
     let rows = body[if gemini { "models" } else { "data" }]
@@ -448,6 +496,9 @@ fn records(format: Format, body: &Value) -> Result<BTreeMap<String, Value>, Erro
                 None => continue,
             }
         };
+        if !is_chat_compatible(format, id) {
+            continue;
+        }
         if Endpoint::named(if gemini { "gemini" } else { "openai" }, id).is_ok() {
             // Do not forward arbitrary descriptions, URLs or nested account data.
             let mut metadata = serde_json::Map::new();
@@ -622,4 +673,31 @@ fn claude_capabilities_are_explicit_and_protocol_scoped() {
         parse(Format::Chat, data).unwrap()["one"],
         serde_json::json!({})
     );
+}
+
+#[test]
+fn filters_specialized_non_chat_models() {
+    let gemini = br#"{"models":[
+        {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+        {"name":"models/antigravity-preview-05-2026","supportedGenerationMethods":["generateContent"]},
+        {"name":"models/deep-research-preview-04-2026","supportedGenerationMethods":["generateContent"]},
+        {"name":"models/gemini-2.5-flash-preview-tts","supportedGenerationMethods":["generateContent"]},
+        {"name":"models/imagen-3.0-generate-002","supportedGenerationMethods":["generateContent"]}
+    ]}"#;
+    let parsed_gemini = parse(Format::Gemini, gemini).unwrap();
+    assert_eq!(
+        parsed_gemini.into_keys().collect::<Vec<_>>(),
+        ["gemini-2.5-flash"]
+    );
+
+    let openai = br#"{"data":[
+        {"id":"gpt-4o"},
+        {"id":"text-embedding-3-small"},
+        {"id":"whisper-1"},
+        {"id":"dall-e-3"},
+        {"id":"tts-1"},
+        {"id":"omni-moderation-latest"}
+    ]}"#;
+    let parsed_openai = parse(Format::Chat, openai).unwrap();
+    assert_eq!(parsed_openai.into_keys().collect::<Vec<_>>(), ["gpt-4o"]);
 }
