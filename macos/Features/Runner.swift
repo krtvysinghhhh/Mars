@@ -818,8 +818,25 @@ final class Runner: ObservableObject {
         let send = Pipe()
         let receive = Pipe()
         process.executableURL = executable
-        process.environment = [:]
         let op = args.first ?? ""
+        var environment = [String:String]()
+        if op == "chat", UserDefaults.standard.object(forKey: "mars.chat.learn") as? Bool ?? true {
+            environment["MARS_LEARN"] = "1"
+        }
+        if ["ask","chat"].contains(op), args.indices.contains(modelIndex), args[modelIndex-1] == "gguf" {
+            guard !localModel.isEmpty, FileManager.default.fileExists(atPath:localModel) else {
+                errorText = "Local model missing. Choose a downloaded model again."
+                return
+            }
+            guard !ChatModels.engine.isEmpty else {
+                errorText = "Install llama.cpp with brew install llama.cpp, then retry."
+                return
+            }
+            environment["MARS_GGUF"] = localModel
+            environment["MARS_LLAMA"] = ChatModels.engine
+            environment["MARS_RAM"] = String(ProcessInfo.processInfo.physicalMemory)
+        }
+        process.environment = environment
         if op == "db", let operation = args.dropFirst(3).first,
            operation.hasPrefix("mcp-") || operation == "agent-settings" || operation.hasPrefix("policy-") {
             agentStatus = ""
@@ -839,7 +856,8 @@ final class Runner: ObservableObject {
         let selecting = op == "gguf-select"
         if op == "local-catalog" { catalog = nil }
         if selecting { localModel = "" }
-        if localWorker && Self.directWorker != nil {
+        let usesLocalMemory = localWorker || environment["MARS_GGUF"] != nil
+        if usesLocalMemory && Self.directWorker != nil {
             output = "A local model is running in another window. Stop it or wait for completion."
             return
         }
@@ -982,8 +1000,8 @@ final class Runner: ObservableObject {
             process.standardError = diagnostics
         }
         do { try process.run() } catch { output = error.localizedDescription; return }
-        if localWorker { Self.directWorker = process }
-        let pressure = localWorker ?
+        if usesLocalMemory { Self.directWorker = process }
+        let pressure = usesLocalMemory ?
             DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main) : nil
         pressure?.setEventHandler { [weak self, weak process] in
             guard let self, let process, self.worker === process else { return }

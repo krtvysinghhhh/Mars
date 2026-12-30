@@ -201,7 +201,9 @@ struct Workspace: View {
     @ViewState var confirmForget = false
     @ViewState var consent: Runner.CloudConsent?
     @ViewState var folder = ""
-    @ViewState var localExecutable = ""
+    @AppStorage("mars.chat.hidden") var hiddenChats = ""
+    @AppStorage("mars.chat.default") var preferredChat = ""
+    @ViewState var localExecutable = ChatModels.engine
     @ViewState var mlxPython = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".local/share/uv/tools/mlx-lm/bin/python").path
     @ViewState var mlxFolder = ""
@@ -209,7 +211,7 @@ struct Workspace: View {
     @ViewState var requestMetal = false
     @ViewState var confirmLocal = false
     var local: [String] {
-        ["local", "ollama", "lmstudio"] + (provider.hasPrefix("local:") ? [provider] : [])
+        ["local", "ollama", "lmstudio", "gguf"] + (provider.hasPrefix("local:") ? [provider] : [])
     }
     func selectProvider(_ name: String, modelID: String = "") {
         guard !runner.active else { return }
@@ -258,6 +260,7 @@ struct Workspace: View {
     }
     var body: some View {
         workspaceSplit
+        .marsFocus()
         .frame(minWidth: 920, minHeight: 620)
         .modifier(HiddenWindowTitle())
         .foregroundColor(theme.text)
@@ -282,6 +285,9 @@ struct Workspace: View {
             if remote.contains(provider) { model = pendingAccountModel ?? "" }
             pendingAccountModel = nil
             mode = mode == .history ? .prompt : mode
+        }
+        .onChange(of: downloadRunner.runSerial) { _ in
+            if !downloadRunner.active { downloadingModel = ""; modelsRevision += 1 }
         }
         .onChange(of: showModelPopover) { open in
             if !open {
@@ -581,6 +587,9 @@ struct Workspace: View {
         }
 
         .onAppear {
+            #if !MARS_RUNNER_TEST
+            chooseDefaultChat()
+            #endif
             #if MARS_RUNNER_TEST
             if CommandLine.arguments.contains("--footprint") {
                 RunnerCheck.mountedRunner = runner
@@ -1266,6 +1275,10 @@ struct Workspace: View {
     }
     func selectConnected(_ catalog: Runner.ConnectedCatalog, _ id: String) {
         guard !discovery.active, !runner.active else { return }
+        if catalog.route == "gguf" {
+            if let path = chatFiles[id] { useFile(path) }
+            return
+        }
         destination = catalog.route
         discovery.slot = catalog.slot
         discovery.restoreModels(catalog.route)
@@ -1284,16 +1297,18 @@ struct Workspace: View {
                     providerFilter = ""
                     discovery.clearCatalog()
                     discovery.errorText = ""
-                }.buttonStyle(.borderedProminent)
+                }.buttonStyle(.bordered)
             }
-            if connectedCatalogs.isEmpty {
-                Text("No verified model catalogs yet. Connect a provider or a local server.")
+            let groups = visibleCatalogs
+            if groups.isEmpty {
+                Text("No visible chat models. Check Settings → Chat models or download a model.")
                     .font(.callout).foregroundColor(DesignTokens.secondaryText)
             } else {
                 TextField("Search connected models", text: $modelFilter).textFieldStyle(.roundedBorder)
+                    .focused($modelFilterFocused).onAppear { modelFilterFocused = true }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 5) {
-                        ForEach(connectedCatalogs) { catalog in
+                        ForEach(groups) { catalog in
                             let matches = catalog.models.filter {
                                 modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter) ||
                                     ModelRoute.display(catalog.route).localizedCaseInsensitiveContains(modelFilter)
@@ -1305,7 +1320,7 @@ struct Workspace: View {
                                 ForEach(matches, id: \.self) { id in
                                     Button { selectConnected(catalog, id) } label: {
                                         HStack {
-                                            Text(verbatim: id).lineLimit(1).truncationMode(.middle)
+                                            Text(verbatim: id.uppercased()).lineLimit(1).truncationMode(.middle)
                                             Spacer()
                                             if catalog.route == provider && catalog.slot == runner.slot && id == model {
                                                 Image(systemName: "checkmark")
@@ -1328,7 +1343,7 @@ struct Workspace: View {
                 Text("Keychain could not list every saved account. Connect to check missing accounts.")
                     .font(.caption).foregroundColor(DesignTokens.secondaryText)
             }
-            Text("Catalog connection does not guarantee chat access.").font(.caption).foregroundColor(DesignTokens.secondaryText)
+            Text("Choose visible models and a default in Settings → Chat models.").font(.caption).foregroundColor(DesignTokens.secondaryText)
         }
     }
     var modelPopover: some View {
@@ -1707,7 +1722,7 @@ struct Workspace: View {
                 Text(runner.generation == .starting ? "Waiting for response…" :
                      (runner.generation == .cancelling ? "Stopping…" : "Receiving response…")).font(.caption)
             }
-            if !runner.errorText.isEmpty && !Runner.isVaultFailure(runner.errorText) {
+            if !runner.errorText.isEmpty && !Runner.isVaultFailure(runner.errorText) && !runner.draftAvailable {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: runner.providerFailure?.kind == "tool_blocked" ? "lock.shield.fill" : "exclamationmark.triangle.fill")
                         .accessibilityHidden(true)
@@ -1768,8 +1783,8 @@ struct Workspace: View {
                          reasoningLevels: ComposerModel.efforts(route: provider, advertised: runner.canUseCatalog(provider) ? runner.modelInfo[model]?.efforts : nil),
                          reasoningEffort: $runner.reasoningEffort,
                          showModels: $showModelPopover, verified: runner.verifiedSelection(provider, model),
-                         listed: runner.canUseCatalog(provider) && runner.models.contains(model),
-                         connection: { modelPopover }, tools: { toolsMenuContent })
+                         listed: provider == "gguf" || runner.canUseCatalog(provider) && runner.models.contains(model),
+                         connection: { modelPopover.marsFocus() }, tools: { toolsMenuContent })
             .id([vault, project, session])
             .dropDestination(for: URL.self) { urls, _ in
                 guard !runner.active, !urls.isEmpty else { return false }
@@ -2168,6 +2183,12 @@ struct Workspace: View {
         // A direct Send click is the explicit consent for ordinary typed text
         // to the displayed account. Bind the same key fingerprint used by the
         // existing transport; never grant consent from a background request.
+        guard ChatModels.compatible(provider, model) else {
+            runner.errorText = "This model uses a specialized API. Choose a chat model."
+            showModelPopover = true
+            return
+        }
+        if provider == "gguf" { runner.localModel = chatFiles[model] ?? "" }
         if remote.contains(provider) {
             guard let account = ProviderAccount(provider, slot: runner.slot),
                   let approval = Runner.CloudConsent(account) else {
@@ -2327,6 +2348,7 @@ struct Workspace: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Settings").font(DesignTokens.heading)
+                DisclosureGroup("Chat models") { ChatModelSettings(home: home) }
                 LocalAccountView(runner: runner, home: home, vault: vault)
                 Divider()
                 VaultControlsView(runner: runner, home: home)
@@ -2530,6 +2552,7 @@ struct Workspace: View {
         guard !runner.active else { return }
         didAutoSelect = true
         runner.matches = nil
+        chooseDefaultChat()
         session = "chat-" + UUID().uuidString.lowercased()
         input = ""
         runner.output = ""

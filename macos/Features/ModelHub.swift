@@ -37,9 +37,6 @@ extension Workspace {
             }
             hubPending = ""
         }
-        .onChange(of: downloadRunner.runSerial) { _ in
-            if !downloadRunner.active { downloadingModel = ""; modelsRevision += 1 }
-        }
     }
 
     var discoverTab: some View {
@@ -243,8 +240,7 @@ extension Workspace {
                             }
                             .disabled(hubRunner.active)
                             Button("Use") {
-                                runner.localModel = path
-                                section = "Local"
+                                useFile(path)
                             }
                             if URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL.path == modelsDirectory.standardizedFileURL.path,
                                (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
@@ -324,8 +320,7 @@ extension Workspace {
                             Text(name).lineLimit(1).truncationMode(.middle)
                             Spacer()
                             Button("Use") {
-                                runner.localModel = modelsDirectory.appendingPathComponent(name).path
-                                section = "Local"
+                                useFile(modelsDirectory.appendingPathComponent(name).path)
                             }
                         }.padding(8).obsidianPanel()
                     }

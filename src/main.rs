@@ -192,6 +192,21 @@ fn agent_cancel_flag(native: bool) -> Result<&'static AtomicBool, String> {
     Ok(&STOP)
 }
 
+fn learn(db: &Store, project: &str, session: &str, message: &str) {
+    if env::var("MARS_LEARN").as_deref() != Ok("1") {return;}
+    let line = message.lines().next().unwrap_or_default().trim();
+    let lower = line.to_lowercase();
+    if !(8..=180).contains(&line.len()) || line.contains(['@','/', '=', ':','?']) ||
+        ["secret","token","key","password","passcode","credential","sk-","private","pin "].iter().any(|w|lower.contains(w)) ||
+        line.split_whitespace().any(|w|w.len()>24) {return;}
+    for (prefix, key) in [("my name is ", "name"), ("call me ", "name"), ("i prefer ", "preference"), ("i use ", "tools"), ("remember that ", "note"), ("i work on ", "work")] {
+        if lower.starts_with(prefix) {
+            let _ = db.remember(project,&format!("auto.{key}.{session}"),line,&format!("Chat {session}"),None);
+            break;
+        }
+    }
+}
+
 fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
     let mut versioned = false;
     let mut args: Vec<String> = env::args().skip(1).collect();
@@ -319,6 +334,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 .and_then(|pair| Endpoint::named(&pair[1], "catalog").ok())
                 .is_some_and(|ep| ep.is_local());
         let message = match (&error,local) {
+            (Error::Http(400,_),false) => "The provider rejected this input (HTTP 400). Choose a text chat model, remove unsupported attachments or shorten the prompt.".into(),
             (Error::Connect,true) => "Could not connect to the local server. Start it and check its listening port.".into(),
             (Error::Http(404,_),true) => "Server reached but /v1/models was not found. Check the port and enable the OpenAI-compatible API.".into(),
             (Error::Protocol,true) => "Malformed model catalog. Check that the port serves the OpenAI-compatible API.".into(),
@@ -412,6 +428,33 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             .map_err(|e| format!("Download failed: {e:?}"))?;
             println!("{}", json!(path));
         }
+        #[cfg(unix)]
+        ["chat", _, _, _, "gguf", _, ..] | ["ask", "gguf", _] if !piped => {
+            if image_count > 0 {return Err("Text only".into());}
+            let request = if framed {framed_prompt(0)?.0} else {input()?};
+            let model = env::var("MARS_GGUF").map_err(|_| "Select a downloaded model")?;
+            let binary = env::var("MARS_LLAMA").map_err(|_| "Install llama.cpp")?;
+            let memory = env::var("MARS_RAM").ok().and_then(|v|v.parse().ok()).ok_or("Missing memory size")?;
+            let cancel = agent_cancel_flag(native)?;
+            let infer = |history: &[(String,String)]| mars_core::local::chat(binary.as_ref(),model.as_ref(),memory,&request,history,cancel)
+                .map_err(|_| "Request failed: Local inference stopped. Check GGUF compatibility or try a shorter message.");
+            if args[0] == "ask" {
+                print!("{}",infer(&[])?);
+            } else {
+                let (p,s) = (args[2],args[3]);
+                let mut db = storage(args[1],private)?;
+                let offset = if matches!(args.get(6), Some(&"--marsian-prefix" | &"--marsian-history")) {
+                    args.get(7).and_then(|v|v.parse().ok()).ok_or("Invalid message offset")?
+                } else {0};
+                let text = request.get(offset..).ok_or("Invalid message")?;
+                let (turn, history) = db.start_chat(p,s,text,matches!(args.get(6),Some(&"--history" | &"--marsian-history"))).map_err(|_|"Recover draft first")?;
+                let answer = infer(&history)?;
+                if !db.checkpoint(p,s,turn,&answer).map_err(|_|"Checkpoint failed")? { return Err("Turn interrupted".into()); }
+                db.close_turn(p,s,Some(turn),true).map_err(|_|"Save failed")?;
+                learn(&db,p,s,text);
+                print!("{answer}");
+            }
+        }
         ["chat", path, p, s, provider, model]
         | ["chat", path, p, s, provider, model, "--history"]
         | ["chat", path, p @ "marsian", s, provider, model, "--marsian-prefix" | "--marsian-history", _] => {
@@ -485,6 +528,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             }
             db.close_turn(p, s, Some(turn), true)
                 .map_err(|e| e.to_string())?;
+            learn(&db,p,s,transcript);
             usage_report(usage, plan.as_ref());
         }
 

@@ -512,7 +512,7 @@ enum ModelRoute {
     static let cloud = definitions.map(\.id)
     static func display(_ id: String) -> String {
         definitions.first { $0.id == id }?.name ??
-            ["local": "llama.cpp", "ollama": "Ollama", "lmstudio": "LM Studio"][id] ?? id
+            ["gguf": "On this Mac", "local": "llama.cpp", "ollama": "Ollama", "lmstudio": "LM Studio"][id] ?? id
     }
     static func hint(_ secret: String) -> String? {
         if case .suggested(let provider) = CredentialKind.classify(secret) { return provider }
@@ -602,7 +602,7 @@ enum ModelRoute {
         guard fields.count == 2 || fields.count == 3, validModel(fields[1]),
               let slot = ProviderAccount.Slot(rawValue: fields.count == 3 ? fields[2] : "Primary") else { return nil }
         let route = fields[0]
-        let local = ["local", "ollama", "lmstudio"].contains(route) ||
+        let local = ["gguf", "local", "ollama", "lmstudio"].contains(route) ||
             (route.hasPrefix("local:") && loopback(String(route.dropFirst(6))) == route)
         guard local ? slot == .primary : ProviderAccount(route, slot: slot) != nil else { return nil }
         return (route, fields[1], slot)

@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 
 struct GeneralPreferences: View {
+    @AppStorage("mars.chat.learn") var learn = true
     @AppStorage("mars.follow") var follow = true
     @AppStorage("mars.context.margin") var margin = 5
     @AppStorage("mars.context.output") var output = 2048
@@ -12,6 +13,8 @@ struct GeneralPreferences: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle("Follow new messages when opening a chat", isOn: $follow)
+            Toggle("Learn preferences from saved chats", isOn: $learn)
+            Text("Saves short statements like “I prefer…” in project Memory. Temporary chats are excluded. Review or delete memories in Memory.").font(.caption).foregroundStyle(.secondary)
             Toggle("Keep a recent model list", isOn: $rememberModels)
             Stepper("Context safety margin · \(margin)%", value: $margin, in: 0...25)
             Stepper("Output budget · \(output) tokens", value: $output, in: 64...8192, step: 64)
@@ -35,7 +38,7 @@ struct SettingsView: View {
     @AppStorage("mars.favoriteModels") private var favorites = ""
     @ObservedObject private var theme = MarsTheme.shared
     @ObservedObject private var textSettings = TextSettings.shared
-    private let pages = ["General", "Local Account", "Account", "Appearance", "Providers & Accounts", "Models", "Local Inference",
+    private let pages = ["General", "Chat models", "Local Account", "Account", "Appearance", "Providers & Accounts", "Models", "Local Inference",
                          "Agent & Tools", "MCP", "Memory", "Privacy & Data", "Shortcuts", "Diagnostics", "About"]
     private var matches: [String] {
         let keywords = ["General":"tokens context history output", "Appearance":"theme font color",
@@ -74,7 +77,7 @@ struct SettingsView: View {
                 }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(width: 820, height: 550).background(theme.main)
+        .marsFocus().frame(width: 820, height: 550).background(theme.main)
         .preferredColorScheme(theme.scheme)
         .foregroundColor(theme.text)
         .dynamicTypeSize(textSettings.size.dynamicTypeSize)
@@ -91,6 +94,7 @@ struct SettingsView: View {
         case "Account":
             AccountSettings()
         case "Providers & Accounts": ProviderEditor(runner: runner, provider: $settingsProvider)
+        case "Chat models": ChatModelSettings(home: home)
         case "Models":
             Text("Favorites").font(.headline)
             let entries = favorites.components(separatedBy: ",").filter { ModelRoute.selection($0) != nil }
@@ -131,7 +135,7 @@ struct SettingsView: View {
         case "Local Inference":
             VStack(alignment: .leading, spacing: 12) {
                         Text("Discover local GGUF files").font(DesignTokens.heading)
-                        Text("Inspect models here without loading them. Use the Local workspace to run a model.")
+                        Text("Open Chat to use downloaded GGUF models. Manage visibility and defaults in Chat models.")
                         Button("Scan local folder…") { runner.chooseModelFolder() }.disabled(runner.active)
                         if let catalog = runner.catalog {
                             LazyVStack(alignment: .leading, spacing: 8) {

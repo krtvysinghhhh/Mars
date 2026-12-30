@@ -44,7 +44,8 @@ extension Workspace {
             return
         }
         let (route, mid, slot) = marsianRoute()
-        guard ModelRoute.validModel(mid), ModelRoute.localPort(route) != nil || remote.contains(route) else {
+        if route == "gguf" { assistant.localModel = chatFiles[mid] ?? "" }
+        guard ModelRoute.validModel(mid), ChatModels.compatible(route, mid), route == "gguf" || ModelRoute.localPort(route) != nil || remote.contains(route) else {
             assistant.errorText = "Choose a model in Chat, or set a Marsian model preference in Marsian controls."
             return
         }
