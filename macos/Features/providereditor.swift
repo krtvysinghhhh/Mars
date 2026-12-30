@@ -177,6 +177,7 @@ struct ProviderEditor: View {
                 }
                 Text("Only \(provider) receives the key. A public catalog alone cannot verify credentials or chat access.")
                     .font(.caption).foregroundColor(.secondary)
+                ProviderFailoverSection(runner: runner, provider: provider)
             }
             if provider == "openai-responses" {
                 Text("OpenAI Responses · Text only. Requests disable response storage. Provider retention rules still apply.").font(.caption)

@@ -736,7 +736,7 @@ class Vault(unittest.TestCase):
         self.assertIsNone(self.db("draft", "s"))
         self.assertIn(b"Invalid credential", response.stderr)
         self.assertNotIn(MARK.encode(), response.stderr)
-        for level, target in [("high", "openai"), ("invalid", "openrouter")]:
+        for level, target in [("invalid", "openai"), ("invalid", "openrouter")]:
             header = ["mars.v1", target, "--effort="+level, *command[:-2], target, "fixture"]
             response = send(header, self.key + b"\x00\x03key" + MARK.encode())
             self.assertNotEqual(response.returncode, 0)

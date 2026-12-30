@@ -116,7 +116,7 @@ impl Catalog {
                         self.partial = true;
                         continue;
                     }
-                    if (name == "llama-cli" || name == "llama-completion")
+                    if (name == "llama-cli" || name == "llama-completion" || name == "llama-server")
                         && info.st_mode & 0o111 != 0
                     {
                         self.tools.push(full.to_owned());

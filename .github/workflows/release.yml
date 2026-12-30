@@ -49,8 +49,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           test -x target/Mars.app/Contents/MacOS/Mars
           file target/Mars.app/Contents/MacOS/Mars
-          codesign --verify --strict --deep target/Mars.app || \
-            codesign --verify --strict target/Mars.app/Contents/MacOS/mars-core
+          codesign --verify --strict --deep target/Mars.app
           ditto -c -k --sequesterRsrc --keepParent target/Mars.app "Mars-${version}-arm64.zip"
           shasum -a 256 "Mars-${version}-arm64.zip" > SHA256SUMS
           cat SHA256SUMS

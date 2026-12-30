@@ -1,6 +1,7 @@
 //! Constrained command execution: direct argv spawning without a shell,
 //! sanitized environment, workspace cwd, bounded output and an owned process
 //! group that is terminated on cancellation, timeout or overflow.
+pub mod guard;
 use std::{
     io::{Read, Write},
     os::unix::process::CommandExt,

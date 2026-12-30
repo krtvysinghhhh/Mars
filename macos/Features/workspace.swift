@@ -174,6 +174,19 @@ struct Workspace: View {
     @ViewState var restoring: Runner.Activity?
     // A folder chosen in another project or window is never implicit consent.
     @ViewState var showUsage = false
+    @ViewState var showSamplers = false
+    @ViewState var showLocalServer = false
+    @ViewState var showCheckpoints = false
+    @ViewState var showSkillsStudio = false
+    @ViewState var showLocalApiRag = false
+    @ViewState var showGitActions = false
+    @ViewState var showDoctor = false
+    @ViewState var showEcosystemBridge = false
+    @ViewState var showPromptStash = false
+    @ViewState var showBtw = false
+    @ViewState var showBrowser = false
+    @ViewState var showMemoryCodeMode = false
+    @ViewState var showSiliconWizard = false
     @ViewState var showHandoff = false
     @ViewState var showSchedules = false
     @ViewState var showFileCommands = false
@@ -201,7 +214,10 @@ struct Workspace: View {
     @ViewState var confirmForget = false
     @ViewState var consent: Runner.CloudConsent?
     @ViewState var folder = ""
-    @ViewState var localExecutable = ""
+    @AppStorage("mars.chat.hidden") var hiddenChats = ""
+    @AppStorage("mars.chat.default") var preferredChat = ""
+    @FocusState var modelFilterFocused: Bool
+    @ViewState var localExecutable = ChatModels.engine
     @ViewState var mlxPython = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".local/share/uv/tools/mlx-lm/bin/python").path
     @ViewState var mlxFolder = ""
@@ -209,7 +225,7 @@ struct Workspace: View {
     @ViewState var requestMetal = false
     @ViewState var confirmLocal = false
     var local: [String] {
-        ["local", "ollama", "lmstudio"] + (provider.hasPrefix("local:") ? [provider] : [])
+        ["local", "ollama", "lmstudio", "gguf"] + (provider.hasPrefix("local:") ? [provider] : [])
     }
     func selectProvider(_ name: String, modelID: String = "") {
         guard !runner.active else { return }
@@ -258,6 +274,7 @@ struct Workspace: View {
     }
     var body: some View {
         workspaceSplit
+        .marsFocus()
         .frame(minWidth: 920, minHeight: 620)
         .modifier(HiddenWindowTitle())
         .foregroundColor(theme.text)
@@ -304,6 +321,54 @@ struct Workspace: View {
         }
         .sheet(isPresented: $reviewFiles) { fileReview }
         .sheet(isPresented: $showUsage) { UsagePanel(runner: runner, project: project) }
+        .sheet(isPresented: $showSamplers) { SamplingSettingsSheet() }
+        .sheet(isPresented: $showLocalServer) {
+            LocalServerSheet(runner: discovery) { route in provider = route }
+        }
+        .sheet(isPresented: $showCheckpoints) {
+            CheckpointsAndWorktreesSheet(runner: discovery, workspace: agentFolder) { path in
+                agentFolder = path
+            }
+        }
+        .sheet(isPresented: $showSkillsStudio) {
+            SkillsStudioSheet(runner: discovery) { text in
+                input = input.isEmpty ? text : input + "\n\n" + text
+            }
+        }
+        .sheet(isPresented: $showLocalApiRag) {
+            LocalApiAndRagSheet(runner: discovery, project: project, provider: provider, model: model) { ctx in
+                input = input.isEmpty ? ctx : input + "\n\n" + ctx
+            }
+        }
+        .sheet(isPresented: $showGitActions) {
+            GitActionsSheet(runner: discovery, workspace: agentFolder) { comment in
+                input = input.isEmpty ? comment : input + "\n\n" + comment
+            }
+        }
+        .sheet(isPresented: $showDoctor) { DoctorAndResourceSheet(runner: discovery) }
+        .sheet(isPresented: $showEcosystemBridge) {
+            EcosystemBridgeSheet(runner: discovery, workspace: agentFolder)
+        }
+        .sheet(isPresented: $showPromptStash) {
+            PromptStashSheet(composerText: $input)
+        }
+        .sheet(isPresented: $showBtw) {
+            BtwSideChatSheet(runner: discovery, provider: provider, model: model)
+        }
+        .sheet(isPresented: $showBrowser) {
+            EmbeddedBrowserSheet()
+        }
+        .sheet(isPresented: $showMemoryCodeMode) {
+            MemoryAndCodeModeSheet(runner: discovery, workspace: agentFolder) { text in
+                input = input.isEmpty ? text : input + "\n\n" + text
+            }
+        }
+        .sheet(isPresented: $showSiliconWizard) {
+            AppleSiliconOnboardingSheet(
+                onOpenHub: { section = "Models" },
+                onOpenLocalServer: { showLocalServer = true }
+            )
+        }
         .sheet(isPresented: $showSchedules) {
             ProjectSchedules(database: db, clock: false, composer: $input).id(db)
         }
@@ -1266,6 +1331,10 @@ struct Workspace: View {
     }
     func selectConnected(_ catalog: Runner.ConnectedCatalog, _ id: String) {
         guard !discovery.active, !runner.active else { return }
+        if catalog.route == "gguf" {
+            if let path = chatFiles[id] { useFile(path) }
+            return
+        }
         destination = catalog.route
         discovery.slot = catalog.slot
         discovery.restoreModels(catalog.route)
@@ -1274,8 +1343,12 @@ struct Workspace: View {
     var connectedModelList: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Connected models").font(.headline)
+                Text("Models").font(.headline)
                 Spacer()
+                Button("Manage") {
+                    showModelPopover = false
+                    section = "Settings"
+                }.buttonStyle(.plain).foregroundColor(.secondary).font(.caption)
                 Button("Connect…") {
                     localRefreshTask?.cancel(); localDiscovery.stop()
                     connectingNew = true
@@ -1284,29 +1357,39 @@ struct Workspace: View {
                     providerFilter = ""
                     discovery.clearCatalog()
                     discovery.errorText = ""
-                }.buttonStyle(.borderedProminent)
+                }.buttonStyle(.bordered)
             }
-            if connectedCatalogs.isEmpty {
-                Text("No verified model catalogs yet. Connect a provider or a local server.")
+            let groups = visibleCatalogs
+            if groups.isEmpty {
+                Text("No visible chat models. Check Settings → Chat Models or download a GGUF in Models.")
                     .font(.callout).foregroundColor(DesignTokens.secondaryText)
             } else {
-                TextField("Search connected models", text: $modelFilter).textFieldStyle(.roundedBorder)
+                TextField("Search models…", text: $modelFilter).textFieldStyle(.roundedBorder)
+                    .focused($modelFilterFocused).onAppear { modelFilterFocused = true }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 5) {
-                        ForEach(connectedCatalogs) { catalog in
+                        ForEach(groups) { catalog in
                             let matches = catalog.models.filter {
-                                modelFilter.isEmpty || $0.localizedCaseInsensitiveContains(modelFilter) ||
-                                    ModelRoute.display(catalog.route).localizedCaseInsensitiveContains(modelFilter)
+                                modelFilter.isEmpty ||
+                                $0.localizedCaseInsensitiveContains(modelFilter) ||
+                                ChatModels.displayName(for: $0, filePath: chatFiles[$0]).localizedCaseInsensitiveContains(modelFilter) ||
+                                ModelRoute.display(catalog.route).localizedCaseInsensitiveContains(modelFilter)
                             }
                             if !matches.isEmpty {
-                                Text(ModelRoute.display(catalog.route) + (ModelRoute.localPort(catalog.route) == nil ? " · " + catalog.slot.rawValue : ""))
+                                Text((catalog.route == "gguf" ? "On this Mac" : ModelRoute.display(catalog.route)) +
+                                     (catalog.route != "gguf" && ModelRoute.localPort(catalog.route) == nil ? " · " + catalog.slot.rawValue : ""))
                                     .font(.caption.weight(.semibold)).foregroundColor(DesignTokens.secondaryText)
                                 Text(catalog.status).font(.caption2).foregroundColor(DesignTokens.secondaryText)
                                 ForEach(matches, id: \.self) { id in
+                                    let display = ChatModels.displayName(for: id, filePath: chatFiles[id])
                                     Button { selectConnected(catalog, id) } label: {
                                         HStack {
-                                            Text(verbatim: id).lineLimit(1).truncationMode(.middle)
+                                            Text(verbatim: display).lineLimit(1).truncationMode(.middle)
                                             Spacer()
+                                            if catalog.route == "gguf" {
+                                                Text(LocalInferenceManager.shared.activeModelPath == chatFiles[id] && LocalInferenceManager.shared.state == .ready ? "Ready" : "Downloaded")
+                                                    .font(.caption2).foregroundColor(DesignTokens.secondaryText)
+                                            }
                                             if catalog.route == provider && catalog.slot == runner.slot && id == model {
                                                 Image(systemName: "checkmark")
                                             }
@@ -1328,7 +1411,7 @@ struct Workspace: View {
                 Text("Keychain could not list every saved account. Connect to check missing accounts.")
                     .font(.caption).foregroundColor(DesignTokens.secondaryText)
             }
-            Text("Catalog connection does not guarantee chat access.").font(.caption).foregroundColor(DesignTokens.secondaryText)
+            Text("Manage visibility and defaults in Settings → Chat Models.").font(.caption).foregroundColor(DesignTokens.secondaryText)
         }
     }
     var modelPopover: some View {
@@ -1707,7 +1790,7 @@ struct Workspace: View {
                 Text(runner.generation == .starting ? "Waiting for response…" :
                      (runner.generation == .cancelling ? "Stopping…" : "Receiving response…")).font(.caption)
             }
-            if !runner.errorText.isEmpty && !Runner.isVaultFailure(runner.errorText) {
+            if !runner.errorText.isEmpty && !Runner.isVaultFailure(runner.errorText) && !runner.draftAvailable {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: runner.providerFailure?.kind == "tool_blocked" ? "lock.shield.fill" : "exclamationmark.triangle.fill")
                         .accessibilityHidden(true)
@@ -1759,17 +1842,18 @@ struct Workspace: View {
                 }.frame(maxWidth: DesignTokens.composerWidth, alignment: .leading)
             }
             completions
+            ComposerQueueStrip { text in input = text }
             ChatComposer(text: $input, isActive: runner.active, canSend: Self.exactAction(input).map { available($0) } ?? canSend, focused: $composerFocused,
                          onSend: sendFromComposer, onStop: { runner.stop() },
                          onAttach: attachText, onImage: chooseImage,
-                         selectedModel: model,
-                         selectedProvider: ModelRoute.display(provider),
-                         destination: ModelRoute.display(provider) + " · " + model + " · " + runner.slot.rawValue,
+                         selectedModel: model.isEmpty ? "" : ChatModels.displayName(for: model, filePath: chatFiles[model]),
+                         selectedProvider: provider == "gguf" ? "On this Mac" : ModelRoute.display(provider),
+                         destination: (provider == "gguf" ? "On this Mac" : ModelRoute.display(provider)) + " · " + ChatModels.displayName(for: model, filePath: chatFiles[model]) + " · " + runner.slot.rawValue,
                          reasoningLevels: ComposerModel.efforts(route: provider, advertised: runner.canUseCatalog(provider) ? runner.modelInfo[model]?.efforts : nil),
                          reasoningEffort: $runner.reasoningEffort,
                          showModels: $showModelPopover, verified: runner.verifiedSelection(provider, model),
-                         listed: runner.canUseCatalog(provider) && runner.models.contains(model),
-                         connection: { modelPopover }, tools: { toolsMenuContent })
+                         listed: provider == "gguf" || (runner.canUseCatalog(provider) && runner.models.contains(model)),
+                         connection: { modelPopover.marsFocus() }, tools: { toolsMenuContent })
             .id([vault, project, session])
             .dropDestination(for: URL.self) { urls, _ in
                 guard !runner.active, !urls.isEmpty else { return false }
@@ -2098,6 +2182,19 @@ struct Workspace: View {
         }
         Button("Project automation…") { showSchedules = true }
             .disabled(runner.active || !vaultExists || runner.vaultIssue != nil || db == marsianDB)
+        Button("Sampling parameters…") { showSamplers = true }
+        Button("Persistent local server…") { showLocalServer = true }
+        Button("Checkpoints, worktrees & permissions…") { showCheckpoints = true }
+        Button("Git actions & diff review…") { showGitActions = true }
+        Button("SKILL.md studio…") { showSkillsStudio = true }
+        Button("Local API server & RAG…") { showLocalApiRag = true }
+        Button("Harnesses, remote pairing & gateways…") { showEcosystemBridge = true }
+        Button("Prompt stash…") { showPromptStash = true }
+        Button("Side question (/btw)…") { showBtw = true }
+        Button("Memory files, Code Mode & web fetch…") { showMemoryCodeMode = true }
+        Button("Embedded browser preview…") { showBrowser = true }
+        Button("Apple Silicon setup & tray…") { showSiliconWizard = true }
+        Button("Mars Doctor & resources…") { showDoctor = true }
         Button("Chat usage and pricing…") { showUsage = true }
         Button("Tasks and activity") { section = "Tasks" }
         Button("Load timeline") { loadTimeline() }
@@ -2165,6 +2262,12 @@ struct Workspace: View {
             return
         }
         guard !runner.active, canSend else { return }
+        guard ChatModels.compatible(provider, model) else {
+            runner.errorText = "This model uses a specialized API. Choose a chat model."
+            showModelPopover = true
+            return
+        }
+        if provider == "gguf" { runner.localModel = chatFiles[model] ?? "" }
         // A direct Send click is the explicit consent for ordinary typed text
         // to the displayed account. Bind the same key fingerprint used by the
         // existing transport; never grant consent from a background request.
@@ -2327,6 +2430,7 @@ struct Workspace: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Settings").font(DesignTokens.heading)
+                DisclosureGroup("Chat Models") { ChatModelSettings(home: home) }
                 LocalAccountView(runner: runner, home: home, vault: vault)
                 Divider()
                 VaultControlsView(runner: runner, home: home)
@@ -2530,6 +2634,7 @@ struct Workspace: View {
         guard !runner.active else { return }
         didAutoSelect = true
         runner.matches = nil
+        chooseDefaultChat()
         session = "chat-" + UUID().uuidString.lowercased()
         input = ""
         runner.output = ""

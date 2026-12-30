@@ -235,6 +235,8 @@ pub struct Endpoint {
     effort: Option<String>,
     format: Format,
     limits: Option<Limits>,
+    samplers: Option<registry::SamplerParams>,
+    prompt_cache: bool,
 }
 
 /// Explicit prompt, text history and bounded image parts for one request.
@@ -270,6 +272,9 @@ pub struct AgentTurn {
 static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 mod catalog;
 mod complete;
+pub mod failover;
+pub mod oauth;
+pub mod registry;
 mod responses;
 
 impl Endpoint {
@@ -368,6 +373,8 @@ impl Endpoint {
             format,
             effort: None,
             limits: None,
+            samplers: None,
+            prompt_cache: true,
         })
     }
     pub fn local(port: u16) -> Result<Self, Error> {
@@ -379,6 +386,8 @@ impl Endpoint {
             format: Format::Chat,
             effort: None,
             limits: None,
+            samplers: None,
+            prompt_cache: false,
         })
     }
     pub fn custom(url: &str) -> Result<Self, Error> {
@@ -391,6 +400,8 @@ impl Endpoint {
             format: Format::Chat,
             effort: None,
             limits: None,
+            samplers: None,
+            prompt_cache: true,
         })
     }
     /// Attach explicitly advertised model limits and capabilities.
@@ -405,7 +416,19 @@ impl Endpoint {
             format: self.format,
             effort: self.effort.clone(),
             limits,
+            samplers: self.samplers.clone(),
+            prompt_cache: self.prompt_cache,
         }
+    }
+    /// Attach validated sampling parameters (sanitized per provider/model dialect).
+    pub fn with_samplers(mut self, samplers: Option<registry::SamplerParams>) -> Self {
+        self.samplers = samplers;
+        self
+    }
+    /// Enable or disable automatic ephemeral prompt caching on multi-turn/tool requests.
+    pub fn with_prompt_cache(mut self, enabled: bool) -> Self {
+        self.prompt_cache = enabled;
+        self
     }
     /// Image input is permitted only when the selected model advertises it.
     pub fn supports_images(&self) -> bool {
@@ -425,9 +448,6 @@ impl Endpoint {
 
     pub fn with_effort(mut self, effort: Option<&str>) -> Result<Self, Error> {
         if let Some(value) = effort {
-            if self.url != "https://openrouter.ai/api/v1/chat/completions" {
-                return Err(Error::Invalid);
-            }
             if !EFFORTS.contains(&value) {
                 return Err(Error::Invalid);
             }
@@ -435,10 +455,8 @@ impl Endpoint {
         }
         Ok(self)
     }
-    fn configure(&self, body: &mut Value, streaming: bool) {
-        if let Some(effort) = &self.effort {
-            body["reasoning"] = json!({"effort":effort});
-        }
+    fn configure(&self, body: &mut Value, streaming: bool, model: &str, multi_turn: bool) {
+        let thinking_active = self.apply_reasoning(body);
         if !streaming && self.format != Format::Gemini {
             body["stream"] = false.into();
         }
@@ -455,6 +473,86 @@ impl Endpoint {
             && (openai || self.url == "https://api.perplexity.ai/orchestrator/v1/chat/completions")
         {
             body["stream_options"] = json!({"include_usage":true});
+        }
+        if let Some(samplers) = &self.samplers {
+            samplers.apply(body, self.format, &self.url, model, thinking_active);
+        }
+        if self.prompt_cache {
+            apply_prompt_cache(body, self.format, &self.url, model, multi_turn);
+        }
+    }
+
+    /// Map unified reasoning effort levels onto each provider's native protocol dialect.
+    /// Returns true when extended thinking/reasoning is actively enabled on this request.
+    fn apply_reasoning(&self, body: &mut Value) -> bool {
+        let Some(effort) = self.effort.as_deref() else {
+            return false;
+        };
+        if self.url == "https://openrouter.ai/api/v1/chat/completions" {
+            body["reasoning"] = json!({"effort": effort});
+            return effort != "none";
+        }
+        match self.format {
+            Format::Claude => {
+                if effort == "none" {
+                    return false;
+                }
+                let budget: u64 = match effort {
+                    "minimal" => 1024,
+                    "low" => 2048,
+                    "medium" => 8192,
+                    "high" => 16384,
+                    "xhigh" => 24576,
+                    "max" => 32768,
+                    _ => 8192,
+                };
+                body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+                let current_max = body["max_tokens"].as_u64().unwrap_or(2048);
+                if current_max <= budget {
+                    body["max_tokens"] = json!(budget + 1024);
+                }
+                true
+            }
+            Format::Gemini => {
+                let budget: u64 = match effort {
+                    "none" => 0,
+                    "minimal" => 512,
+                    "low" => 1024,
+                    "medium" => 8192,
+                    "high" => 16384,
+                    "xhigh" | "max" => 24576,
+                    _ => 8192,
+                };
+                if !body["generationConfig"].is_object() {
+                    body["generationConfig"] = json!({});
+                }
+                body["generationConfig"]["thinkingConfig"] = json!({"thinkingBudget": budget});
+                budget > 0
+            }
+            Format::Responses => {
+                if effort == "none" {
+                    return false;
+                }
+                let mapped = match effort {
+                    "minimal" => "low",
+                    "max" | "xhigh" => "high",
+                    other => other,
+                };
+                body["reasoning"] = json!({"effort": mapped, "summary": "auto"});
+                true
+            }
+            Format::Chat => {
+                if effort == "none" {
+                    return false;
+                }
+                let mapped = match effort {
+                    "minimal" => "low",
+                    "max" | "xhigh" => "high",
+                    other => other,
+                };
+                body["reasoning_effort"] = json!(mapped);
+                true
+            }
         }
     }
 
@@ -594,7 +692,7 @@ impl Endpoint {
             content.tools,
             self.limits.as_ref(),
         )?;
-        self.configure(&mut body, true);
+        self.configure(&mut body, true, model, true);
         let transfer = async {
             let mut res = self.open_stream(key, body, cancel).await?;
             let mut parser = Parser::tooled();
@@ -689,7 +787,7 @@ impl Endpoint {
             content.images,
             self.limits.as_ref(),
         )?;
-        self.configure(&mut body, true);
+        self.configure(&mut body, true, model, !content.history.is_empty());
         let transfer = async {
             let mut res = self.open_stream(key, body, cancel).await?;
             let mut parser = Parser::default();
@@ -1416,6 +1514,71 @@ fn extract(history: &[(String, String)], prompt: &str) -> Option<(String, String
     Some((excerpt(&pair.0), excerpt(&pair.1)))
 }
 
+/// Attach ephemeral prompt cache breakpoints (max 4, Anthropic & OpenRouter Claude).
+/// Skips one-shot requests with no history and no tools to avoid paying cache-write
+/// overhead with zero chance of a subsequent cache hit.
+fn apply_prompt_cache(body: &mut Value, format: Format, url: &str, model: &str, multi_turn: bool) {
+    let is_openrouter_claude = url == "https://openrouter.ai/api/v1/chat/completions"
+        && model.to_ascii_lowercase().starts_with("anthropic/");
+    if format != Format::Claude && !is_openrouter_claude {
+        return;
+    }
+    let has_tools = body["tools"].as_array().is_some_and(|t| !t.is_empty());
+    if !multi_turn && !has_tools {
+        return;
+    }
+    let marker = json!({"type": "ephemeral"});
+    let mut placed = 0usize;
+    if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
+        if let Some(last_tool) = tools.last_mut().and_then(Value::as_object_mut) {
+            last_tool.insert("cache_control".into(), marker.clone());
+            placed += 1;
+        }
+    }
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        // Place breakpoints on up to the last two non-final messages so stable
+        // conversation history prefixes stay cached across turns.
+        let len = messages.len();
+        let candidates: Vec<usize> = if len >= 3 {
+            vec![len - 2, len - 3]
+        } else if len == 2 {
+            vec![0]
+        } else {
+            vec![]
+        };
+        for idx in candidates {
+            if placed >= 4 {
+                break;
+            }
+            if mark_message_cacheable(&mut messages[idx], &marker) {
+                placed += 1;
+            }
+        }
+    }
+}
+
+fn mark_message_cacheable(message: &mut Value, marker: &Value) -> bool {
+    let Some(content) = message.get_mut("content") else {
+        return false;
+    };
+    match content {
+        Value::String(text) if !text.is_empty() => {
+            let owned = std::mem::take(text);
+            *content = json!([{"type": "text", "text": owned, "cache_control": marker}]);
+            true
+        }
+        Value::Array(blocks) => {
+            if let Some(last) = blocks.last_mut().and_then(Value::as_object_mut) {
+                last.insert("cache_control".into(), marker.clone());
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
 fn payload(
     format: Format,
     model: &str,
@@ -1667,11 +1830,20 @@ fn payload_agent(
                             } else {
                                 json!(text)
                             };
-                            items.push(json!({
+                            let mut msg = json!({
                                 "role": "assistant",
                                 "content": content,
                                 "tool_calls": calls
-                            }));
+                            });
+                            let lower_model = model.to_ascii_lowercase();
+                            if lower_model.contains("deepseek-reasoner")
+                                || lower_model.contains("deepseek-r1")
+                                || lower_model.contains("kimi-k")
+                                || lower_model.contains("mimo")
+                            {
+                                msg["reasoning_content"] = json!(" ");
+                            }
+                            items.push(msg);
                         }
                     }
                     TurnMessage::ToolResults(results) => {
@@ -2231,16 +2403,72 @@ fn reported_usage_is_cumulative_and_separate_from_text() {
 
 #[test]
 fn effort_stays_on_selected_protocol() {
-    for provider in ["openrouter", "gemini", "local:8080", "anthropic"] {
+    for provider in [
+        "openrouter",
+        "gemini",
+        "local:8080",
+        "anthropic",
+        "openai",
+        "openai-responses",
+    ] {
         let endpoint = Endpoint::named(provider, "model").unwrap();
         assert!(endpoint.effort.is_none());
-        let configured = endpoint.with_effort(Some("medium"));
-        assert_eq!(configured.is_ok(), provider == "openrouter");
+        let configured = endpoint.with_effort(Some("medium")).unwrap();
+        let mut body = json!({"max_tokens": 2048, "stream": true});
+        configured.configure(&mut body, true, "model", false);
+        match provider {
+            "openrouter" => assert_eq!(body["reasoning"]["effort"], "medium"),
+            "anthropic" => {
+                assert_eq!(body["thinking"]["type"], "enabled");
+                assert_eq!(body["thinking"]["budget_tokens"], 8192);
+                assert_eq!(body["max_tokens"], 9216);
+            }
+            "gemini" => assert_eq!(
+                body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+                8192
+            ),
+            "openai-responses" => {
+                assert_eq!(body["reasoning"]["effort"], "medium");
+                assert_eq!(body["reasoning"]["summary"], "auto");
+            }
+            _ => assert_eq!(body["reasoning_effort"], "medium"),
+        }
     }
     assert!(Endpoint::named("openrouter", "model")
         .unwrap()
         .with_effort(Some("invalid"))
         .is_err());
+}
+
+#[test]
+fn prompt_cache_marks_multiturn_and_tools_but_skips_one_shot() {
+    let claude = Endpoint::named("anthropic", "claude-sonnet-4-6").unwrap();
+
+    // One-shot without history or tools must not add cache_control.
+    let mut oneshot = json!({"messages":[{"role":"user","content":"hi"}]});
+    claude.configure(&mut oneshot, true, "claude-sonnet-4-6", false);
+    assert_eq!(oneshot["messages"][0]["content"], "hi");
+
+    // Multi-turn with tools marks last tool and prior messages.
+    let mut multi = json!({
+        "tools":[{"name":"read_file","input_schema":{}}],
+        "messages":[
+            {"role":"user","content":"first"},
+            {"role":"assistant","content":"reply"},
+            {"role":"user","content":"next"}
+        ]
+    });
+    claude.configure(&mut multi, true, "claude-sonnet-4-6", true);
+    assert_eq!(multi["tools"][0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(
+        multi["messages"][1]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
+    assert_eq!(
+        multi["messages"][0]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
+    assert_eq!(multi["messages"][2]["content"], "next");
 }
 
 #[test]

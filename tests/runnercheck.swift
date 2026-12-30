@@ -15,6 +15,11 @@ struct RunnerCheck {
     @MainActor
     static func main() async throws {
         signal(SIGPIPE, SIG_IGN)
+        precondition(!ChatModels.compatible("gemini", "antigravity-preview-05-2026"))
+        precondition(!ChatModels.compatible("gemini", "deep-research-preview-04-2026"))
+        precondition(ChatModels.compatible("gemini", "gemini-2.5-flash"))
+        precondition(!ChatModels.compatible("openai", "text-embedding-3-small"))
+        precondition(ChatModels.displayName(for: "GGUF-SmolLM2-135M-Q4_K_M-abcdef012345") == "SMOLLM2 135M Q4 K M")
         #if MARS_PHYSICAL
         if CommandLine.arguments.dropFirst().first == "--physical" {
             try await physical()
@@ -35,7 +40,8 @@ struct RunnerCheck {
         precondition(ComposerModel.label("google/gemini-hydrogen") == "gemini hydrogen")
         precondition(ComposerModel.label("openai/gpt-6-astra-release-test") == "GPT 6 astra release…")
         precondition(ComposerModel.efforts(route: "openrouter", advertised: ["max", "bogus", "low", "low"]) == ["low", "max"])
-        precondition(ComposerModel.efforts(route: "gemini", advertised: ["low", "high"]).isEmpty)
+        precondition(ComposerModel.efforts(route: "gemini", advertised: ["low", "high"]) == ["low", "high"])
+        precondition(ComposerModel.efforts(route: "", advertised: ["low", "high"]).isEmpty)
         precondition(!Workspace.needsSendReview(cloud: true, textAttachment: false, media: false, history: false, agent: false))
         precondition(Workspace.needsSendReview(cloud: true, textAttachment: false, media: true, history: false, agent: false))
         precondition(Workspace.needsSendReview(cloud: true, textAttachment: false, media: false, history: true, agent: false))

@@ -565,10 +565,29 @@ fn process_call(
         },
         Permission::Write => {
             let result = (|| -> Result<(), String> {
-                keys(&args, &["path", "content"])?;
-                let path = required_str(&args, "path")?;
-                let content = required_str(&args, "content")?;
-                let preview = workspace::preview_write(root, path, content)?;
+                let (path, preview) = if call.name == "edit_file" {
+                    keys(&args, &["path", "old_text", "new_text", "replace_all"])?;
+                    let path = required_str(&args, "path")?;
+                    let old_text = required_str(&args, "old_text")?;
+                    let new_text = required_str(&args, "new_text")?;
+                    let replace_all = args
+                        .get("replace_all")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let plan = workspace::patch::preview_edit(
+                        root,
+                        path,
+                        old_text,
+                        new_text,
+                        replace_all,
+                    )?;
+                    (path, plan.preview)
+                } else {
+                    keys(&args, &["path", "content"])?;
+                    let path = required_str(&args, "path")?;
+                    let content = required_str(&args, "content")?;
+                    (path, workspace::preview_write(root, path, content)?)
+                };
                 if preview.diff.is_empty() {
                     return store_result(
                         store,
@@ -1273,12 +1292,32 @@ pub fn approve(
             )?;
         }
         Some(Permission::Write) => {
-            keys(&args, &["path", "content"])?;
-            let path = required_str(&args, "path")?;
-            let content = required_str(&args, "content")?;
-            if !workspace::preview_write(&root, path, content)
-                .is_ok_and(|preview| preview.precondition == call.precondition)
-            {
+            let (path, content_owned, valid_precondition) = if call.name == "edit_file" {
+                keys(&args, &["path", "old_text", "new_text", "replace_all"])?;
+                let path = required_str(&args, "path")?;
+                let old_text = required_str(&args, "old_text")?;
+                let new_text = required_str(&args, "new_text")?;
+                let replace_all = args
+                    .get("replace_all")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match workspace::patch::preview_edit(&root, path, old_text, new_text, replace_all) {
+                    Ok(plan) => (
+                        path,
+                        plan.updated,
+                        plan.preview.precondition == call.precondition,
+                    ),
+                    Err(_) => (path, String::new(), false),
+                }
+            } else {
+                keys(&args, &["path", "content"])?;
+                let path = required_str(&args, "path")?;
+                let content = required_str(&args, "content")?;
+                let ok = workspace::preview_write(&root, path, content)
+                    .is_ok_and(|preview| preview.precondition == call.precondition);
+                (path, content.to_owned(), ok)
+            };
+            if !valid_precondition {
                 store_result(
                     store,
                     &scope(p, s, run_id),
@@ -1300,7 +1339,15 @@ pub fn approve(
                         return Err("Checkpoint failed; no write attempted.".into());
                     }
                 }
-                let (message, is_error) = write_now(&root, path, content, &call.precondition);
+                let (mut message, is_error) =
+                    write_now(&root, path, &content_owned, &call.precondition);
+                if !is_error {
+                    let warnings = crate::security_hook::inspect_content(path, &content_owned);
+                    if !warnings.is_empty() {
+                        message.push_str("\n[Security guidance] ");
+                        message.push_str(&warnings.join(" | "));
+                    }
+                }
                 store_result(
                     store,
                     &scope(p, s, run_id),

@@ -206,6 +206,8 @@ final class Runner: ObservableObject {
 
     private struct Counts: Decodable {
         let input, output, total, cache_read, cache_write: UInt64?
+        let model_used: String?
+        let key_index: Int?
         struct Estimate: Decodable {
             let basis: String?
             let input_bytes, input_tokens, limit_tokens, output_reserved, history_bytes, history_pairs, dropped_pairs: Int?
@@ -217,6 +219,8 @@ final class Runner: ObservableObject {
         let estimate: Estimate?
         var usageLabel: String {
             var parts = [String]()
+            if let model_used, !model_used.isEmpty { parts.append("failover \(model_used)") }
+            if let key_index, key_index > 0 { parts.append("backup key #\(key_index)") }
             if let value = input { parts.append("input \(value)") }
             if let value = output { parts.append("output \(value)") }
             if let value = total { parts.append("total \(value)") }
@@ -248,6 +252,8 @@ final class Runner: ObservableObject {
         let tools, structured, reasoning, image, file: Bool?
         let efforts: [String]?
         var pdf, audio_input, audio_output, text_input, text_output, streaming: Bool?
+        var prompt_caching: Bool?
+        var cost_input, cost_output, cost_cache_read, cost_cache_write: Double?
         var description: String {
             var labels = [String]()
             if let context { labels.append("Context \(context)") }
@@ -256,11 +262,15 @@ final class Runner: ObservableObject {
             if tools == true { labels.append("Tools") }
             if reasoning == true { labels.append("Reasoning") }
             if structured == true { labels.append("Structured output") }
+            if prompt_caching == true { labels.append("Prompt cache") }
             if image == true { labels.append("Image") }
             if file == true { labels.append("File") }
             if pdf == true { labels.append("PDF") }
             if streaming == false { labels.append("No streaming") }
             if audio_input == true || audio_output == true { labels.append("Audio advertised") }
+            if let cost_input, let cost_output, cost_input > 0 || cost_output > 0 {
+                labels.append(String(format: "$%.2f / $%.2f per 1M", cost_input, cost_output))
+            }
             return labels.isEmpty ? "Capabilities unknown" : labels.joined(separator: " · ")
         }
         /// Compact limits object for the backend's `--limits=` option. Absent
@@ -818,8 +828,30 @@ final class Runner: ObservableObject {
         let send = Pipe()
         let receive = Pipe()
         process.executableURL = executable
-        process.environment = [:]
+        var childEnv = [String: String]()
         let op = args.first ?? ""
+        let autoLearnDefault = UserDefaults.standard.object(forKey: "mars.memory.autoLearn") == nil
+            ? true : UserDefaults.standard.bool(forKey: "mars.memory.autoLearn")
+        if op == "chat" && autoLearnDefault {
+            childEnv["MARS_LEARN"] = "1"
+        }
+        let directGGUF = (op == "chat" && args.count > 4 && args[4] == "gguf") ||
+            (op == "ask" && args.count > 1 && args[1] == "gguf")
+        if directGGUF {
+            let engine = ChatModels.engine
+            guard !engine.isEmpty else {
+                errorText = "llama-completion not found. Install llama.cpp (brew install llama.cpp) or start a local server."
+                return
+            }
+            guard !localModel.isEmpty, FileManager.default.isReadableFile(atPath: localModel) else {
+                errorText = "Select a downloaded GGUF model first."
+                return
+            }
+            childEnv["MARS_GGUF"] = localModel
+            childEnv["MARS_LLAMA"] = engine
+            childEnv["MARS_RAM"] = String(ProcessInfo.processInfo.physicalMemory)
+        }
+        process.environment = childEnv
         if op == "db", let operation = args.dropFirst(3).first,
            operation.hasPrefix("mcp-") || operation == "agent-settings" || operation.hasPrefix("policy-") {
             agentStatus = ""
@@ -884,6 +916,7 @@ final class Runner: ObservableObject {
         let account = cloud.flatMap { ProviderAccount($0, slot: slot) }
         var binding: Data?
         var previous: Data?
+        var backupKeyCount = 1
         if let candidate {
             guard let account, args == ["models", account.provider, "details"],
                   CredentialKind.classify(candidate).permits(account.provider) else {
@@ -923,19 +956,40 @@ final class Runner: ObservableObject {
             var length = UInt16(token.utf8.count).bigEndian
             withUnsafeBytes(of: &length) { secrets.append(contentsOf: $0) }
             secrets.append(contentsOf: token.utf8)
+            if (op == "chat" || op == "ask"), candidate == nil {
+                let backups = ProviderFailoverStore.backupKeys(for: account).filter { $0 != token }
+                for extra in backups.prefix(ProviderFailoverStore.maxBackupKeys) {
+                    var extraLen = UInt16(extra.utf8.count).bigEndian
+                    withUnsafeBytes(of: &extraLen) { secrets.append(contentsOf: $0) }
+                    secrets.append(contentsOf: extra.utf8)
+                }
+                backupKeyCount = 1 + min(backups.count, ProviderFailoverStore.maxBackupKeys)
+            }
         }
         var envelope = [protocolV2 ? "mars.v2" : "mars.v1", cloud ?? ""]
-        if cloud == "openrouter", op == "chat" || op == "ask" || op == "agent", !reasoningEffort.isEmpty {
-            guard catalogAccount == account, args.indices.contains(modelIndex),
-                  modelInfo[selectedModel]?.efforts?.contains(reasoningEffort) == true else {
-                errorText = "Refresh the model list and select a supported reasoning effort."
-                return
+        if op == "chat" || op == "ask" || op == "agent", !reasoningEffort.isEmpty {
+            if cloud != nil {
+                guard catalogAccount == account, args.indices.contains(modelIndex),
+                      modelInfo[selectedModel]?.efforts?.contains(reasoningEffort) == true else {
+                    errorText = "Refresh the model list and select a supported reasoning effort."
+                    return
+                }
             }
             envelope.append("--effort=" + reasoningEffort)
         }
         if protocolV2 {
             let override = op == "agent" && cloud == nil && args.count > 5 && manualTools(args[4], selectedModel)
             if let limits = advertised?.limits(manualTools: override) { envelope.append("--limits=" + limits) }
+            if (op == "chat" || op == "ask" || op == "agent"),
+               let samplers = SamplingSettings.shared.encodedJSON {
+                envelope.append("--samplers=" + samplers)
+            }
+            if op == "chat" || op == "ask" {
+                let routeProvider = cloud ?? (args.count > 4 ? args[4] : (args.count > 1 ? args[1] : ""))
+                let fallback = ProviderFailoverStore.fallbackCSV(for: routeProvider)
+                if !fallback.isEmpty { envelope.append("--fallback=" + fallback) }
+            }
+            if backupKeyCount > 1 { envelope.append("--keys=" + String(backupKeyCount)) }
             if !images.isEmpty { envelope.append("--images=" + String(images.count)) }
         }
         let accountSlot = op == "agent" && account != nil ? ["--slot=" + slot.rawValue] : []
@@ -1015,13 +1069,25 @@ final class Runner: ObservableObject {
             try? writer.write(contentsOf: buffer)
             try? writer.close()
         }
+        let targetsManagedServer = (op == "chat" || op == "ask" || op == "agent") &&
+            !LocalInferenceManager.shared.activeRoute.isEmpty &&
+            args.contains(LocalInferenceManager.shared.activeRoute)
+        if targetsManagedServer {
+            LocalInferenceManager.shared.beginGeneration()
+        }
         Task {
             let timeout = Task { @MainActor in
                 guard localWorker || extracting else { return }
                 try? await Task.sleep(nanoseconds: extracting ? 20_000_000_000 : 180_000_000_000)
                 if !Task.isCancelled && self.worker === process { self.stop() }
             }
-            defer { timeout.cancel(); pressure?.cancel() }
+            defer {
+                timeout.cancel()
+                pressure?.cancel()
+                if targetsManagedServer {
+                    LocalInferenceManager.shared.endGeneration()
+                }
+            }
             let data = await Task.detached(priority: .userInitiated) { [self] in
                 var data = Data()
                 var shown = ""

@@ -24,7 +24,7 @@ impl Endpoint {
             content.images,
             self.limits.as_ref(),
         )?;
-        self.configure(&mut body, false);
+        self.configure(&mut body, false, model, !content.history.is_empty());
         let url = self
             .url
             .replace(":streamGenerateContent?alt=sse", ":generateContent");
@@ -196,7 +196,7 @@ mod tests {
         ] {
             let mut body = json!({"max_tokens":16,"stream":true});
             let ep = Endpoint::named(id, "a").unwrap();
-            ep.configure(&mut body, false);
+            ep.configure(&mut body, false, "a", false);
             assert_eq!(body[field], 16);
             assert_eq!(body["stream"], false);
             assert!(body.get("stream_options").is_none());
