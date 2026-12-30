@@ -82,20 +82,35 @@ enum Credentials {
          kSecAttrAccount as String: name]
     }
 
+    private static let namesLock = NSLock()
+    private static var cachedNames: (values: [String], expires: Date)?
+
     // Ask for account identifiers only. Never enumerate credential values.
     static func accountNames() -> [String]? {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         return []
         #else
+        namesLock.lock()
+        if let entry = cachedNames, entry.expires > Date() {
+            let values = entry.values
+            namesLock.unlock()
+            return values
+        }
+        namesLock.unlock()
         var request = query("")
         request.removeValue(forKey: kSecAttrAccount as String)
         request[kSecReturnAttributes as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitAll
         var result: CFTypeRef?
         let status = SecItemCopyMatching(KeyServices.quiet(request) as CFDictionary, &result)
-        if status == errSecItemNotFound { return [] }
+        if status == errSecItemNotFound {
+            namesLock.lock(); cachedNames = ([], Date().addingTimeInterval(15)); namesLock.unlock()
+            return []
+        }
         guard status == errSecSuccess, let rows = result as? [[String:Any]] else { return nil }
-        return rows.compactMap { $0[kSecAttrAccount as String] as? String }
+        let names = rows.compactMap { $0[kSecAttrAccount as String] as? String }
+        namesLock.lock(); cachedNames = (names, Date().addingTimeInterval(15)); namesLock.unlock()
+        return names
         #endif
     }
 
@@ -114,8 +129,10 @@ enum Credentials {
     private static let cacheLock = NSLock()
     private static var cache: [String: Data] = [:]
     static func invalidate(_ name: String? = nil) {
-        cacheLock.lock(); defer { cacheLock.unlock() }
+        cacheLock.lock()
         if let name { cache.removeValue(forKey: name) } else { cache.removeAll() }
+        cacheLock.unlock()
+        namesLock.lock(); cachedNames = nil; namesLock.unlock()
     }
     static var cachedCount: Int { cacheLock.lock(); defer { cacheLock.unlock() }; return cache.count }
 
@@ -123,7 +140,10 @@ enum Credentials {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         return errSecInteractionNotAllowed
         #else
-        defer { if payload.isEmpty { invalidate(name) } else { cacheLock.lock(); cache[name] = payload; cacheLock.unlock() } }
+        defer {
+            namesLock.lock(); cachedNames = nil; namesLock.unlock()
+            if payload.isEmpty { invalidate(name) } else { cacheLock.lock(); cache[name] = payload; cacheLock.unlock() }
+        }
         let search = KeyServices.quiet(query(name))
         if payload.isEmpty { return SecItemDelete(search as CFDictionary) }
         let value = [kSecValueData as String: payload]
@@ -185,20 +205,42 @@ enum VaultKey {
 
     @MainActor private static var cached: Data?
     @MainActor private static var expiry: Task<Void, Never>?
+    @MainActor private static var sleepObserverInstalled = false
+
+    @MainActor private static func installSleepObserverIfNeeded() {
+        #if !MARS_RUNNER_TEST && !MARS_UI_TEST && !MARS_KEYCHAIN_TEST
+        guard !sleepObserverInstalled else { return }
+        sleepObserverInstalled = true
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { _ in
+                Task { @MainActor in VaultKey.lock() }
+            }
+        }
+        #endif
+    }
 
     @MainActor static func lock() {
         expiry?.cancel()
+        expiry = nil
+        if var existing = cached {
+            existing.resetBytes(in: 0..<existing.count)
+        }
         cached = nil
     }
 
+    /// Retain the authorized vault key for an active 30-minute sliding session
+    /// window (cleared immediately on macOS sleep/screen lock or explicit lock)
+    /// so authorized sessions do not repeatedly trigger Keychain prompts every 60s.
     @MainActor private static func remember(_ bytes: Data?) -> Data? {
         #if !MARS_KEYCHAIN_TEST
         if let bytes {
+            installSleepObserverIfNeeded()
             cached = bytes
             expiry?.cancel()
             expiry = Task {
-                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
-                cached = nil
+                do { try await Task.sleep(nanoseconds: 1_800_000_000_000) } catch { return }
+                lock()
             }
         }
         #endif
@@ -220,7 +262,7 @@ enum VaultKey {
         // Test builds never touch this Mac's Keychain.
         return Data(repeating: 35, count: 32)
         #else
-        if let cached { return cached }
+        if let cached { return remember(cached) }
         guard KeyServices.pending == nil else { return nil }
         let (status, value) = KeyServices.read(item)
         if status == errSecSuccess {
