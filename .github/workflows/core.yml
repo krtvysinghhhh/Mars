@@ -27,6 +27,7 @@ jobs:
         run: sh scripts/mac.sh
         env:
           RUSTUP_TOOLCHAIN: 1.88.0
+          MARS_BUILD_CHANNEL: ${{ github.ref_name }}
       - name: Check installer rollback on disposable bundles
         if: runner.os == 'macOS'
         run: python3 tests/install.py
@@ -40,15 +41,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Archive the checked development app
-        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/dev/headless-core'
+        if: runner.os == 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/dev/headless-core' || startsWith(github.ref, 'refs/heads/release/mars-'))
         run: |
+          test "$(uname -m)" = arm64
+          for name in Mars mars-core mars-extract; do
+            lipo -verify_arch arm64 "target/Mars.app/Contents/MacOS/$name"
+          done
           ditto -c -k --sequesterRsrc --keepParent target/Mars.app target/Mars-development.zip
           ditto -x -k target/Mars-development.zip "$RUNNER_TEMP/mars-check"
           codesign --verify --strict --deep "$RUNNER_TEMP/mars-check/Mars.app"
           cd target
           shasum -a 256 Mars-development.zip > Mars-development.zip.sha256
+          shasum -a 256 -c Mars-development.zip.sha256
       - name: Keep the ad hoc build for acceptance testing
-        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/dev/headless-core'
+        if: runner.os == 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/dev/headless-core' || startsWith(github.ref, 'refs/heads/release/mars-'))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Mars-development-${{ github.sha }}
