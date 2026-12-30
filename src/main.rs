@@ -384,14 +384,14 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 | "checkpoint-list" | "checkpoint-diff" | "checkpoint-restore" | "worktree-list"
                 | "worktree-create" | "worktree-remove" | "skills-list" | "skills-view"
                 | "skills-create" | "rag-index" | "rag-search" | "rag-list" | "rag-delete"
-                | "api-serve" | "git-status" | "git-branch-create" | "git-commit" | "git-push"
-                | "git-diff" | "doctor" | "harness-detect" | "harness-plan" | "remote-pair"
-                | "remote-tunnel" | "gateway-manifest" | "gateway-envelope" | "memory-snapshot"
-                | "memory-save" | "skills-curate" | "review-prompt" | "web-fetch" | "web-backends"
-                | "oauth-providers" | "mcp-serve" | "codemode" | "remote-serve" | "gateway-send"
-                | "hub-search" | "hub-model" | "hub-compat" | "plugin-validate" | "plugin-test"
-                | "plugin-install" | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove"
-                | "plugin-rollback",
+                | "api-serve" | "git-status" | "git-stage" | "git-unstage" | "git-branch-create"
+                | "git-commit" | "git-push" | "git-diff" | "doctor" | "harness-detect"
+                | "harness-plan" | "remote-pair" | "remote-tunnel" | "gateway-manifest"
+                | "gateway-envelope" | "memory-snapshot" | "memory-save" | "skills-curate"
+                | "review-prompt" | "web-fetch" | "web-backends" | "oauth-providers" | "mcp-serve"
+                | "codemode" | "remote-serve" | "gateway-send" | "hub-search" | "hub-model"
+                | "hub-compat" | "plugin-validate" | "plugin-test" | "plugin-install"
+                | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove" | "plugin-rollback",
             ) if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
@@ -935,6 +935,12 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         }
         ["git-status", repo] => {
             println!("{}", mars_core::git_actions::status(repo.as_ref())?);
+        }
+        ["git-stage", repo, path] => {
+            println!("{}", mars_core::git_actions::stage_file(repo.as_ref(), path)?);
+        }
+        ["git-unstage", repo, path] => {
+            println!("{}", mars_core::git_actions::unstage_file(repo.as_ref(), path)?);
         }
         ["git-branch-create", repo, branch] => {
             println!("{}", mars_core::git_actions::create_branch(repo.as_ref(), branch)?);
