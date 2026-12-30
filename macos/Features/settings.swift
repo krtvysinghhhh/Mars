@@ -192,16 +192,35 @@ struct SettingsView: View {
                 Spacer()
             }
         default:
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 BrandMark(width: 48)
                 Text("Mars").font(.title3.weight(.semibold))
-                Text("Version 0.2.0").foregroundColor(.secondary)
-                Text("Build \(Bundle.main.object(forInfoDictionaryKey: "MarsSourceCommit") as? String ?? "unknown")")
-                    .font(.caption).foregroundColor(.secondary).textSelection(.enabled)
-                Text("Native SwiftUI client · Rust helper").foregroundColor(.secondary)
+                Text("Native SwiftUI macOS application · Rust core").foregroundColor(.secondary)
+                Divider()
+                LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0")
+                LabeledContent("Build number", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev")
+                LabeledContent("Source commit", value: Bundle.main.object(forInfoDictionaryKey: "MarsSourceCommit") as? String ?? "unknown")
+                    .textSelection(.enabled)
+                LabeledContent("Build channel", value: Bundle.main.object(forInfoDictionaryKey: "MarsBuildChannel") as? String ?? "development")
+                LabeledContent("Architecture", value: Self.architecture)
+                LabeledContent("macOS", value: ProcessInfo.processInfo.operatingSystemVersionString)
+                Divider()
+                Text("Local inference runtimes").font(.headline)
+                LabeledContent("llama-server", value: Self.runtimeStatus(["/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server"]))
+                LabeledContent("llama-completion", value: Self.runtimeStatus(["/opt/homebrew/bin/llama-completion", "/usr/local/bin/llama-completion"]))
+                LabeledContent("mlx-lm", value: Self.runtimeStatus([
+                    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/uv/tools/mlx-lm/bin/python").path,
+                    "/opt/homebrew/bin/mlx_lm.server"
+                ]))
                 Spacer()
             }
         }
+    }
+    private static func runtimeStatus(_ paths: [String]) -> String {
+        if let found = paths.first(where: FileManager.default.isExecutableFile) {
+            return "Installed (\(found))"
+        }
+        return "Not installed"
     }
     private static var architecture: String {
         #if arch(arm64)

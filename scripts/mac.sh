@@ -53,9 +53,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Mars</string>
 <key>CFBundleDisplayName</key><string>Mars</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2.0</string>
-<key>CFBundleVersion</key><string>200</string>
+<key>CFBundleShortVersionString</key><string>__MARS_VERSION__</string>
+<key>CFBundleVersion</key><string>__MARS_BUILD_NUMBER__</string>
 <key>MarsSourceCommit</key><string>__MARS_SOURCE_COMMIT__</string>
+<key>MarsBuildChannel</key><string>__MARS_BUILD_CHANNEL__</string>
 <key>NSMicrophoneUsageDescription</key><string>Record your voice when you choose Record to dictate a draft.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe your voice on this Mac for review before inserting text into a draft.</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
@@ -67,8 +68,16 @@ if [ -n "${MARS_ACCOUNT_ORIGIN:-}" ]; then
     plutil -insert MarsAccountOrigin -string "$MARS_ACCOUNT_ORIGIN" "$app/Contents/Info.plist"
 fi
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
+mars_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 source_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
-sed -i '' "s/__MARS_SOURCE_COMMIT__/$source_commit/" "$app/Contents/Info.plist"
+build_number=$(git rev-list --count HEAD 2>/dev/null || echo 300)
+build_channel=${MARS_BUILD_CHANNEL:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo development)}
+sed -i '' \
+  -e "s|__MARS_VERSION__|$mars_version|" \
+  -e "s|__MARS_BUILD_NUMBER__|$build_number|" \
+  -e "s|__MARS_SOURCE_COMMIT__|$source_commit|" \
+  -e "s|__MARS_BUILD_CHANNEL__|$build_channel|" \
+  "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 identity=${MARS_SIGN_IDENTITY:--}
 codesign --force --sign "$identity" "$app/Contents/MacOS/mars-core"
