@@ -216,7 +216,6 @@ struct Workspace: View {
     @ViewState var folder = ""
     @AppStorage("mars.chat.hidden") var hiddenChats = ""
     @AppStorage("mars.chat.default") var preferredChat = ""
-    @FocusState var modelFilterFocused: Bool
     @ViewState var localExecutable = ChatModels.engine
     @ViewState var mlxPython = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".local/share/uv/tools/mlx-lm/bin/python").path
