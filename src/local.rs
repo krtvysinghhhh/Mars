@@ -102,6 +102,17 @@ pub fn run_stdin(
     prompt_bytes: Option<u64>,
 ) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
+    Err(worker(binary, model, memory, metal, prompt_bytes)?.exec())
+}
+
+#[cfg(unix)]
+fn worker(
+    binary: &Path,
+    model: &Path,
+    memory: u64,
+    metal: bool,
+    prompt_bytes: Option<u64>,
+) -> io::Result<Command> {
     if !binary.is_absolute() || (metal && !cfg!(all(target_os = "macos", target_arch = "aarch64")))
     {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -162,7 +173,94 @@ pub fn run_stdin(
             worker.args(["--device", "none", "--no-kv-offload", "--no-op-offload"]);
         }
     }
-    Err(worker.exec())
+    Ok(worker)
+}
+
+/// Strip llama.cpp special end-of-turn markers and accidental prompt echoes.
+pub fn sanitize_local_reply(raw: &str, prompt: &str) -> String {
+    let mut text = raw.trim();
+    if !prompt.is_empty() && text.starts_with(prompt) {
+        text = text[prompt.len()..].trim();
+    }
+    for suffix in [
+        "[end of text]",
+        "<|im_end|>",
+        "<|eot_id|>",
+        "<|endoftext|>",
+        "</s>",
+    ] {
+        while let Some(stripped) = text.strip_suffix(suffix) {
+            text = stripped.trim();
+        }
+    }
+    text.to_owned()
+}
+
+/// Run a cancellable, bounded direct GGUF conversational turn via `llama-completion`
+/// when no persistent `llama-server` is running.
+#[cfg(unix)]
+pub fn chat(
+    binary: &Path,
+    model: &Path,
+    memory: u64,
+    prompt: &str,
+    history: &[(String, String)],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> io::Result<String> {
+    use std::io::Write;
+    let plan = configuration(model, memory)?;
+    let reserve = if plan.architecture == "qwen35" {
+        80
+    } else {
+        272
+    };
+    let mut text = prompt.to_owned();
+    for (question, answer) in history.iter().rev() {
+        let prefix = format!("User: {question}\nAssistant: {answer}\nUser: ");
+        if prefix.len() + text.len() + reserve > plan.context as usize {
+            break;
+        }
+        text.insert_str(0, &prefix);
+    }
+    let mut child = worker(binary, model, memory, false, Some(text.len() as u64))?
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Err(err) = child.stdin.take().unwrap().write_all(text.as_bytes()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
+    let pipe = child.stdout.take().unwrap();
+    let reader = thread::spawn(move || {
+        let mut data = Vec::new();
+        pipe.take(1_048_577).read_to_end(&mut data)?;
+        Ok::<_, io::Error>(data)
+    });
+    let started = Instant::now();
+    while child.try_wait()?.is_none() {
+        if cancel.load(std::sync::atomic::Ordering::Acquire)
+            || started.elapsed() > Duration::from_secs(180)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    let result = child.wait()?;
+    let data = reader
+        .join()
+        .map_err(|_| io::Error::other("Local output interrupted"))??;
+    if data.len() > 1_048_576 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let reply = sanitize_local_reply(&String::from_utf8_lossy(&data), &text);
+    if !result.success() || reply.is_empty() {
+        return Err(io::Error::other("No local response"));
+    }
+    Ok(reply)
 }
 
 /// Compare user-selected quantizations of the same model. Numeric codes match

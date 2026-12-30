@@ -405,6 +405,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 .and_then(|pair| Endpoint::named(&pair[1], "catalog").ok())
                 .is_some_and(|ep| ep.is_local());
         let message = match (&error,local) {
+            (Error::Http(400,_),false) => "The provider rejected this request (HTTP 400). Choose a text chat model, remove unsupported attachments, or shorten the prompt.".into(),
             (Error::Connect,true) => "Could not connect to the local server. Start it and check its listening port.".into(),
             (Error::Http(404,_),true) => "Server reached but /v1/models was not found. Check the port and enable the OpenAI-compatible API.".into(),
             (Error::Protocol,true) => "Malformed model catalog. Check that the port serves the OpenAI-compatible API.".into(),
@@ -497,6 +498,70 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             )
             .map_err(|e| format!("Download failed: {e:?}"))?;
             println!("{}", json!(path));
+        }
+        #[cfg(unix)]
+        ["chat", _, _, _, "gguf", _, ..] | ["ask", "gguf", _] if !piped => {
+            if image_count > 0 {
+                return Err("Text only".into());
+            }
+            let request = if framed { framed_prompt(0)?.0 } else { input()? };
+            let model = env::var("MARS_GGUF").map_err(|_| "Select a downloaded model")?;
+            let binary = env::var("MARS_LLAMA").map_err(|_| "Install llama.cpp")?;
+            let memory = env::var("MARS_RAM")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .ok_or("Missing memory size")?;
+            let cancel = agent_cancel_flag(native)?;
+            let infer = |history: &[(String, String)]| {
+                mars_core::local::chat(
+                    binary.as_ref(),
+                    model.as_ref(),
+                    memory,
+                    &request,
+                    history,
+                    cancel,
+                )
+                .map_err(|_| {
+                    "Request failed: Local inference stopped. Check GGUF compatibility or try a shorter message."
+                })
+            };
+            if args[0] == "ask" {
+                print!("{}", infer(&[])?);
+            } else {
+                let (p, s) = (args[2], args[3]);
+                let mut db = storage(args[1], private)?;
+                let offset = if matches!(
+                    args.get(6),
+                    Some(&"--marsian-prefix" | &"--marsian-history")
+                ) {
+                    args.get(7)
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("Invalid message offset")?
+                } else {
+                    0
+                };
+                let text = request.get(offset..).ok_or("Invalid message")?;
+                let (turn, history) = db
+                    .start_chat(
+                        p,
+                        s,
+                        text,
+                        matches!(args.get(6), Some(&"--history" | &"--marsian-history")),
+                    )
+                    .map_err(|_| "Recover draft first")?;
+                let answer = infer(&history)?;
+                if !db
+                    .checkpoint(p, s, turn, &answer)
+                    .map_err(|_| "Checkpoint failed")?
+                {
+                    return Err("Turn interrupted".into());
+                }
+                db.close_turn(p, s, Some(turn), true)
+                    .map_err(|_| "Save failed")?;
+                let learn_enabled = env::var("MARS_LEARN").as_deref() == Ok("1");
+                mars_core::memory_engine::learn_from_turn(&db, p, s, text, learn_enabled);
+                print!("{answer}");
+            }
         }
         ["chat", path, p, s, provider, model]
         | ["chat", path, p, s, provider, model, "--history"]
@@ -625,6 +690,8 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             }
             db.close_turn(p, s, Some(turn), true)
                 .map_err(|e| e.to_string())?;
+            let learn_enabled = env::var("MARS_LEARN").as_deref() == Ok("1");
+            mars_core::memory_engine::learn_from_turn(&db, p, s, transcript, learn_enabled);
             let model_used = (active_model != *model).then_some(active_model.as_str());
             usage_report_ex(usage, plan.as_ref(), model_used, Some(used_key_index));
         }
@@ -1377,7 +1444,12 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                             .as_secs() as i64,
                     )
                     .map(|v| serde_json::json!(v)),
-                ("forget", [key]) => db.forget(p, key).map(|v| serde_json::json!(v)),
+                ("forget", [key]) => Ok(serde_json::json!(
+                    mars_core::memory_engine::forget_memory(&db, p, key)
+                )),
+                ("memory-context", [query]) => Ok(serde_json::json!(
+                    mars_core::memory_engine::retrieve_for_prompt(&db, p, query, 2048)
+                )),
                 ("import", [title]) => db
                     .document(p, title, &input()?)
                     .map(|v| serde_json::json!(v)),

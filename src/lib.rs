@@ -36,6 +36,7 @@ pub mod git_actions;
 pub mod harness;
 pub mod hub;
 pub mod local;
+pub mod memory_engine;
 pub mod memory_files;
 pub mod plugins;
 pub mod rag;
