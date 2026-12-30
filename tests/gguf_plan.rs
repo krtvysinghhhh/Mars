@@ -238,3 +238,60 @@ fn hybrid_requires_the_supported_state_layout_and_memory_budget() {
     data[n - 4] = 8;
     assert!(plan(&data[..], 2 << 30, 8 << 30).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn retry_only_empty_successful_local_completions() {
+    use mars_core::local::chat;
+    use std::{fs, os::unix::fs::PermissionsExt, sync::atomic::AtomicBool};
+
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("mars-local-retry-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let model = root.join("test.gguf");
+    fs::write(&model, metadata(512)).unwrap();
+    let engine = root.join("llama-completion");
+    fs::write(
+        &engine,
+        br#"#!/bin/sh
+input=$(cat)
+printf . >> "$0.calls"
+case "$input" in
+  fail) exit 2 ;;
+  empty) printf '[end of text]' ;;
+  echo) case " $* " in
+          *" --temp 0 "*) printf 'A real reply' ;;
+          *) printf '%s\n[end of text]' "$input" ;;
+        esac ;;
+  *) printf 'First reply' ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).unwrap();
+    let call = |prompt, cancelled, count| {
+        let log = root.join("llama-completion.calls");
+        fs::write(&log, "").unwrap();
+        let result = chat(
+            &engine,
+            &model,
+            8 << 30,
+            prompt,
+            &[],
+            &AtomicBool::new(cancelled),
+        );
+        assert_eq!(fs::read(log).unwrap().len(), count);
+        result
+    };
+    assert_eq!(call("normal", false, 1).unwrap(), "First reply");
+    assert_eq!(call("echo", false, 2).unwrap(), "A real reply");
+    assert!(call("empty", false, 2).is_err());
+    assert!(call("fail", false, 1).is_err());
+    assert_eq!(
+        call("echo", true, 0).unwrap_err().kind(),
+        std::io::ErrorKind::Interrupted
+    );
+    fs::remove_dir_all(root).unwrap();
+}

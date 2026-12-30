@@ -550,7 +550,13 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                         matches!(args.get(6), Some(&"--history" | &"--marsian-history")),
                     )
                     .map_err(|_| "Recover draft first")?;
-                let answer = infer(&history)?;
+                let answer = match infer(&history) {
+                    Ok(answer) => answer,
+                    Err(err) => {
+                        let _ = db.close_turn(p, s, Some(turn), false);
+                        return Err(err.into());
+                    }
+                };
                 if !db
                     .checkpoint(p, s, turn, &answer)
                     .map_err(|_| "Checkpoint failed")?
@@ -685,9 +691,18 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             {
                 return Err("Turn interrupted. Inspect draft.".into());
             }
-            let (usage, plan) = result.map_err(|e| failure(e, "chat", true))?;
+            let (usage, plan) = match result {
+                Ok(ok) => ok,
+                Err(e) => {
+                    if answer.is_empty() {
+                        let _ = db.close_turn(p, s, Some(turn), false);
+                    }
+                    return Err(failure(e, "chat", !answer.is_empty()));
+                }
+            };
             if answer.is_empty() {
-                return Err("Empty response. Inspect draft.".into());
+                let _ = db.close_turn(p, s, Some(turn), false);
+                return Err("Empty response.".into());
             }
             db.close_turn(p, s, Some(turn), true)
                 .map_err(|e| e.to_string())?;

@@ -178,6 +178,7 @@ struct Workspace: View {
     @ViewState var showLocalServer = false
     @ViewState var showCheckpoints = false
     @ViewState var showSkillsStudio = false
+    @ViewState var chatModelsExpanded = false
     @ViewState var showLocalApiRag = false
     @ViewState var showGitActions = false
     @ViewState var showDoctor = false
@@ -1346,6 +1347,7 @@ struct Workspace: View {
                 Spacer()
                 Button("Manage") {
                     showModelPopover = false
+                    chatModelsExpanded = true
                     section = "Settings"
                 }.buttonStyle(.plain).foregroundColor(.secondary).font(.caption)
                 Button("Connect…") {
@@ -1562,9 +1564,8 @@ struct Workspace: View {
         if !runner.active { queuedPrompt = nil }
     }
 
-    @ViewBuilder func messageView(_ message: Runner.TimelineMessage) -> some View {
+    @ViewBuilder func messageView(_ message: Runner.TimelineMessage, previous: Runner.TimelineMessage?) -> some View {
         let canAct = !runner.active && input.isEmpty && runner.attachment == nil
-        let previous = runner.timeline.last(where: { $0.id < message.id })
         MessageRow(
             message: message,
             onBranch: { prepareBranch(message, edit: false) },
@@ -1580,7 +1581,7 @@ struct Workspace: View {
                     Button("Edit in new branch…") { prepareBranch(message, edit: true) }
                         .disabled(runner.active || !input.isEmpty || runner.attachment != nil)
                 } else if message.role == "assistant",
-                          let previous = runner.timeline.last(where: { $0.id < message.id }),
+                          let previous,
                           previous.role == "user", !previous.truncated {
                     Button("Review prompt for regeneration…") { prepareBranch(previous, edit: true) }
                         .disabled(runner.active || !input.isEmpty || runner.attachment != nil)
@@ -1591,8 +1592,12 @@ struct Workspace: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14 * theme.spacing) {
-                    ForEach(runner.timeline) { message in
-                        messageView(message).id(message.id)
+                    let visibleCount = min(runner.timeline.count, 120)
+                    let startOffset = runner.timeline.count - visibleCount
+                    ForEach(startOffset..<runner.timeline.count, id: \.self) { index in
+                        let message = runner.timeline[index]
+                        let previous = index > 0 ? runner.timeline[index - 1] : nil
+                        messageView(message, previous: previous).id(message.id)
                     }
                     if let pending = runner.pendingUserText,
                        runner.timeline.last?.role != "user" || runner.timeline.last?.body != pending {
@@ -2429,7 +2434,7 @@ struct Workspace: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Settings").font(DesignTokens.heading)
-                DisclosureGroup("Chat Models") { ChatModelSettings(home: home) }
+                DisclosureGroup("Chat Models", isExpanded: $chatModelsExpanded) { ChatModelSettings(home: home) }
                 LocalAccountView(runner: runner, home: home, vault: vault)
                 Divider()
                 VaultControlsView(runner: runner, home: home)

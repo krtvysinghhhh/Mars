@@ -207,7 +207,6 @@ pub fn chat(
     history: &[(String, String)],
     cancel: &std::sync::atomic::AtomicBool,
 ) -> io::Result<String> {
-    use std::io::Write;
     let plan = configuration(model, memory)?;
     let reserve = if plan.architecture == "qwen35" {
         80
@@ -222,7 +221,37 @@ pub fn chat(
         }
         text.insert_str(0, &prefix);
     }
-    let mut child = worker(binary, model, memory, false, Some(text.len() as u64))?
+    let mut command = worker(binary, model, memory, false, Some(text.len() as u64))?;
+    let started = Instant::now();
+    let mut reply = chat_attempt(&mut command, &text, cancel, started)?;
+    // Some small models echo the prompt and immediately stop. Only retry a
+    // successful, empty local completion, within the original turn deadline.
+    if reply.is_empty() && binary.file_name() == Some("llama-completion".as_ref()) {
+        command.args(["--temp", "0"]);
+        reply = chat_attempt(&mut command, &text, cancel, started)?;
+    }
+    if reply.is_empty() {
+        return Err(io::Error::other("No local response"));
+    }
+    Ok(reply)
+}
+
+#[cfg(unix)]
+fn chat_attempt(
+    command: &mut Command,
+    text: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    started: Instant,
+) -> io::Result<String> {
+    use std::io::Write;
+    let interrupted = || {
+        cancel.load(std::sync::atomic::Ordering::Acquire)
+            || started.elapsed() >= Duration::from_secs(180)
+    };
+    if interrupted() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -238,11 +267,8 @@ pub fn chat(
         pipe.take(1_048_577).read_to_end(&mut data)?;
         Ok::<_, io::Error>(data)
     });
-    let started = Instant::now();
     while child.try_wait()?.is_none() {
-        if cancel.load(std::sync::atomic::Ordering::Acquire)
-            || started.elapsed() > Duration::from_secs(180)
-        {
+        if interrupted() {
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::ErrorKind::Interrupted.into());
@@ -256,11 +282,13 @@ pub fn chat(
     if data.len() > 1_048_576 {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let reply = sanitize_local_reply(&String::from_utf8_lossy(&data), &text);
-    if !result.success() || reply.is_empty() {
-        return Err(io::Error::other("No local response"));
+    if interrupted() {
+        return Err(io::ErrorKind::Interrupted.into());
     }
-    Ok(reply)
+    if !result.success() {
+        return Err(io::Error::other("Local worker failed"));
+    }
+    Ok(sanitize_local_reply(&String::from_utf8_lossy(&data), text))
 }
 
 /// Compare user-selected quantizations of the same model. Numeric codes match

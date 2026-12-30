@@ -119,6 +119,9 @@ struct MessageContent: View, Equatable {
     }
 
     private func inline(_ value: String) -> AttributedString {
+        if !value.contains(where: { "*_`[~\\".contains($0) }) {
+            return AttributedString(value)
+        }
         var result = (try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(value)
         result.link = nil
         return result
