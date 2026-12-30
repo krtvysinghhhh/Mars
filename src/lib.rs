@@ -46,4 +46,5 @@ pub mod remote_daemon;
 pub mod security_hook;
 pub mod skills;
 pub mod subagent;
+pub mod usage_stats;
 pub mod web_tools;

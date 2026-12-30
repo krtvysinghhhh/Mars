@@ -1467,6 +1467,8 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 ("memory-context", [query]) => Ok(serde_json::json!(
                     mars_core::memory_engine::retrieve_for_prompt(&db, p, query, 2048)
                 )),
+                ("usage-stats", []) => mars_core::usage_stats::project_usage(&db, p)
+                    .map_err(|_| rusqlite::Error::InvalidQuery),
                 ("import", [title]) => db
                     .document(p, title, &input()?)
                     .map(|v| serde_json::json!(v)),
