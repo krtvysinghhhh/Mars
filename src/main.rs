@@ -389,9 +389,10 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 | "harness-plan" | "remote-pair" | "remote-tunnel" | "gateway-manifest"
                 | "gateway-envelope" | "memory-snapshot" | "memory-save" | "skills-curate"
                 | "review-prompt" | "web-fetch" | "web-backends" | "oauth-providers" | "mcp-serve"
-                | "codemode" | "remote-serve" | "gateway-send" | "hub-search" | "hub-model"
-                | "hub-compat" | "plugin-validate" | "plugin-test" | "plugin-install"
-                | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove" | "plugin-rollback",
+                | "codemode" | "remote-serve" | "gateway-send" | "lsp-servers" | "lsp-symbols"
+                | "subagent-plan" | "hub-search" | "hub-model" | "hub-compat" | "plugin-validate"
+                | "plugin-test" | "plugin-install" | "plugin-list" | "plugin-run" | "plugin-set"
+                | "plugin-remove" | "plugin-rollback",
             ) if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
@@ -958,6 +959,16 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         }
         ["git-diff", repo, file] => {
             println!("{}", mars_core::git_actions::diff(repo.as_ref(), Some(file))?);
+        }
+        ["lsp-servers"] => {
+            println!("{}", mars_core::lsp::detect_servers());
+        }
+        ["lsp-symbols", repo, query] => {
+            println!("{}", mars_core::lsp::workspace_symbols(repo.as_ref(), query, 100)?);
+        }
+        ["subagent-plan", repo, role] => {
+            let goal = if framed { framed_prompt(0)?.0 } else { input()? };
+            println!("{}", mars_core::subagent::build_plan(repo.as_ref(), role, &goal, 0)?);
         }
         ["doctor"] => {
             println!("{}", mars_core::doctor::run(None));
