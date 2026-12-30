@@ -12,6 +12,11 @@ pub const MAX_DOC_BYTES: usize = 2 * 1024 * 1024;
 
 fn open_rag_db(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|_| "Cannot open RAG database.")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
@@ -65,14 +70,58 @@ fn chunk_text(text: &str, chunk_chars: usize, overlap_chars: usize) -> Vec<Strin
     chunks
 }
 
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
+    )
+}
+
+/// Unicode-aware lexical tokenizer that preserves full identifiers, splits
+/// `camelCase` / `snake_case` code tokens, and indexes CJK unigrams/bigrams.
 fn term_vector(text: &str) -> HashMap<String, f64> {
     let mut counts: HashMap<String, f64> = HashMap::new();
-    for word in text
-        .to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| w.len() >= 2)
-    {
-        *counts.entry(word.to_owned()).or_insert(0.0) += 1.0;
+    for raw in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        if raw.is_empty() {
+            continue;
+        }
+        let lower = raw.to_lowercase();
+        if lower.chars().count() >= 2 {
+            *counts.entry(lower.clone()).or_insert(0.0) += 1.0;
+        }
+        // Split snake_case and camelCase identifiers into searchable sub-tokens.
+        for part in raw.split('_') {
+            if part.is_empty() {
+                continue;
+            }
+            let mut buf = String::new();
+            let mut prev_lower = false;
+            for ch in part.chars() {
+                if is_cjk(ch) {
+                    if buf.chars().count() >= 2 {
+                        *counts.entry(buf.to_lowercase()).or_insert(0.0) += 0.75;
+                    }
+                    buf.clear();
+                    *counts.entry(ch.to_string()).or_insert(0.0) += 1.0;
+                    prev_lower = false;
+                    continue;
+                }
+                if ch.is_uppercase() && prev_lower && !buf.is_empty() {
+                    if buf.chars().count() >= 2 {
+                        *counts.entry(buf.to_lowercase()).or_insert(0.0) += 0.75;
+                    }
+                    buf.clear();
+                }
+                buf.push(ch);
+                prev_lower = ch.is_lowercase();
+            }
+            if buf.chars().count() >= 2 {
+                let sub = buf.to_lowercase();
+                if sub != lower {
+                    *counts.entry(sub).or_insert(0.0) += 0.75;
+                }
+            }
+        }
     }
     counts
 }
