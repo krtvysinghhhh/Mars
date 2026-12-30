@@ -37,18 +37,18 @@ pub fn run(data_dir: Option<&Path>) -> Value {
 
     // 2. Local inference runtimes
     let has_llama_server = check_bin("llama-server");
+    let has_llama_completion = check_bin("llama-completion");
     let has_llama_cli = check_bin("llama-cli");
     let has_python = check_bin("python3");
     push(
         "local_runtimes",
-        if has_llama_server || has_llama_cli {
+        if has_llama_server || has_llama_completion || has_llama_cli {
             "ok"
         } else {
             "info"
         },
         format!(
-            "llama-server={}, llama-cli={}, python3={}",
-            has_llama_server, has_llama_cli, has_python
+            "llama-server={has_llama_server}, llama-completion={has_llama_completion}, llama-cli={has_llama_cli}, python3={has_python}"
         ),
     );
 
@@ -59,10 +59,7 @@ pub fn run(data_dir: Option<&Path>) -> Value {
     push(
         "external_harnesses",
         "info",
-        format!(
-            "claude={}, codex={}, opencode={}",
-            has_claude, has_codex, has_opencode
-        ),
+        format!("claude={has_claude}, codex={has_codex}, opencode={has_opencode}"),
     );
 
     // 4. Remote tunnel tools (Tier 3B)
@@ -71,10 +68,7 @@ pub fn run(data_dir: Option<&Path>) -> Value {
     push(
         "remote_tunnels",
         "info",
-        format!(
-            "tailscale={}, cloudflared={}",
-            has_tailscale, has_cloudflared
-        ),
+        format!("tailscale={has_tailscale}, cloudflared={has_cloudflared}"),
     );
 
     // 5. Provider manifest & bundled model registry

@@ -20,6 +20,8 @@ jobs:
       - run: sh scripts/verify.sh
         env:
           RUSTUP_TOOLCHAIN: 1.88.0
+      - name: Run identity service tests
+        run: node services/identity/test.mjs
       - name: Compile and validate local SwiftUI app
         if: runner.os == 'macOS'
         run: sh scripts/mac.sh
