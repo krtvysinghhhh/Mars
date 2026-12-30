@@ -2,9 +2,8 @@ cask "mars" do
   arch arm: "arm64"
 
   version "0.3.0"
-  # Populated automatically by `.github/workflows/release.yml` from `SHA256SUMS`
-  # when a signed macOS release archive is published.
-  sha256 :no_check
+  # Local ARM64 candidate 493c322. Refresh from the published ZIP if rebuilt.
+  sha256 "8f6bfe7fdb647383ddb4e52db61f7d44c6a2ffe567290acdc3ebb40dcad6fb23"
 
   url "https://github.com/krtvysinghhhh/Mars/releases/download/v#{version}/Mars-#{version}-#{arch}.zip",
       verified: "github.com/krtvysinghhhh/Mars/"
