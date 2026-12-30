@@ -1,0 +1,83 @@
+canonical_provider_id,provider_name,category,hermes_agent,opencode,t3code,models_dev,mars_status,parity_notes
+openai,OpenAI,major_direct,yes,yes,no,yes,implemented,Both Chat Completions and Responses API supported
+anthropic,Anthropic,major_direct,yes,yes,no,yes,implemented,"Includes native PDF, vision, extended thinking, prompt caching"
+gemini,Google Gemini,major_direct,no,yes,no,yes,implemented,Includes thinkingBudget and sparse pagination
+xai,xAI Grok,major_direct,yes,yes,no,yes,implemented,API key on api.x.ai; OAuth subscription routed separately
+deepseek,DeepSeek,major_direct,yes,yes,no,yes,implemented,Long header/chunk timeout profile for reasoning models
+mistral,Mistral AI,major_direct,no,yes,no,yes,implemented,Supports tool calling and vision on Pixtral/Mistral Large
+cohere,Cohere,major_direct,no,yes,no,yes,implemented,Uses Cohere chat-endpoint filter during discovery
+perplexity,Perplexity,major_direct,no,yes,no,yes,implemented,Sonar search-grounded models + perplexity-orchestrator
+ai21,AI21 Labs,major_direct,no,no,no,no,deprecated,Absent from all 4 upstream registries; Jamba legacy API deprecated in ecosystem
+zai,Z.AI / Zhipu GLM,major_direct,yes,yes,no,yes,implemented,"Global Z.AI, China Zhipu, and Coding Plan variants"
+moonshotai,Moonshot AI / Kimi,major_direct,yes,yes,no,yes,implemented,"Global, China, and Kimi For Coding variants"
+minimax,MiniMax,major_direct,yes,yes,no,yes,implemented,Uses Anthropic Messages-compatible endpoint
+alibaba,Alibaba Qwen (DashScope),major_direct,yes,yes,no,yes,implemented,"Includes Intl, China, Coding Plan, Token Plan, and Qwen OAuth"
+xiaomi,Xiaomi MiMo,major_direct,yes,no,no,yes,implemented,Global + AMS/CN/SGP Token Plan regional endpoints
+stepfun,StepFun,major_direct,yes,no,no,yes,implemented,"Global, China, and Step Plan variants"
+upstage,Upstage,major_direct,yes,no,no,yes,implemented,Solar Pro / Solar Mini models
+arcee,Arcee AI,major_direct,yes,no,no,yes,implemented,Virtuoso / Maestro / Trinity models
+tencent-tokenhub,Tencent TokenHub & TokenPlan,major_direct,yes,no,no,yes,implemented,TokenHub OpenAI-compat + TokenPlan + Coding Plan
+groq,Groq,cloud_inference,no,yes,no,yes,implemented,Low-latency LPU inference
+cerebras,Cerebras,cloud_inference,no,yes,no,yes,implemented,High-speed wafer-scale inference
+together,Together AI,cloud_inference,no,yes,no,yes,implemented,Open-weights inference
+fireworks,Fireworks AI,cloud_inference,yes,yes,no,yes,implemented,Fast serverless & dedicated models
+nvidia,NVIDIA NIM / Build,cloud_inference,yes,no,no,yes,implemented,NVIDIA NIM hosted endpoints
+huggingface,Hugging Face,cloud_inference,yes,no,no,yes,implemented,HF Inference Providers router
+deepinfra,DeepInfra,cloud_inference,yes,yes,no,yes,implemented,OpenAI-compatible endpoint
+sambanova,SambaNova,cloud_inference,no,no,no,yes,implemented,RDU inference
+novita,NovitaAI,cloud_inference,yes,no,no,yes,implemented,OpenAI-compatible endpoint
+nebius,Nebius Token Factory,cloud_inference,yes,no,no,yes,implemented,OpenAI-compatible endpoint
+gmicloud,GMI Cloud,cloud_inference,yes,no,no,yes,implemented,OpenAI-compatible endpoint
+baseten,Baseten,cloud_inference,no,yes,no,yes,implemented,OpenAI-compatible Model APIs
+chutes,Chutes,cloud_inference,no,no,no,yes,implemented,Decentralized inference OpenAI-compatible
+siliconflow,SiliconFlow,cloud_inference,no,no,no,yes,implemented,Global and China endpoints
+replicate,Replicate,cloud_inference,no,no,no,no,unsupported,Uses asynchronous predictions API without standardized OpenAI/Anthropic chat/tool schema
+ollama-cloud,Ollama Cloud,cloud_inference,yes,no,no,yes,implemented,Hosted Ollama Cloud endpoint
+cloudflare-workers-ai,Cloudflare Workers AI,cloud_inference,no,yes,no,yes,implemented,Requires Cloudflare Account ID
+databricks,Databricks,cloud_inference,no,yes,no,yes,implemented,Requires Databricks workspace host
+ovhcloud,OVHcloud AI Endpoints,cloud_inference,no,no,no,yes,implemented,European sovereign cloud inference
+scaleway,Scaleway,cloud_inference,no,no,no,yes,implemented,European cloud inference
+venice,Venice AI,cloud_inference,no,yes,no,yes,implemented,Privacy-focused OpenAI-compatible inference
+amazon-bedrock,Amazon Bedrock,enterprise,yes,yes,no,yes,implemented,Pure-Rust AWS SigV4 Converse/ConverseStream
+amazon-bedrock-mantle,Amazon Bedrock Mantle,enterprise,no,yes,no,yes,implemented,OpenAI-compatible Bedrock Mantle API
+google-vertex,Google Vertex AI,enterprise,yes,yes,no,yes,implemented,Requires project_id + region; supports Gemini and Anthropic-on-Vertex
+azure-openai,Azure OpenAI,enterprise,no,yes,no,yes,implemented,Deployment-based URL + api-version
+azure-ai-foundry,Azure AI Foundry,enterprise,yes,yes,no,yes,implemented,Foundry model inference endpoint
+sap-ai-core,SAP AI Core,enterprise,no,yes,no,yes,implemented,Enterprise SAP BTP AI Core
+github-copilot-enterprise,GitHub Copilot Enterprise,enterprise,no,yes,no,no,implemented,GHE Cloud/Server domain device flow
+openrouter,OpenRouter,gateway,yes,yes,no,yes,implemented,Public catalog + PKCE key minting
+opencode,OpenCode Zen,gateway,yes,yes,no,yes,implemented,Public catalog + OpenCode Zen inference
+opencode-go,OpenCode Go,gateway,yes,no,no,yes,implemented,OpenCode Go subscription gateway
+vercel,Vercel AI Gateway,gateway,yes,yes,no,yes,implemented,Unified multi-provider gateway
+cloudflare-ai-gateway,Cloudflare AI Gateway,gateway,no,yes,no,yes,implemented,Requires account ID + gateway name
+kilo,Kilo Code,gateway,yes,no,no,yes,implemented,Kilo Code gateway
+ramp-router,Ramp Router,gateway,yes,no,no,no,implemented,Responses-only gateway; clamps reasoning effort to per-model vocabulary
+requesty,Requesty,gateway,no,no,no,yes,implemented,OpenAI-compatible LLM router
+helicone,Helicone,gateway,no,no,no,yes,implemented,Observability & AI gateway
+portkey,Portkey,gateway,no,yes,no,no,implemented,Enterprise AI gateway
+litellm,LiteLLM,gateway,no,yes,no,no,implemented,Self-hosted or cloud LiteLLM proxy via custom base URL
+commandcode,CommandCode,gateway,yes,no,no,yes,implemented,CommandCode provider gateway
+poe,Poe,gateway,no,yes,no,yes,implemented,Poe OpenAI-compatible API
+actual,Actual Computer,gateway,yes,no,no,no,implemented,Actual Computer inference API
+nous,Nous Portal,gateway,yes,no,no,no,implemented,Device code OAuth + API key
+openai-codex,OpenAI Codex / ChatGPT OAuth,subscription_agent,yes,yes,yes,no,implemented,Official Codex CLI app-server + ChatGPT OAuth
+claude-code,Claude Code,subscription_agent,yes,no,yes,no,implemented,Official Claude Code stream-json stdio harness
+github-copilot,GitHub Copilot,subscription_agent,no,yes,yes,yes,implemented,Device code OAuth + Copilot token exchange
+github-copilot-acp,GitHub Copilot ACP,subscription_agent,no,no,yes,no,implemented,ACP stdio runtime for GitHub Copilot
+xai-oauth,xAI Grok Subscription (OAuth),subscription_agent,yes,no,no,no,implemented,Official xAI OAuth device-code flow
+qwen-oauth,Qwen OAuth,subscription_agent,yes,no,no,no,implemented,Device-code OAuth for Qwen Portal
+opencode-runtime,OpenCode Runtime,subscription_agent,no,yes,yes,no,implemented,ACP stdio harness
+gemini-cli,Gemini CLI,subscription_agent,no,no,yes,no,implemented,ACP stdio harness for Gemini CLI
+acp-generic,Generic ACP Runtime,subscription_agent,no,no,yes,no,implemented,Generic Agent Client Protocol v1 over stdio
+t3code-cursor,Cursor Agent CLI,subscription_agent,no,no,yes,no,unsupported,Proprietary Cursor CLI protocol; requires user-installed cursor-agent
+t3code-kiro,Kiro CLI,subscription_agent,no,no,yes,no,unsupported,Supported via Generic ACP if kiro-cli is installed
+t3code-fx,T3Code FX / Muse / Pi / Testing,internal_test,no,no,yes,no,deprecated,T3Code internal/experimental/mock adapters; not cloud AI providers
+custom-openai-chat,Custom OpenAI Chat (/v1/chat/completions),custom,yes,yes,no,no,implemented,Public HTTPS /v1 base with SSRF & TLS verification
+custom-openai-responses,Custom OpenAI Responses (/v1/responses),custom,yes,yes,no,no,implemented,Public HTTPS Responses base
+custom-anthropic,Custom Anthropic Messages (/v1/messages),custom,no,yes,no,no,implemented,Public HTTPS Anthropic-compatible base
+custom-gemini,Custom Gemini (/v1beta/models),custom,no,yes,no,no,implemented,Public HTTPS Gemini-compatible base
+remote-ollama,Ollama (Local / Remote),custom,yes,yes,no,no,implemented,Localhost default + remote HTTPS /v1
+remote-vllm,vLLM (Local / Remote),custom,yes,yes,no,no,implemented,OpenAI-compatible vLLM server
+remote-lmstudio,LM Studio (Local / Remote),custom,yes,yes,no,no,implemented,Localhost default + remote HTTPS /v1
+remote-llamacpp,llama.cpp Server (Local / Remote),custom,no,no,no,no,implemented,Localhost default + remote HTTPS /v1
+remote-sglang,SGLang (Local / Remote),custom,yes,no,no,no,implemented,OpenAI-compatible SGLang server

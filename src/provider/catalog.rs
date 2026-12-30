@@ -15,11 +15,15 @@ impl Endpoint {
         if self.url == "https://api.cohere.ai/compatibility/v1/chat/completions" {
             return Ok(COHERE_MODELS.into());
         }
+        if self.url == "https://api.kilo.ai/api/gateway/chat/completions" {
+            return Ok("https://api.kilo.ai/api/gateway/models".into());
+        }
+        let clean = self.url.split('?').next().unwrap_or(&self.url);
         let prefix = match self.format {
-            Format::Responses => self.url.strip_suffix("/responses"),
-            Format::Chat => self.url.strip_suffix("/chat/completions"),
-            Format::Claude => self.url.strip_suffix("/messages"),
-            Format::Gemini => self.url.rsplit_once("/models/").map(|(prefix, _)| prefix),
+            Format::Responses => clean.strip_suffix("/responses"),
+            Format::Chat => clean.strip_suffix("/chat/completions"),
+            Format::Claude => clean.strip_suffix("/messages"),
+            Format::Gemini => clean.rsplit_once("/models/").map(|(prefix, _)| prefix),
         }
         .ok_or(Error::Invalid)?;
         Ok(format!("{prefix}/models"))

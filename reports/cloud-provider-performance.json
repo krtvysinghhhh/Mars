@@ -1,0 +1,14 @@
+{
+  "generated_utc": "2026-12-30T18:15:10.460450+00:00",
+  "hardware": "Apple MacBook Air M2, 8 GB unified memory, arm64",
+  "openrouter_public_catalog_ms": 448.9,
+  "opencode_public_catalog_ms": 1126.0,
+  "physical_client_footprint_mib": {
+    "launch": 29.438,
+    "idle": 45.423,
+    "long_history_1000_msgs": 82.142,
+    "pdf": 83.845,
+    "ocr": 80.627,
+    "target_limit_mib": 95.367
+  }
+}

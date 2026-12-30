@@ -9,6 +9,8 @@ pub enum HarnessKind {
     ClaudeCode,
     CodexAppServer,
     AcpStdio,
+    GeminiCli,
+    CopilotAcp,
 }
 
 impl HarnessKind {
@@ -16,7 +18,9 @@ impl HarnessKind {
         match raw.trim().to_ascii_lowercase().as_str() {
             "claude" | "claude-code" => Some(Self::ClaudeCode),
             "codex" | "codex-app-server" => Some(Self::CodexAppServer),
-            "acp" | "opencode" => Some(Self::AcpStdio),
+            "acp" | "opencode" | "acp-stdio" => Some(Self::AcpStdio),
+            "gemini" | "gemini-cli" => Some(Self::GeminiCli),
+            "copilot" | "github-copilot-acp" => Some(Self::CopilotAcp),
             _ => None,
         }
     }
@@ -26,6 +30,8 @@ impl HarnessKind {
             Self::ClaudeCode => "claude-code",
             Self::CodexAppServer => "codex-app-server",
             Self::AcpStdio => "acp-stdio",
+            Self::GeminiCli => "gemini-cli",
+            Self::CopilotAcp => "github-copilot-acp",
         }
     }
 }
@@ -39,11 +45,26 @@ fn find_binary(name: &str) -> Option<String> {
     (!path.is_empty()).then_some(path)
 }
 
+fn binary_version(binary: &str) -> Option<String> {
+    let out = Command::new(binary).arg("--version").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let line = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .to_owned();
+    (!line.is_empty()).then_some(line)
+}
+
 /// Detect installed external coding harnesses on this machine.
 pub fn detect() -> Value {
     let claude = find_binary("claude");
     let codex = find_binary("codex");
     let opencode = find_binary("opencode");
+    let gemini = find_binary("gemini");
+    let copilot = find_binary("copilot");
     json!([
         {
             "id": "claude-code",
@@ -51,6 +72,7 @@ pub fn detect() -> Value {
             "protocol": "stream-json-stdio",
             "installed": claude.is_some(),
             "binary": claude,
+            "version": claude.as_deref().and_then(binary_version),
         },
         {
             "id": "codex-app-server",
@@ -58,6 +80,7 @@ pub fn detect() -> Value {
             "protocol": "jsonrpc-stdio",
             "installed": codex.is_some(),
             "binary": codex,
+            "version": codex.as_deref().and_then(binary_version),
         },
         {
             "id": "acp-stdio",
@@ -65,6 +88,23 @@ pub fn detect() -> Value {
             "protocol": "acp-v1-stdio",
             "installed": opencode.is_some(),
             "binary": opencode,
+            "version": opencode.as_deref().and_then(binary_version),
+        },
+        {
+            "id": "gemini-cli",
+            "name": "Gemini CLI",
+            "protocol": "acp-v1-stdio",
+            "installed": gemini.is_some(),
+            "binary": gemini,
+            "version": gemini.as_deref().and_then(binary_version),
+        },
+        {
+            "id": "github-copilot-acp",
+            "name": "GitHub Copilot ACP",
+            "protocol": "acp-v1-stdio",
+            "installed": copilot.is_some(),
+            "binary": copilot,
+            "version": copilot.as_deref().and_then(binary_version),
         }
     ])
 }
@@ -96,7 +136,7 @@ pub fn launch_plan(kind: HarnessKind, workspace: &str, mode: &str) -> Result<Val
             "args": ["app-server"],
             "cwd": workspace,
             "protocol": "jsonrpc-stdio",
-            "handshake": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "mars", "version": "0.2.0"}}},
+            "handshake": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "mars", "version": "0.3.0"}}},
         })),
         HarnessKind::AcpStdio => Ok(json!({
             "harness": kind.id(),
@@ -104,7 +144,23 @@ pub fn launch_plan(kind: HarnessKind, workspace: &str, mode: &str) -> Result<Val
             "args": ["acp"],
             "cwd": workspace,
             "protocol": "acp-v1-stdio",
-            "handshake": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientInfo": {"name": "mars", "version": "0.2.0"}}},
+            "handshake": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientInfo": {"name": "mars", "version": "0.3.0"}}},
+        })),
+        HarnessKind::GeminiCli => Ok(json!({
+            "harness": kind.id(),
+            "binary": "gemini",
+            "args": ["--experimental-acp"],
+            "cwd": workspace,
+            "protocol": "acp-v1-stdio",
+            "handshake": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientInfo": {"name": "mars", "version": "0.3.0"}}},
+        })),
+        HarnessKind::CopilotAcp => Ok(json!({
+            "harness": kind.id(),
+            "binary": "copilot",
+            "args": ["--acp"],
+            "cwd": workspace,
+            "protocol": "acp-v1-stdio",
+            "handshake": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientInfo": {"name": "mars", "version": "0.3.0"}}},
         })),
     }
 }
@@ -123,7 +179,10 @@ pub fn normalize_event(kind: HarnessKind, raw_line: &str) -> Result<Value, Strin
                 _ => Ok(json!({"event": kind_str, "raw": val})),
             }
         }
-        HarnessKind::CodexAppServer | HarnessKind::AcpStdio => {
+        HarnessKind::CodexAppServer
+        | HarnessKind::AcpStdio
+        | HarnessKind::GeminiCli
+        | HarnessKind::CopilotAcp => {
             if let Some(method) = val["method"].as_str() {
                 let mapped = match method {
                     "item/agentMessage/delta" | "session/update" => "text_delta",

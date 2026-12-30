@@ -225,7 +225,7 @@ struct Workspace: View {
     @ViewState var requestMetal = false
     @ViewState var confirmLocal = false
     var local: [String] {
-        ["local", "ollama", "lmstudio", "gguf"] + (provider.hasPrefix("local:") ? [provider] : [])
+        ["local", "ollama", "lmstudio", "vllm", "sglang", "gguf"] + (provider.hasPrefix("local:") ? [provider] : [])
     }
     func selectProvider(_ name: String, modelID: String = "") {
         guard !runner.active else { return }

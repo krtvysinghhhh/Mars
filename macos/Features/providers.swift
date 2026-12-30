@@ -297,7 +297,7 @@ struct ProviderAccount: Equatable, Hashable {
     let provider: String
     let slot: Slot
     init?(_ provider: String, slot: Slot) {
-        guard ModelRoute.cloud.contains(provider) || ModelRoute.gateway(provider) == provider else { return nil }
+        guard ModelRoute.isSupportedCloudRoute(provider) else { return nil }
         self.provider = provider
         self.slot = slot
     }
@@ -540,6 +540,13 @@ enum ModelRoute {
     struct Definition: Decodable {
         let id, name, discovery: String
         let pkce: Bool
+        let category: String?
+        let auth: String?
+        let device_code: Bool?
+        let requires_region: Bool?
+        let requires_project: Bool?
+        let requires_deployment: Bool?
+        let requires_account_id: Bool?
     }
     static let definitions: [Definition] = {
         #if MARS_RUNNER_TEST || MARS_KEYCHAIN_TEST
@@ -552,9 +559,39 @@ enum ModelRoute {
         return (try? JSONDecoder().decode([Definition].self, from: data)) ?? []
     }()
     static let cloud = definitions.map(\.id)
+    static func definition(for id: String) -> Definition? {
+        let base = id.split(separator: "@", maxSplits: 1).first.map(String.init) ?? id
+        return definitions.first { $0.id == base }
+    }
+    static func isSupportedCloudRoute(_ route: String) -> Bool {
+        if cloud.contains(route) || gateway(route) == route { return true }
+        for prefix in ["custom-responses:", "custom-claude:"] {
+            if route.hasPrefix(prefix) {
+                return gateway(String(route.dropFirst(prefix.count))) != nil
+            }
+        }
+        if route.hasPrefix("custom-gemini:") {
+            let base = String(route.dropFirst("custom-gemini:".count))
+            return base.hasPrefix("https://") && base.hasSuffix("/v1beta") && !base.contains("..")
+        }
+        if let at = route.firstIndex(of: "@") {
+            let base = String(route[..<at])
+            let param = String(route[route.index(after: at)...])
+            return cloud.contains(base) && !param.isEmpty && param.utf8.count <= 160
+                && !param.contains("..")
+                && param.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || "-_./".utf8.contains($0) }
+        }
+        return false
+    }
     static func display(_ id: String) -> String {
-        definitions.first { $0.id == id }?.name ??
-            ["local": "llama.cpp", "ollama": "Ollama", "lmstudio": "LM Studio"][id] ?? id
+        if let at = id.firstIndex(of: "@") {
+            let base = String(id[..<at])
+            let param = String(id[id.index(after: at)...])
+            let name = definitions.first { $0.id == base }?.name ?? base
+            return "\(name) · \(param)"
+        }
+        return definitions.first { $0.id == id }?.name ??
+            ["local": "llama.cpp", "ollama": "Ollama", "lmstudio": "LM Studio", "vllm": "vLLM", "sglang": "SGLang"][id] ?? id
     }
     static func hint(_ secret: String) -> String? {
         if case .suggested(let provider) = CredentialKind.classify(secret) { return provider }
@@ -581,6 +618,9 @@ enum ModelRoute {
     }
     static func routes(_ current: String, saved: String = "") -> [String] {
         var result = cloud
+        if isSupportedCloudRoute(current) && !result.contains(current) {
+            result.append(current)
+        }
         for candidate in [current] + saved.split(separator: ",").prefix(32).map(String.init) {
             if let valid = gateway(candidate), !result.contains(valid) { result.append(valid) }
         }
@@ -605,7 +645,7 @@ enum ModelRoute {
         #endif
         let sensitive = ["sk-", "AIza", "eyJ", "gsk_", "hf_", "nvapi-", "csk-", "pplx-", "xai-"]
         return (1...256).contains(id.utf8.count) && !sensitive.contains(where: { id.hasPrefix($0) }) && !id.contains("..")
-            && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || "-_.:/".utf8.contains($0) }
+            && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || "-_.:/@".utf8.contains($0) }
     }
     static func isFixture(_ id: String) -> Bool {
         id.lowercased() == ["fixture", "model"].joined(separator: "-")
@@ -625,7 +665,7 @@ enum ModelRoute {
         }
     }
     static func localPort(_ route: String) -> String? {
-        if let port = ["local":"8080", "ollama":"11434", "lmstudio":"1234"][route] { return port }
+        if let port = ["local":"8080", "ollama":"11434", "lmstudio":"1234", "vllm":"8000", "sglang":"30000"][route] { return port }
         let port = String(route.dropFirst(6))
         return loopback(port) == route ? port : nil
     }
@@ -644,7 +684,7 @@ enum ModelRoute {
         guard fields.count == 2 || fields.count == 3, validModel(fields[1]),
               let slot = ProviderAccount.Slot(rawValue: fields.count == 3 ? fields[2] : "Primary") else { return nil }
         let route = fields[0]
-        let local = ["local", "ollama", "lmstudio"].contains(route) ||
+        let local = ["local", "ollama", "lmstudio", "vllm", "sglang"].contains(route) ||
             (route.hasPrefix("local:") && loopback(String(route.dropFirst(6))) == route)
         guard local ? slot == .primary : ProviderAccount(route, slot: slot) != nil else { return nil }
         return (route, fields[1], slot)

@@ -15,9 +15,24 @@ struct ProviderEditor: View {
     @ViewState private var saving = false
     @ViewState private var status = ""
     @ViewState private var revealModels = false
+    @ViewState private var providerSearch = ""
+    @ViewState private var categoryFilter = "all"
+    @ViewState private var param1 = ""
+    @ViewState private var param2 = ""
+    @ViewState private var customProtocol = "chat"
 
     @AppStorage("mars.gatewayBases") private var savedBases = ""
     private var providers: [String] { ModelRoute.routes(provider, saved: savedBases) }
+    private var filteredProviders: [String] {
+        providers.filter { id in
+            let def = ModelRoute.definition(for: id)
+            let matchesCat = categoryFilter == "all" || def?.category == categoryFilter || (categoryFilter == "custom" && def == nil)
+            let matchesSearch = providerSearch.isEmpty ||
+                id.localizedCaseInsensitiveContains(providerSearch) ||
+                ModelRoute.display(id).localizedCaseInsensitiveContains(providerSearch)
+            return matchesCat && matchesSearch
+        }
+    }
     private var target: Binding<String> {
         Binding(get: { provider }, set: { next in
             if providers.contains(provider) { secret = "" }
@@ -121,25 +136,81 @@ struct ProviderEditor: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                TextField("Search 74+ providers…", text: $providerSearch).textFieldStyle(.roundedBorder)
+                Picker("Category", selection: $categoryFilter) {
+                    Text("All").tag("all")
+                    Text("Major").tag("major_direct")
+                    Text("Cloud").tag("cloud_inference")
+                    Text("Enterprise").tag("enterprise")
+                    Text("Gateways").tag("gateway")
+                    Text("Regional").tag("regional_variant")
+                    Text("OAuth").tag("subscription_agent")
+                }.frame(width: 140)
+            }
             Picker("Provider", selection: target) {
-                ForEach(["local","ollama","lmstudio"], id: \.self) { id in
+                ForEach(["local","ollama","lmstudio","vllm","sglang"], id: \.self) { id in
                     Text(ModelRoute.display(id)).tag(id)
                 }
                 if provider.hasPrefix("local:") { Text("Custom local server").tag(provider) }
                 if !local && !providers.contains(provider) { Text("Choose a provider").tag(provider) }
-                ForEach(providers, id: \.self) { Text(ModelRoute.display($0)).tag($0) }
+                if !local && !filteredProviders.contains(provider) && providers.contains(provider) {
+                    Text(ModelRoute.display(provider)).tag(provider)
+                }
+                ForEach(filteredProviders, id: \.self) { Text(ModelRoute.display($0)).tag($0) }
+            }
+            if let def = ModelRoute.definition(for: provider),
+               (def.requires_region == true || def.requires_project == true || def.requires_deployment == true || def.requires_account_id == true) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Endpoint Configuration").font(.subheadline.weight(.medium))
+                    HStack {
+                        if def.requires_project == true || def.requires_account_id == true {
+                            TextField(def.id == "databricks" ? "Workspace host (e.g. dbc.cloud.databricks.com)" : (def.id == "github-copilot-enterprise" ? "Enterprise domain (e.g. corp.ghe.com)" : (def.requires_account_id == true ? "Account ID" : "Project / Resource")), text: $param1)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        if def.requires_region == true || def.requires_deployment == true {
+                            TextField(def.requires_deployment == true ? "Deployment / Gateway" : "Region (e.g. us-east-1)", text: def.requires_project == true || def.requires_account_id == true ? $param2 : $param1)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        Button("Apply") {
+                            let base = def.id
+                            let combined = param2.isEmpty ? "\(base)@\(param1.trimmingCharacters(in: .whitespaces))" : "\(base)@\(param1.trimmingCharacters(in: .whitespaces))/\(param2.trimmingCharacters(in: .whitespaces))"
+                            if ModelRoute.isSupportedCloudRoute(combined) { change(combined) }
+                        }.disabled(param1.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    if def.auth == "aws-sigv4" {
+                        Text("Use AWS access_key:secret_key[:session_token] or JSON credentials.").font(.caption).foregroundColor(.secondary)
+                    } else if def.auth == "gcp-adc" {
+                        Text("Paste a Google Cloud OAuth2 / ADC access token (`gcloud auth print-access-token`).").font(.caption).foregroundColor(.secondary)
+                    } else if def.device_code == true {
+                        Text("Supports Device Code OAuth or direct bearer token.").font(.caption).foregroundColor(.secondary)
+                    }
+                }.padding(10).obsidianPanel(DesignTokens.well)
             }
             if local { localSetup }
             else if providers.contains(provider) { credentials }
-            DisclosureGroup("Custom OpenAI-compatible gateway") {
-                TextField("https://host.example/v1", text: $customBase)
-                Text("Enter a public HTTPS base ending in /v1. Do not include a secret. Saving a key remembers the base address in local preferences. Changing gateways clears the unsaved key.").font(.caption)
+            DisclosureGroup("Custom cloud gateway (OpenAI / Responses / Anthropic / Gemini)") {
+                Picker("Protocol", selection: $customProtocol) {
+                    Text("OpenAI Chat (/v1)").tag("chat")
+                    Text("OpenAI Responses (/v1)").tag("responses")
+                    Text("Anthropic Messages (/v1)").tag("claude")
+                    Text("Google Gemini (/v1beta)").tag("gemini")
+                }.pickerStyle(.segmented)
+                TextField(customProtocol == "gemini" ? "https://host.example/v1beta" : "https://host.example/v1", text: $customBase)
+                Text("Enter a public HTTPS base ending in /v1 (or /v1beta for Gemini). Do not include a secret. Saving a key remembers the base address in local preferences.").font(.caption)
                 Button("Use this gateway") {
-                    guard let base = ModelRoute.gateway(customBase) else { return }
+                    let route: String?
+                    switch customProtocol {
+                    case "responses": route = ModelRoute.gateway(customBase).map { "custom-responses:" + $0 }
+                    case "claude": route = ModelRoute.gateway(customBase).map { "custom-claude:" + $0 }
+                    case "gemini": route = customBase.hasPrefix("https://") && customBase.hasSuffix("/v1beta") ? "custom-gemini:" + customBase : nil
+                    default: route = ModelRoute.gateway(customBase)
+                    }
+                    guard let valid = route else { return }
                     secret = ""
-                    change(base)
+                    change(valid)
                     customBase = ""
-                }.disabled(ModelRoute.gateway(customBase) == nil)
+                }.disabled(customProtocol == "gemini" ? !(customBase.hasPrefix("https://") && customBase.hasSuffix("/v1beta")) : ModelRoute.gateway(customBase) == nil)
             }
             if providers.contains(provider) {
                 if secret.isEmpty {
