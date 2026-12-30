@@ -15,6 +15,11 @@ struct RunnerCheck {
     @MainActor
     static func main() async throws {
         signal(SIGPIPE, SIG_IGN)
+        precondition(!ChatModels.compatible("gemini", "antigravity-preview-05-2026"))
+        precondition(!ChatModels.compatible("gemini", "deep-research-preview-04-2026"))
+        precondition(ChatModels.compatible("gemini", "gemini-2.5-flash"))
+        precondition(!ChatModels.compatible("openai", "text-embedding-3-small"))
+        precondition(ChatModels.displayName(for: "GGUF-SmolLM2-135M-Q4_K_M-abcdef012345") == "SMOLLM2 135M Q4 K M")
         #if MARS_PHYSICAL
         if CommandLine.arguments.dropFirst().first == "--physical" {
             try await physical()

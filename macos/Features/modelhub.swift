@@ -232,7 +232,7 @@ extension Workspace {
                     ForEach(paths, id: \.self) { path in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text((path as NSString).lastPathComponent).lineLimit(1)
+                                Text(ChatModels.displayName(for: (path as NSString).lastPathComponent, filePath: path)).lineLimit(1)
                                 Text(path).font(.caption).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle)
                             }
                             Spacer()
@@ -243,9 +243,8 @@ extension Workspace {
                             }
                             .disabled(hubRunner.active)
                             Button("Use") {
-                                runner.localModel = path
-                                section = "Local"
-                            }
+                                useFile(path)
+                            }.buttonStyle(.borderedProminent)
                             if URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL.path == modelsDirectory.standardizedFileURL.path,
                                (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
                                 Button("Remove…", role: .destructive) { pendingModelRemoval = path }

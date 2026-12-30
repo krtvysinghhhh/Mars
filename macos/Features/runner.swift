@@ -828,8 +828,30 @@ final class Runner: ObservableObject {
         let send = Pipe()
         let receive = Pipe()
         process.executableURL = executable
-        process.environment = [:]
+        var childEnv = [String: String]()
         let op = args.first ?? ""
+        let autoLearnDefault = UserDefaults.standard.object(forKey: "mars.memory.autoLearn") == nil
+            ? true : UserDefaults.standard.bool(forKey: "mars.memory.autoLearn")
+        if op == "chat" && autoLearnDefault {
+            childEnv["MARS_LEARN"] = "1"
+        }
+        let directGGUF = (op == "chat" && args.count > 4 && args[4] == "gguf") ||
+            (op == "ask" && args.count > 1 && args[1] == "gguf")
+        if directGGUF {
+            let engine = ChatModels.engine
+            guard !engine.isEmpty else {
+                errorText = "llama-completion not found. Install llama.cpp (brew install llama.cpp) or start a local server."
+                return
+            }
+            guard !localModel.isEmpty, FileManager.default.isReadableFile(atPath: localModel) else {
+                errorText = "Select a downloaded GGUF model first."
+                return
+            }
+            childEnv["MARS_GGUF"] = localModel
+            childEnv["MARS_LLAMA"] = engine
+            childEnv["MARS_RAM"] = String(ProcessInfo.processInfo.physicalMemory)
+        }
+        process.environment = childEnv
         if op == "db", let operation = args.dropFirst(3).first,
            operation.hasPrefix("mcp-") || operation == "agent-settings" || operation.hasPrefix("policy-") {
             agentStatus = ""
@@ -1047,13 +1069,25 @@ final class Runner: ObservableObject {
             try? writer.write(contentsOf: buffer)
             try? writer.close()
         }
+        let targetsManagedServer = (op == "chat" || op == "ask" || op == "agent") &&
+            !LocalInferenceManager.shared.activeRoute.isEmpty &&
+            args.contains(LocalInferenceManager.shared.activeRoute)
+        if targetsManagedServer {
+            LocalInferenceManager.shared.beginGeneration()
+        }
         Task {
             let timeout = Task { @MainActor in
                 guard localWorker || extracting else { return }
                 try? await Task.sleep(nanoseconds: extracting ? 20_000_000_000 : 180_000_000_000)
                 if !Task.isCancelled && self.worker === process { self.stop() }
             }
-            defer { timeout.cancel(); pressure?.cancel() }
+            defer {
+                timeout.cancel()
+                pressure?.cancel()
+                if targetsManagedServer {
+                    LocalInferenceManager.shared.endGeneration()
+                }
+            }
             let data = await Task.detached(priority: .userInitiated) { [self] in
                 var data = Data()
                 var shown = ""
