@@ -3,7 +3,7 @@ cask "mars" do
 
   version "0.3.0"
   # Local ARM64 candidate 493c322. Refresh from the published ZIP if rebuilt.
-  sha256 "1ebe9356a1e6ec21fae9f5fc9ee70ab83811ffae2f09e973d59598992d9a4b0e"
+  sha256 "4f80818bae1d2ed6115decaef996ca88148624a963c2b92de5296f3e8280e1bb"
 
   url "https://github.com/krtvysinghhhh/Mars/releases/download/v#{version}/Mars-#{version}-#{arch}.zip",
       verified: "github.com/krtvysinghhhh/Mars/"

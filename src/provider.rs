@@ -165,6 +165,7 @@ pub enum Format {
     Responses,
     Claude,
     Gemini,
+    Bedrock,
 }
 
 struct Provider {
@@ -250,7 +251,7 @@ providers! {
     ("scaleway", "Scaleway", "cloud_inference", Chat, "https://api.scaleway.ai/v1/chat/completions"),
     ("venice", "Venice AI", "cloud_inference", Chat, "https://api.venice.ai/api/v1/chat/completions"),
     // Enterprise platforms
-    ("amazon-bedrock", "Amazon Bedrock", "enterprise", Chat, "https://bedrock-runtime.us-east-1.amazonaws.com/model/{model}/converse-stream"),
+    ("amazon-bedrock", "Amazon Bedrock", "enterprise", Bedrock, "https://bedrock-runtime.us-east-1.amazonaws.com/model/{model}/converse-stream"),
     ("amazon-bedrock-mantle", "Amazon Bedrock Mantle", "enterprise", Chat, "https://bedrock-mantle.us-east-1.api.aws/v1/chat/completions"),
     ("google-vertex", "Google Vertex AI", "enterprise", Gemini, "https://us-central1-aiplatform.googleapis.com/v1/projects/{project}/locations/{region}/publishers/google/models"),
     ("google-vertex-anthropic", "Google Vertex (Anthropic)", "enterprise", Claude, "https://us-central1-aiplatform.googleapis.com/v1/projects/{project}/locations/{region}/publishers/anthropic/models"),
@@ -382,13 +383,23 @@ pub fn provider_manifest() -> Value {
 }
 const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthDialect {
+    Standard,
+    Azure,
+    Vertex,
+    Copilot,
+}
+
 pub struct Endpoint {
     url: String,
     effort: Option<String>,
     format: Format,
+    auth_dialect: AuthDialect,
     limits: Option<Limits>,
     samplers: Option<registry::SamplerParams>,
     prompt_cache: bool,
+    simulated: bool,
 }
 
 /// Explicit prompt, text history and bounded image parts for one request.
@@ -452,19 +463,25 @@ impl Endpoint {
         req: reqwest::RequestBuilder,
         key: &str,
     ) -> Result<reqwest::RequestBuilder, Error> {
-        if self.is_local() != key.is_empty() {
+        if !self.simulated && (self.is_local() != key.is_empty()) {
             return Err(Error::Invalid);
         }
-        if self.is_local() {
+        if self.is_local() && !self.simulated {
+            return Ok(req);
+        }
+        if self.format == Format::Bedrock {
             return Ok(req);
         }
         if key.len() > 8192 || !key.as_bytes().iter().all(u8::is_ascii_graphic) {
             return Err(Error::Invalid);
         }
-        let is_vertex = self.url.contains("-aiplatform.googleapis.com/");
-        let is_azure =
-            self.url.contains(".openai.azure.com/") || self.url.contains(".services.ai.azure.com/");
-        let use_bearer = matches!(self.format, Format::Chat | Format::Responses)
+        let is_vertex = self.auth_dialect == AuthDialect::Vertex
+            || self.url.contains("-aiplatform.googleapis.com/");
+        let is_azure = self.auth_dialect == AuthDialect::Azure
+            || self.url.contains(".openai.azure.com/")
+            || self.url.contains(".services.ai.azure.com/");
+        let use_bearer = (matches!(self.format, Format::Chat | Format::Responses)
+            && !(is_azure && !key.starts_with("eyJ")))
             || is_vertex
             || (is_azure && key.starts_with("eyJ"));
         let header = if use_bearer {
@@ -485,14 +502,96 @@ impl Endpoint {
                 .header("x-api-key", secret)
                 .header("anthropic-version", "2023-06-01"),
             Format::Gemini => req.header("x-goog-api-key", secret),
-            Format::Chat | Format::Responses => req.header("authorization", secret),
+            Format::Chat | Format::Responses | Format::Bedrock => {
+                req.header("authorization", secret)
+            }
         };
-        if self.url.contains("githubcopilot.com") || self.url.contains("copilot-api.") {
+        if self.auth_dialect == AuthDialect::Copilot
+            || self.url.contains("githubcopilot.com")
+            || self.url.contains("copilot-api.")
+        {
             return Ok(req
                 .header("editor-version", "Mars/0.3.0")
                 .header("copilot-integration-id", "vscode-chat"));
         }
         Ok(req)
+    }
+
+    fn sign_bedrock_request(
+        &self,
+        req: reqwest::RequestBuilder,
+        key: &str,
+        body_bytes: &[u8],
+    ) -> Result<reqwest::RequestBuilder, Error> {
+        let parsed = self
+            .url
+            .parse::<reqwest::Url>()
+            .map_err(|_| Error::Invalid)?;
+        let host = parsed.host_str().ok_or(Error::Invalid)?;
+        let port_suffix = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+        let host_header = format!("{host}{port_suffix}");
+        let region = host
+            .strip_prefix("bedrock-runtime.")
+            .and_then(|rest| rest.split('.').next())
+            .filter(|r| !r.is_empty())
+            .unwrap_or("us-east-1");
+        let creds = if key == "aws-default-chain" {
+            enterprise::AwsCredentials::from_default_chain(None, Some(region))
+                .ok_or(Error::Invalid)?
+        } else {
+            enterprise::AwsCredentials::parse(key, region)?
+        };
+        let amz_date = enterprise::utc_amz_date_now();
+        let (auth, date, payload_hash, token) = enterprise::sign_aws_sigv4(
+            &enterprise::SigV4Request {
+                method: "POST",
+                host: &host_header,
+                canonical_uri: parsed.path(),
+                canonical_query: parsed.query().unwrap_or(""),
+                service: "bedrock",
+                body: body_bytes,
+                amz_date: &amz_date,
+            },
+            &creds,
+        )?;
+        let mut auth_val =
+            reqwest::header::HeaderValue::from_str(&auth).map_err(|_| Error::Invalid)?;
+        auth_val.set_sensitive(true);
+        let mut req = req
+            .header("authorization", auth_val)
+            .header("x-amz-date", date)
+            .header("x-amz-content-sha256", payload_hash)
+            .header("content-type", "application/json");
+        if let Some(tok) = token {
+            let mut tok_val =
+                reqwest::header::HeaderValue::from_str(&tok).map_err(|_| Error::Invalid)?;
+            tok_val.set_sensitive(true);
+            req = req.header("x-amz-security-token", tok_val);
+        }
+        Ok(req)
+    }
+
+    /// Override the target URL with an explicit loopback address for simulated HTTP server tests.
+    pub fn with_loopback_test_url(mut self, url: String) -> Result<Self, Error> {
+        if !url.starts_with("http://127.0.0.1:") {
+            return Err(Error::Invalid);
+        }
+        self.url = url;
+        self.simulated = true;
+        Ok(self)
+    }
+
+    pub(crate) fn clone_for_url(&self, url: String) -> Self {
+        Self {
+            url,
+            effort: self.effort.clone(),
+            format: self.format,
+            auth_dialect: self.auth_dialect,
+            limits: self.limits.clone(),
+            samplers: self.samplers.clone(),
+            prompt_cache: self.prompt_cache,
+            simulated: self.simulated,
+        }
     }
 
     pub fn named(name: &str, model: &str) -> Result<Self, Error> {
@@ -532,10 +631,12 @@ impl Endpoint {
                 return Ok(Self {
                     url: format!("{base}/responses"),
                     format: Format::Responses,
+                    auth_dialect: AuthDialect::Standard,
                     effort: None,
                     limits: None,
                     samplers: None,
                     prompt_cache: true,
+                    simulated: false,
                 });
             }
             rest if rest.starts_with("custom-claude:") => {
@@ -551,10 +652,12 @@ impl Endpoint {
                 return Ok(Self {
                     url: format!("{base}/messages"),
                     format: Format::Claude,
+                    auth_dialect: AuthDialect::Standard,
                     effort: None,
                     limits: None,
                     samplers: None,
                     prompt_cache: true,
+                    simulated: false,
                 });
             }
             rest if rest.starts_with("custom-gemini:") => {
@@ -571,23 +674,33 @@ impl Endpoint {
                 return Ok(Self {
                     url: format!("{base}/models/{model}:streamGenerateContent?alt=sse"),
                     format: Format::Gemini,
+                    auth_dialect: AuthDialect::Standard,
                     effort: None,
                     limits: None,
                     samplers: None,
                     prompt_cache: true,
+                    simulated: false,
                 });
             }
             param if param.contains('@') => {
                 let (base_id, rest) = param.split_once('@').ok_or(Error::Invalid)?;
                 let (p1, p2) = rest.split_once('/').unwrap_or((rest, ""));
                 let (url, format) = enterprise::enterprise_url(base_id, model, p1, p2)?;
+                let auth_dialect = match base_id {
+                    "azure-openai" | "azure-ai-foundry" => AuthDialect::Azure,
+                    "google-vertex" | "google-vertex-anthropic" => AuthDialect::Vertex,
+                    "github-copilot-enterprise" => AuthDialect::Copilot,
+                    _ => AuthDialect::Standard,
+                };
                 return Ok(Self {
                     url,
                     format,
+                    auth_dialect,
                     effort: None,
                     limits: None,
                     samplers: None,
                     prompt_cache: true,
+                    simulated: false,
                 });
             }
             port if port.starts_with("local:") => {
@@ -613,13 +726,21 @@ impl Endpoint {
         } else {
             provider.url.to_owned()
         };
+        let auth_dialect = match provider.id {
+            "azure-openai" | "azure-ai-foundry" => AuthDialect::Azure,
+            "google-vertex" | "google-vertex-anthropic" => AuthDialect::Vertex,
+            "github-copilot" | "github-copilot-enterprise" => AuthDialect::Copilot,
+            _ => AuthDialect::Standard,
+        };
         Ok(Self {
             url,
             format,
+            auth_dialect,
             effort: None,
             limits: None,
             samplers: None,
             prompt_cache: true,
+            simulated: false,
         })
     }
     pub fn local(port: u16) -> Result<Self, Error> {
@@ -629,10 +750,12 @@ impl Endpoint {
         Ok(Self {
             url: format!("http://127.0.0.1:{port}/v1/chat/completions"),
             format: Format::Chat,
+            auth_dialect: AuthDialect::Standard,
             effort: None,
             limits: None,
             samplers: None,
             prompt_cache: false,
+            simulated: false,
         })
     }
     pub fn custom(url: &str) -> Result<Self, Error> {
@@ -643,10 +766,12 @@ impl Endpoint {
         Ok(Self {
             url: uri.to_string(),
             format: Format::Chat,
+            auth_dialect: AuthDialect::Standard,
             effort: None,
             limits: None,
             samplers: None,
             prompt_cache: true,
+            simulated: false,
         })
     }
     /// Attach explicitly advertised model limits and capabilities.
@@ -659,10 +784,12 @@ impl Endpoint {
         Self {
             url: self.url.clone(),
             format: self.format,
+            auth_dialect: self.auth_dialect,
             effort: self.effort.clone(),
             limits,
             samplers: self.samplers.clone(),
             prompt_cache: self.prompt_cache,
+            simulated: self.simulated,
         }
     }
     /// Attach validated sampling parameters (sanitized per provider/model dialect).
@@ -685,6 +812,11 @@ impl Endpoint {
         if limits.is_some_and(|l| !l.supports_text(true)) {
             return Err(Error::UnsupportedModality);
         }
+        if self.effort.as_deref().is_some_and(|e| e != "none")
+            && limits.is_some_and(|l| l.reasoning == Some(false))
+        {
+            return Err(Error::UnsupportedModality);
+        }
         let reserve = media_reserve(self.format, media, limits)?;
         plan_with_media(&[], prompt.len(), 0, reserve, limits)
             .map_err(|_| Error::ContextOverflow)?;
@@ -702,8 +834,14 @@ impl Endpoint {
     }
     fn configure(&self, body: &mut Value, streaming: bool, model: &str, multi_turn: bool) {
         let thinking_active = self.apply_reasoning(body);
-        if !streaming && self.format != Format::Gemini {
+        if !streaming && !matches!(self.format, Format::Gemini | Format::Bedrock) {
             body["stream"] = false.into();
+        }
+        if self.url.contains(":streamRawPredict") {
+            body["anthropic_version"] = json!("vertex-2023-10-16");
+            if let Some(map) = body.as_object_mut() {
+                map.remove("model");
+            }
         }
         let openai = self.url == "https://api.openai.com/v1/chat/completions";
         if openai {
@@ -798,6 +936,7 @@ impl Endpoint {
                 body["reasoning_effort"] = json!(mapped);
                 true
             }
+            Format::Bedrock => false,
         }
     }
 
@@ -880,9 +1019,14 @@ impl Endpoint {
         body: Value,
         cancel: &AtomicBool,
     ) -> Result<reqwest::Response, Error> {
-        let request = self
-            .authenticate(client()?.post(&self.url), key)?
-            .json(&body);
+        let request = if self.format == Format::Bedrock {
+            let bytes = serde_json::to_vec(&body).map_err(|_| Error::Invalid)?;
+            self.sign_bedrock_request(client()?.post(&self.url), key, &bytes)?
+                .body(bytes)
+        } else {
+            self.authenticate(client()?.post(&self.url), key)?
+                .json(&body)
+        };
         drop(body);
         let mut used = 0;
         loop {
@@ -928,6 +1072,17 @@ impl Endpoint {
         if self.limits.as_ref().is_some_and(|l| !l.supports_text(true)) {
             return Err(Error::UnsupportedModality);
         }
+        if self.limits.as_ref().is_some_and(|l| l.tools == Some(false)) {
+            return Err(Error::UnsupportedTools);
+        }
+        if self.effort.as_deref().is_some_and(|e| e != "none")
+            && self
+                .limits
+                .as_ref()
+                .is_some_and(|l| l.reasoning == Some(false))
+        {
+            return Err(Error::UnsupportedModality);
+        }
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         let (mut body, plan) = payload_agent(
             self.format,
@@ -940,6 +1095,62 @@ impl Endpoint {
         self.configure(&mut body, true, model, true);
         let transfer = async {
             let mut res = self.open_stream(key, body, cancel).await?;
+            if self.format == Format::Bedrock {
+                let mut decoder = enterprise::BedrockStreamDecoder::default();
+                let mut text = String::new();
+                let overflow = std::cell::Cell::new(false);
+                let mut forward = |delta: &str| {
+                    if text.len() + delta.len() > 262144 {
+                        overflow.set(true);
+                        return;
+                    }
+                    text.push_str(delta);
+                };
+                while let Some(chunk) = res.chunk().await.map_err(network)? {
+                    if decoder.push(&chunk, &mut forward)? {
+                        break;
+                    }
+                    if overflow.get() {
+                        return Err(Error::Oversize);
+                    }
+                }
+                decoder.finish()?;
+                if overflow.get() {
+                    return Err(Error::Oversize);
+                }
+                let mut calls = Vec::new();
+                for (id, name, args_str) in decoder.completed_tools {
+                    let args = if args_str.trim().is_empty() {
+                        "{}".to_owned()
+                    } else {
+                        args_str
+                    };
+                    let val: Value = serde_json::from_str(&args).map_err(|_| Error::Protocol)?;
+                    if !val.is_object() {
+                        return Err(Error::Protocol);
+                    }
+                    calls.push(ToolCall {
+                        id,
+                        name,
+                        arguments: args,
+                    });
+                }
+                if calls.is_empty() && text.trim().is_empty() {
+                    return Err(Error::Empty);
+                }
+                return Ok(AgentTurn {
+                    text,
+                    calls,
+                    usage: Usage {
+                        input: decoder.input_tokens,
+                        output: decoder.output_tokens,
+                        total: decoder.total_tokens,
+                        cache_read: decoder.cache_read_tokens,
+                        cache_write: decoder.cache_write_tokens,
+                    },
+                    plan,
+                });
+            }
             let mut parser = Parser::tooled();
             let mut text = String::new();
             let overflow = std::cell::Cell::new(false);
@@ -1023,6 +1234,14 @@ impl Endpoint {
         if self.limits.as_ref().is_some_and(|l| !l.supports_text(true)) {
             return Err(Error::UnsupportedModality);
         }
+        if self.effort.as_deref().is_some_and(|e| e != "none")
+            && self
+                .limits
+                .as_ref()
+                .is_some_and(|l| l.reasoning == Some(false))
+        {
+            return Err(Error::UnsupportedModality);
+        }
         let _permit = LIMIT.try_acquire().map_err(|_| Error::Busy)?;
         let (mut body, plan) = payload(
             self.format,
@@ -1035,6 +1254,31 @@ impl Endpoint {
         self.configure(&mut body, true, model, !content.history.is_empty());
         let transfer = async {
             let mut res = self.open_stream(key, body, cancel).await?;
+            if self.format == Format::Bedrock {
+                let mut decoder = enterprise::BedrockStreamDecoder::default();
+                let mut visible = false;
+                let mut forward = |text: &str| {
+                    visible |= !text.trim().is_empty();
+                    emit(text);
+                };
+                while let Some(chunk) = res.chunk().await.map_err(network)? {
+                    if decoder.push(&chunk, &mut forward)? {
+                        break;
+                    }
+                }
+                decoder.finish()?;
+                if !decoder.completed_tools.is_empty() || decoder.active_tool.is_some() {
+                    return Err(Error::ToolRequested);
+                }
+                let usage = Usage {
+                    input: decoder.input_tokens,
+                    output: decoder.output_tokens,
+                    total: decoder.total_tokens,
+                    cache_read: decoder.cache_read_tokens,
+                    cache_write: decoder.cache_write_tokens,
+                };
+                return visible.then_some((usage, plan)).ok_or(Error::Empty);
+            }
             let mut parser = Parser::default();
             let mut visible = false;
             let mut forward = |text: &str| {
@@ -1158,6 +1402,7 @@ impl Usage {
                     .or(self.cache_write);
                 (u, "input_tokens", "output_tokens", "total_tokens")
             }
+            Format::Bedrock => return,
         };
         self.input = usage[input].as_u64().or(self.input);
         self.output = usage[output].as_u64().or(self.output);
@@ -1636,7 +1881,7 @@ fn dispatch_with(
                 calls.complete(name, &args)?;
             }
         }
-        Format::Responses => unreachable!(),
+        Format::Responses | Format::Bedrock => unreachable!(),
     }
     usage.observe(format, &v);
     let text = match format {
@@ -1668,7 +1913,7 @@ fn dispatch_with(
             }
             None
         }
-        Format::Responses => unreachable!(),
+        Format::Responses | Format::Bedrock => unreachable!(),
     };
     if let Some(t) = text.and_then(Value::as_str) {
         emit(t)
@@ -1678,7 +1923,7 @@ fn dispatch_with(
     let reason = match format {
         Format::Chat => v["choices"][0].get("finish_reason"),
         Format::Claude => v["delta"].get("stop_reason"),
-        Format::Gemini | Format::Responses => None,
+        Format::Gemini | Format::Responses | Format::Bedrock => None,
     };
     match reason.and_then(Value::as_str) {
         Some("length" | "max_tokens" | "model_context_window_exceeded") => Err(Error::Truncated),
@@ -1870,12 +2115,12 @@ fn payload(
         }
     }
     let mut messages = Vec::new();
-    let message = |reply: bool, text: &str| {
-        if format == Format::Gemini {
-            json!({"role":if reply{"model"}else{"user"},"parts":[{"text":text}]})
-        } else {
-            json!({"role":if reply{"assistant"}else{"user"},"content":text})
+    let message = |reply: bool, text: &str| match format {
+        Format::Gemini => json!({"role":if reply{"model"}else{"user"},"parts":[{"text":text}]}),
+        Format::Bedrock => {
+            json!({"role":if reply{"assistant"}else{"user"},"content":[{"text":text}]})
         }
+        _ => json!({"role":if reply{"assistant"}else{"user"},"content":text}),
     };
     for (user, assistant) in selected {
         messages.push(message(false, user));
@@ -1901,6 +2146,10 @@ fn payload(
                     json!({"type":if mime=="application/pdf" {"document"}else{"image"},"source":{"type":"base64","media_type":mime}})
                 }
                 Format::Gemini => json!({"inline_data":{"mime_type":mime}}),
+                Format::Bedrock => {
+                    let fmt = mime.strip_prefix("image/").unwrap_or("png");
+                    json!({"image":{"format":fmt,"source":{}}})
+                }
             };
             let data = encode(&image.data);
             match format {
@@ -1912,12 +2161,13 @@ fn payload(
                 }
                 Format::Claude => part["source"]["data"] = Value::String(data),
                 Format::Gemini => part["inline_data"]["data"] = Value::String(data),
+                Format::Bedrock => part["image"]["source"]["bytes"] = Value::String(data),
             }
             parts.push(part);
         }
         match format {
             Format::Claude => parts.push(json!({"type":"text","text":prompt})),
-            Format::Gemini => parts.push(json!({"text":prompt})),
+            Format::Gemini | Format::Bedrock => parts.push(json!({"text":prompt})),
             _ => {}
         }
         let mut last = json!({"role":"user"});
@@ -1930,7 +2180,7 @@ fn payload(
     }
     let output = limits.and_then(|v| v.output.or_else(|| v.margin.map(|_| v.output_reserve())));
     let mut body = match format {
-        Format::Gemini => json!({}),
+        Format::Gemini | Format::Bedrock => json!({}),
         Format::Responses => json!({"model":model,"stream":true,"store":false}),
         _ => json!({"model":model,"stream":true}),
     };
@@ -1942,6 +2192,9 @@ fn payload(
     body[field] = Value::Array(messages);
     if format == Format::Claude {
         body["max_tokens"] = json!(limits.map(Limits::output_reserve).unwrap_or(2048));
+    } else if format == Format::Bedrock {
+        let cap = output.unwrap_or(2048);
+        body["inferenceConfig"] = json!({"maxTokens": cap});
     } else if let Some(limit) = output {
         match format {
             Format::Responses => body["max_output_tokens"] = json!(limit),
@@ -2204,6 +2457,55 @@ fn payload_agent(
             }
             items
         }
+        Format::Bedrock => {
+            let mut items: Vec<Value> = selected
+                .iter()
+                .flat_map(|(user, assistant)| {
+                    [
+                        json!({"role":"user","content":[{"text":user}]}),
+                        json!({"role":"assistant","content":[{"text":assistant}]}),
+                    ]
+                })
+                .collect();
+            for message in messages {
+                match message {
+                    TurnMessage::User(text) => {
+                        items.push(json!({"role":"user","content":[{"text":text}]}));
+                    }
+                    TurnMessage::Assistant { text, calls } => {
+                        let mut parts = Vec::new();
+                        if !text.is_empty() {
+                            parts.push(json!({"text":text}));
+                        }
+                        for call in calls {
+                            parts.push(json!({
+                                "toolUse": {
+                                    "toolUseId": call.id,
+                                    "name": call.name,
+                                    "input": parsed_arguments(call)
+                                }
+                            }));
+                        }
+                        items.push(json!({"role":"assistant","content":parts}));
+                    }
+                    TurnMessage::ToolResults(results) => {
+                        let parts: Vec<Value> = results
+                            .iter()
+                            .map(|result| {
+                                json!({
+                                    "toolResult": {
+                                        "toolUseId": result.call_id,
+                                        "content": [{"text": result.content}]
+                                    }
+                                })
+                            })
+                            .collect();
+                        items.push(json!({"role":"user","content":parts}));
+                    }
+                }
+            }
+            items
+        }
         Format::Responses => {
             let mut items: Vec<Value> = Vec::new();
             for (user, assistant) in selected {
@@ -2310,6 +2612,28 @@ fn payload_agent(
             });
             if let Some(limit) = output {
                 body["generationConfig"] = json!({"maxOutputTokens": limit});
+            }
+            body
+        }
+        Format::Bedrock => {
+            let tools: Vec<Value> = tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "toolSpec": {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "inputSchema": {"json": tool.parameters}
+                        }
+                    })
+                })
+                .collect();
+            let mut body = json!({
+                "messages": items,
+                "toolConfig": {"tools": tools}
+            });
+            if let Some(limit) = output {
+                body["inferenceConfig"] = json!({"maxTokens": limit});
             }
             body
         }

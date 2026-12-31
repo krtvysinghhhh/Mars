@@ -1,5 +1,5 @@
 {
-  "generated_utc": "2026-12-30T18:15:10.459722+00:00",
+  "generated_utc": "2026-12-31T03:29:55.707756+00:00",
   "total_manifest_providers": 90,
   "providers": [
     {
@@ -955,7 +955,7 @@
       "id": "amazon-bedrock",
       "name": "Amazon Bedrock",
       "pkce": false,
-      "protocol": "Chat",
+      "protocol": "Bedrock",
       "requires_account_id": false,
       "requires_deployment": false,
       "requires_project": false,

@@ -1,9 +1,174 @@
 //! Cross-process file-locked OAuth refresh coordinator and provider OAuth
 //! descriptors (OpenRouter PKCE, ChatGPT/Codex, GitHub Copilot, Claude, Google AI).
 
+use super::{client, network, Endpoint, Error};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::path::Path;
+use std::time::Duration;
+
+const MAX_OAUTH_BYTES: usize = 16_384;
+
+fn validate_oauth_url(raw: &str, allow_loopback: bool) -> Result<reqwest::Url, Error> {
+    let parsed = raw.parse::<reqwest::Url>().map_err(|_| Error::Invalid)?;
+    if allow_loopback && raw.starts_with("http://127.0.0.1:") {
+        return Ok(parsed);
+    }
+    if crate::routing::public_url(&parsed) {
+        return Ok(parsed);
+    }
+    Err(Error::Invalid)
+}
+
+fn post_form_json(url: &str, form: &[(&str, &str)], allow_loopback: bool) -> Result<Value, Error> {
+    let parsed = validate_oauth_url(url, allow_loopback)?;
+    Endpoint::runtime()?.block_on(async {
+        let res = client()?
+            .post(parsed)
+            .header("accept", "application/json")
+            .timeout(Duration::from_secs(15))
+            .form(form)
+            .send()
+            .await
+            .map_err(network)?;
+        let status = res.status().as_u16();
+        let mut res = res;
+        let mut data = zeroize::Zeroizing::new(Vec::new());
+        while let Some(chunk) = res.chunk().await.map_err(network)? {
+            if chunk.len() > MAX_OAUTH_BYTES - data.len() {
+                return Err(Error::Oversize);
+            }
+            data.extend_from_slice(&chunk);
+        }
+        let body: Value = serde_json::from_slice(&data).map_err(|_| Error::Protocol)?;
+        if !(200..300).contains(&status) {
+            if let Some(err) = body["error"].as_str() {
+                return match err {
+                    "authorization_pending" | "slow_down" => Ok(body),
+                    "expired_token" => Err(Error::Timeout),
+                    "access_denied" | "invalid_client" | "invalid_grant" => {
+                        Err(Error::Http(401, None))
+                    }
+                    _ => Err(Error::Http(status, None)),
+                };
+            }
+            return Err(Error::Http(status, None));
+        }
+        Ok(body)
+    })
+}
+
+pub fn request_device_code(
+    device_url: &str,
+    client_id: &str,
+    scope: &str,
+    allow_loopback: bool,
+) -> Result<Value, Error> {
+    if client_id.is_empty() || scope.is_empty() {
+        return Err(Error::Invalid);
+    }
+    let body = post_form_json(
+        device_url,
+        &[("client_id", client_id), ("scope", scope)],
+        allow_loopback,
+    )?;
+    if body["device_code"].as_str().unwrap_or("").is_empty()
+        || body["user_code"].as_str().unwrap_or("").is_empty()
+    {
+        return Err(Error::Protocol);
+    }
+    Ok(body)
+}
+
+pub fn poll_device_token(
+    token_url: &str,
+    client_id: &str,
+    device_code: &str,
+    allow_loopback: bool,
+) -> Result<Value, Error> {
+    if client_id.is_empty() || device_code.is_empty() {
+        return Err(Error::Invalid);
+    }
+    let body = post_form_json(
+        token_url,
+        &[
+            ("client_id", client_id),
+            ("device_code", device_code),
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ],
+        allow_loopback,
+    )?;
+    if let Some(err) = body["error"].as_str() {
+        return match err {
+            "authorization_pending" => Ok(json!({"status": "pending"})),
+            "slow_down" => Ok(json!({"status": "slow_down"})),
+            "expired_token" => Err(Error::Timeout),
+            "access_denied" => Err(Error::Http(401, None)),
+            _ => Err(Error::Protocol),
+        };
+    }
+    if body["access_token"].as_str().unwrap_or("").is_empty() {
+        return Err(Error::Protocol);
+    }
+    Ok(body)
+}
+
+pub fn exchange_pkce_code(
+    token_url: &str,
+    client_id: &str,
+    code: &str,
+    verifier: &str,
+    redirect_uri: &str,
+    allow_loopback: bool,
+) -> Result<Value, Error> {
+    if client_id.is_empty() || code.is_empty() || verifier.is_empty() || redirect_uri.is_empty() {
+        return Err(Error::Invalid);
+    }
+    let body = post_form_json(
+        token_url,
+        &[
+            ("grant_type", "authorization_code"),
+            ("client_id", client_id),
+            ("code", code),
+            ("code_verifier", verifier),
+            ("redirect_uri", redirect_uri),
+        ],
+        allow_loopback,
+    )?;
+    if body["access_token"].as_str().unwrap_or("").is_empty() {
+        return Err(Error::Protocol);
+    }
+    Ok(body)
+}
+
+pub fn refresh_oauth_token(
+    lock_dir: &Path,
+    integration_id: &str,
+    token_url: &str,
+    client_id: &str,
+    refresh_token: &str,
+    allow_loopback: bool,
+) -> Result<Value, String> {
+    if client_id.is_empty() || refresh_token.is_empty() {
+        return Err("Invalid OAuth refresh parameters.".into());
+    }
+    with_refresh_lock(lock_dir, integration_id, || {
+        let body = post_form_json(
+            token_url,
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", client_id),
+                ("refresh_token", refresh_token),
+            ],
+            allow_loopback,
+        )
+        .map_err(|e| e.describe())?;
+        if body["access_token"].as_str().unwrap_or("").is_empty() {
+            return Err("Malformed OAuth refresh response.".into());
+        }
+        Ok(body)
+    })
+}
 
 /// Acquire a cross-process exclusive advisory lock (`flock`) around a single-use
 /// OAuth token refresh so concurrent Mars windows/helpers never race and burn

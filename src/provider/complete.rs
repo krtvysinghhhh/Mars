@@ -27,8 +27,16 @@ impl Endpoint {
         self.configure(&mut body, false, model, !content.history.is_empty());
         let url = self
             .url
-            .replace(":streamGenerateContent?alt=sse", ":generateContent");
-        let request = self.authenticate(client()?.post(url), key)?.json(&body);
+            .replace(":streamGenerateContent?alt=sse", ":generateContent")
+            .replace("/converse-stream", "/converse");
+        let request = if self.format == Format::Bedrock {
+            let bytes = serde_json::to_vec(&body).map_err(|_| Error::Invalid)?;
+            let ep = self.clone_for_url(url);
+            ep.sign_bedrock_request(client()?.post(&ep.url), key, &bytes)?
+                .body(bytes)
+        } else {
+            self.authenticate(client()?.post(url), key)?.json(&body)
+        };
         drop(body);
         Self::runtime()?.block_on(async {
             let transfer = async {
@@ -111,6 +119,24 @@ fn text(format: Format, body: &Value) -> Result<String, Error> {
                     return Err(Error::ToolRequested);
                 }
                 if part["thought"] != true {
+                    append(&part["text"])?;
+                }
+            }
+        }
+        Format::Bedrock => {
+            end(
+                body.pointer("/stopReason").unwrap_or(&Value::Null),
+                &["end_turn", "stop_sequence"],
+            )?;
+            for part in body
+                .pointer("/output/message/content")
+                .and_then(Value::as_array)
+                .ok_or(Error::Protocol)?
+            {
+                if !part["toolUse"].is_null() {
+                    return Err(Error::ToolRequested);
+                }
+                if !part["text"].is_null() {
                     append(&part["text"])?;
                 }
             }

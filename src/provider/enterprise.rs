@@ -262,7 +262,46 @@ pub fn format_unix_amz_date(secs: u64) -> String {
     format!("{year:04}{m:02}{d:02}T{hour:02}{min:02}{sec:02}Z")
 }
 
+/// Standard IEEE 802.3 CRC-32 (used by AWS EventStream prelude & message CRCs).
+pub fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xffff_ffff;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Encode a single AWS EventStream binary frame with valid prelude & message CRCs.
+pub fn encode_bedrock_eventstream_frame(event_type: &str, payload: &[u8]) -> Vec<u8> {
+    // Header: ":event-type" (11 bytes) + type 7 (string) + len (2B BE) + value
+    let mut headers = Vec::new();
+    let name = b":event-type";
+    headers.push(name.len() as u8);
+    headers.extend_from_slice(name);
+    headers.push(7u8); // string
+    headers.extend_from_slice(&(event_type.len() as u16).to_be_bytes());
+    headers.extend_from_slice(event_type.as_bytes());
+
+    let total_len = (12 + headers.len() + payload.len() + 4) as u32;
+    let headers_len = headers.len() as u32;
+    let mut frame = Vec::with_capacity(total_len as usize);
+    frame.extend_from_slice(&total_len.to_be_bytes());
+    frame.extend_from_slice(&headers_len.to_be_bytes());
+    let prelude_crc = crc32_ieee(&frame[..8]);
+    frame.extend_from_slice(&prelude_crc.to_be_bytes());
+    frame.extend_from_slice(&headers);
+    frame.extend_from_slice(payload);
+    let msg_crc = crc32_ieee(&frame);
+    frame.extend_from_slice(&msg_crc.to_be_bytes());
+    frame
+}
+
 /// Decode AWS binary EventStream frames from Amazon Bedrock `converse-stream`.
+/// Verifies prelude & message IEEE CRC-32 when non-zero CRCs are present.
 /// Returns `(events, remaining_bytes)` where each event is a parsed JSON payload.
 pub fn parse_bedrock_eventstream(buffer: &[u8]) -> Result<(Vec<Value>, usize), Error> {
     let mut events = Vec::new();
@@ -280,11 +319,29 @@ pub fn parse_bedrock_eventstream(buffer: &[u8]) -> Result<(Vec<Value>, usize), E
             buffer[offset + 6],
             buffer[offset + 7],
         ]) as usize;
+        let prelude_crc = u32::from_be_bytes([
+            buffer[offset + 8],
+            buffer[offset + 9],
+            buffer[offset + 10],
+            buffer[offset + 11],
+        ]);
         if !(16..=4 * 1024 * 1024).contains(&total_len) {
+            return Err(Error::Protocol);
+        }
+        if prelude_crc != 0 && prelude_crc != crc32_ieee(&buffer[offset..offset + 8]) {
             return Err(Error::Protocol);
         }
         if buffer.len() - offset < total_len {
             break;
+        }
+        let msg_crc = u32::from_be_bytes([
+            buffer[offset + total_len - 4],
+            buffer[offset + total_len - 3],
+            buffer[offset + total_len - 2],
+            buffer[offset + total_len - 1],
+        ]);
+        if msg_crc != 0 && msg_crc != crc32_ieee(&buffer[offset..offset + total_len - 4]) {
+            return Err(Error::Protocol);
         }
         // Prelude (12 bytes) + headers_len + payload + message CRC (4 bytes)
         let payload_start = offset + 12 + headers_len;
@@ -294,13 +351,107 @@ pub fn parse_bedrock_eventstream(buffer: &[u8]) -> Result<(Vec<Value>, usize), E
         }
         let payload = &buffer[payload_start..payload_end];
         if !payload.is_empty() {
-            if let Ok(val) = serde_json::from_slice::<Value>(payload) {
-                events.push(val);
-            }
+            let val: Value = serde_json::from_slice(payload).map_err(|_| Error::Protocol)?;
+            events.push(val);
         }
         offset += total_len;
     }
     Ok((events, offset))
+}
+
+/// Incremental AWS Bedrock ConverseStream binary EventStream processor.
+#[derive(Default)]
+pub struct BedrockStreamDecoder {
+    buffer: Vec<u8>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub stop_reason: Option<String>,
+    pub active_tool: Option<(String, String, String)>, // (id, name, args_json)
+    pub completed_tools: Vec<(String, String, String)>,
+}
+
+impl BedrockStreamDecoder {
+    pub fn push(&mut self, chunk: &[u8], emit: &mut impl FnMut(&str)) -> Result<bool, Error> {
+        if self.buffer.len().saturating_add(chunk.len()) > 8 * 1024 * 1024 {
+            return Err(Error::Oversize);
+        }
+        self.buffer.extend_from_slice(chunk);
+        let (events, consumed) = parse_bedrock_eventstream(&self.buffer)?;
+        if consumed > 0 {
+            self.buffer.drain(..consumed);
+        }
+        for ev in events {
+            if !ev["message"].is_null() && ev["contentBlockDelta"].is_null() {
+                return Err(Error::Provider);
+            }
+            if let Some(t) = ev
+                .pointer("/contentBlockDelta/delta/text")
+                .and_then(Value::as_str)
+            {
+                emit(t);
+            }
+            if let Some(start) = ev.pointer("/contentBlockStart/start/toolUse") {
+                if let (Some(id), Some(name)) =
+                    (start["toolUseId"].as_str(), start["name"].as_str())
+                {
+                    self.active_tool = Some((id.to_owned(), name.to_owned(), String::new()));
+                }
+            }
+            if let Some(delta_args) = ev
+                .pointer("/contentBlockDelta/delta/toolUse/input")
+                .and_then(Value::as_str)
+            {
+                if let Some((_, _, ref mut args)) = self.active_tool {
+                    if args.len().saturating_add(delta_args.len()) > 262_144 {
+                        return Err(Error::Oversize);
+                    }
+                    args.push_str(delta_args);
+                }
+            }
+            if !ev["contentBlockStop"].is_null() {
+                if let Some(tool) = self.active_tool.take() {
+                    self.completed_tools.push(tool);
+                }
+            }
+            if let Some(u) = ev.pointer("/metadata/usage") {
+                if !u.is_null() {
+                    self.input_tokens = u["inputTokens"].as_u64().or(self.input_tokens);
+                    self.output_tokens = u["outputTokens"].as_u64().or(self.output_tokens);
+                    self.total_tokens = u["totalTokens"].as_u64().or(self.total_tokens);
+                    self.cache_read_tokens = u["cacheReadInputTokens"]
+                        .as_u64()
+                        .or(self.cache_read_tokens);
+                    self.cache_write_tokens = u["cacheWriteInputTokens"]
+                        .as_u64()
+                        .or(self.cache_write_tokens);
+                }
+            }
+            if let Some(reason) = ev
+                .pointer("/messageStop/stopReason")
+                .and_then(Value::as_str)
+            {
+                self.stop_reason = Some(reason.to_owned());
+                return match reason {
+                    "end_turn" | "stop_sequence" => Ok(true),
+                    "max_tokens" => Err(Error::Truncated),
+                    "tool_use" => Ok(false),
+                    "content_filtered" | "guardrail_intervened" => Err(Error::Provider),
+                    _ => Ok(true),
+                };
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn finish(&self) -> Result<(), Error> {
+        if !self.buffer.is_empty() {
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
 }
 
 /// Build an Amazon Bedrock Converse / ConverseStream request body.
@@ -350,7 +501,7 @@ pub fn enterprise_url(
                 format!(
                     "https://bedrock-runtime.{param1}.amazonaws.com/model/{model}/converse-stream"
                 ),
-                Format::Chat,
+                Format::Bedrock,
             ))
         }
         "amazon-bedrock-mantle" => {

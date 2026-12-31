@@ -24,6 +24,7 @@ impl Endpoint {
             Format::Chat => clean.strip_suffix("/chat/completions"),
             Format::Claude => clean.strip_suffix("/messages"),
             Format::Gemini => clean.rsplit_once("/models/").map(|(prefix, _)| prefix),
+            Format::Bedrock => return Err(Error::Invalid),
         }
         .ok_or(Error::Invalid)?;
         Ok(format!("{prefix}/models"))
@@ -299,6 +300,7 @@ impl Pages {
                 Value::Bool(true) => ("after_id", &body["last_id"]),
                 _ => return Err(Error::Protocol),
             },
+            Format::Bedrock => return Ok(None),
         };
         let cursor = token.as_str().ok_or(Error::Protocol)?;
         if cursor.is_empty() || cursor.len() > 2048 || cursor.chars().any(char::is_control) {

@@ -36,7 +36,7 @@ fn manifest_contains_all_verified_providers_without_duplicates() {
         ));
         assert!(matches!(
             row["protocol"].as_str().unwrap_or(""),
-            "Chat" | "Responses" | "Claude" | "Gemini"
+            "Chat" | "Responses" | "Claude" | "Gemini" | "Bedrock"
         ));
         assert_eq!(row["streaming"], true);
     }

@@ -718,6 +718,7 @@ pub fn sampler_profile(format: Format, url: &str, model_id: &str) -> SamplerProf
         Format::Claude => SamplerProfile::AnthropicExclusive,
         Format::Gemini => SamplerProfile::GeminiStandard,
         Format::Responses => SamplerProfile::OpenAIStandard,
+        Format::Bedrock => SamplerProfile::Standard,
         Format::Chat if url == "https://api.openai.com/v1/chat/completions" => {
             SamplerProfile::OpenAIStandard
         }
