@@ -6,6 +6,7 @@ pub mod editor;
 #[cfg(target_os = "macos")]
 mod index;
 pub mod patch;
+pub mod repo;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,

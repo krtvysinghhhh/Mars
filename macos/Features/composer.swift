@@ -451,6 +451,10 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
     var onStop: () -> Void
     var onAttach: () -> Void
     var onImage: () -> Void
+    var onAttachRepository: () -> Void = {}
+    var attachedRepositories: [AttachedRepository] = []
+    var onRemoveRepository: (String) -> Void = { _ in }
+    var onRefreshRepository: (String) -> Void = { _ in }
     let selectedModel: String
     let selectedProvider: String
     let destination: String
@@ -483,6 +487,14 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
     @ViewBuilder var tools: () -> ToolsContent
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if !attachedRepositories.isEmpty {
+                RepositoryChipsStrip(
+                    repositories: attachedRepositories,
+                    disabled: isActive,
+                    onRemove: onRemoveRepository,
+                    onRefresh: onRefreshRepository
+                )
+            }
             ZStack(alignment: .topLeading) {
                 if text.isEmpty {
                     Text("Ask anything...")
@@ -503,6 +515,8 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                 Menu {
                     Button("Add files or images…", action: onAttach)
                         .keyboardShortcut("o", modifiers: [.command, .shift])
+                    Button("Attach repository…", action: onAttachRepository)
+                    Divider()
                     Menu("Tools") { tools() }
                 } label: {
                     Image(systemName: "paperclip").font(.system(.title3, weight: .medium))
@@ -614,23 +628,16 @@ struct EmptyConversationView<ComposerContent: View>: View {
     @ObservedObject private var profile = LocalProfileStore.shared
     @ViewBuilder var composer: () -> ComposerContent
     var body: some View {
-        VStack(spacing: 20) {
-            Spacer(minLength: 24)
-            VStack(spacing: 8) {
-                Text("How can I help, \(profile.profile.name)?")
-                    .font(.system(.largeTitle, weight: .medium))
-                    .tracking(-0.6)
-                    .foregroundStyle(DesignTokens.primaryText)
-                    .multilineTextAlignment(.center).lineLimit(1).minimumScaleFactor(0.8)
-                    .padding(.horizontal, 24)
-                Text("Ask a question, attach files, or switch between local and cloud models.")
-                    .font(.callout)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-            }
+        VStack(spacing: 22) {
+            Spacer()
+            Text("How can I help, \(profile.profile.name)?")
+                .font(.system(.largeTitle, weight: .medium))
+                .tracking(-0.6)
+                .foregroundStyle(DesignTokens.primaryText)
+                .multilineTextAlignment(.center).lineLimit(1).minimumScaleFactor(0.8)
+                .padding(.horizontal, 24)
             composer()
-            Spacer(minLength: 36)
+            Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

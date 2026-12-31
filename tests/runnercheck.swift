@@ -104,6 +104,7 @@ struct RunnerCheck {
         let duplicate = callback.replacingOccurrences(of: "test", with: "test&code=two")
         precondition(RouterAuthorization.code(duplicate, port: 1234, state: "session") == nil)
         await checkRedemption()
+        try await checkRepositoryAttachments()
         let domain = "dev.mars.test." + UUID().uuidString
         let prefs = UserDefaults(suiteName: domain)!
         defer { prefs.removePersistentDomain(forName: domain) }
@@ -987,6 +988,71 @@ extension RunnerCheck {
         precondition(!auth.active && auth.error.isEmpty)
     }
 
+    @MainActor static func checkRepositoryAttachments() async throws {
+        let tempBase = FileManager.default.temporaryDirectory.appendingPathComponent("mars-repocheck-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempBase, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempBase) }
+        guard let resolvedBase = realpath(tempBase.path, nil).map({ String(cString: $0) }) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let homeDir = URL(fileURLWithPath: resolvedBase).appendingPathComponent("home", isDirectory: true)
+        let repoOne = URL(fileURLWithPath: resolvedBase).appendingPathComponent("repo-one", isDirectory: true)
+        let repoOneSub = repoOne.appendingPathComponent("src/deep", isDirectory: true)
+        let repoTwo = URL(fileURLWithPath: resolvedBase).appendingPathComponent("repo-two", isDirectory: true)
+        let nonGit = URL(fileURLWithPath: resolvedBase).appendingPathComponent("plain-dir", isDirectory: true)
+        for d in [homeDir, repoOneSub, repoTwo, nonGit] {
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        func git(_ cwd: URL, _ args: [String]) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            p.currentDirectoryURL = cwd
+            p.arguments = args
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try p.run()
+            p.waitUntilExit()
+            precondition(p.terminationStatus == 0)
+        }
+        try git(repoOne, ["init", "-b", "main"])
+        try git(repoTwo, ["init", "-b", "feat/ui"])
+
+        let store = RepositoryAttachmentStore()
+        store.configure(home: homeDir)
+
+        // Subdirectory resolves up to canonical Git root; multiple repos attach cleanly.
+        let err1 = await store.attach(urls: [repoOneSub, repoTwo], project: "personal", session: "chat-a")
+        precondition(err1 == nil, err1 ?? "")
+        let attachedA = store.repositories(project: "personal", session: "chat-a")
+        precondition(attachedA.count == 2)
+        precondition(attachedA[0].name == "repo-one" && attachedA[0].root == repoOne.path && attachedA[0].branch == "main")
+        precondition(attachedA[1].name == "repo-two" && attachedA[1].root == repoTwo.path && attachedA[1].branch == "feat/ui")
+        precondition(attachedA[0].bookmarkData != nil && attachedA[1].bookmarkData != nil)
+
+        // Non-Git folder rejected without corrupting attached list.
+        let errNonGit = await store.attach(urls: [nonGit], project: "personal", session: "chat-a")
+        precondition(errNonGit != nil && store.repositories(project: "personal", session: "chat-a").count == 2)
+
+        // Conversation isolation: chat-b starts empty.
+        precondition(store.repositories(project: "personal", session: "chat-b").isEmpty)
+
+        // Restart persistence: a brand-new store instance restores saved associations and bookmarks.
+        let restarted = RepositoryAttachmentStore()
+        restarted.configure(home: homeDir)
+        let restoredA = restarted.repositories(project: "personal", session: "chat-a")
+        precondition(restoredA.count == 2 && restoredA[0].root == repoOne.path && restoredA[1].root == repoTwo.path)
+
+        // Cloud consent resets when repository set changes; removal revokes conversation context.
+        restarted.recordCloudAuthorization(project: "personal", session: "chat-a", provider: "openai", slot: "Primary", roots: restoredA.map(\.root))
+        precondition(restarted.isCloudAuthorized(project: "personal", session: "chat-a", provider: "openai", slot: "Primary", roots: restoredA.map(\.root)))
+        restarted.remove(root: repoOne.path, project: "personal", session: "chat-a")
+        precondition(restarted.repositories(project: "personal", session: "chat-a").map(\.root) == [repoTwo.path])
+        precondition(!restarted.isCloudAuthorized(project: "personal", session: "chat-a", provider: "openai", slot: "Primary", roots: [repoTwo.path]))
+        restarted.remove(root: repoTwo.path, project: "personal", session: "chat-a")
+        precondition(restarted.repositories(project: "personal", session: "chat-a").isEmpty)
+        print("Repository attachments root discovery, bookmark persistence, isolation and removal passed")
+    }
+
     @MainActor static func populate(_ runner: Runner) {
         let sessions = #"[["first","SwiftUI split view focus",true,false,2],["test","Keychain permissions",true,false,3],["design","Reading preferences",false,false,4],["build","Build diagnostics",false,false,6],["long","A very long conversation title that should truncate gracefully in the sidebar without clipping or pushing controls off screen at minimum width",false,false,9],["old","Earlier experiment",false,true,2]]"#
         let timeline = #"""
@@ -1049,7 +1115,7 @@ extension RunnerCheck {
         // never ordered front). Long variants additionally seed a long model
         // name so chip truncation is exercised at both sizes.
         let sections = focused ? ["Chat", "Welcome", "SignIn", "Share"] :
-            ["Chat", "Collapsed", "Welcome", "StorageRecovery", "Marsian", "Memory", "Files", "Projects", "Plugins", "Models", "Terminal"]
+            ["Chat", "Collapsed", "Welcome", "WelcomeRepo", "StorageRecovery", "Marsian", "Memory", "Files", "Projects", "Plugins", "Models", "Terminal"]
         for section in sections {
             for dark in [false, true] {
                 for (w, h) in (focused ? [(920, 620)] : [(920, 620), (1280, 840)]) {

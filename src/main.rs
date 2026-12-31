@@ -385,14 +385,14 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 | "worktree-create" | "worktree-remove" | "skills-list" | "skills-view"
                 | "skills-create" | "rag-index" | "rag-search" | "rag-list" | "rag-delete"
                 | "api-serve" | "git-status" | "git-stage" | "git-unstage" | "git-branch-create"
-                | "git-commit" | "git-push" | "git-diff" | "doctor" | "harness-detect"
-                | "harness-plan" | "remote-pair" | "remote-tunnel" | "gateway-manifest"
-                | "gateway-envelope" | "memory-snapshot" | "memory-save" | "skills-curate"
-                | "review-prompt" | "web-fetch" | "web-backends" | "oauth-providers" | "mcp-serve"
-                | "codemode" | "remote-serve" | "gateway-send" | "lsp-servers" | "lsp-symbols"
-                | "subagent-plan" | "hub-search" | "hub-model" | "hub-compat" | "plugin-validate"
-                | "plugin-test" | "plugin-install" | "plugin-list" | "plugin-run" | "plugin-set"
-                | "plugin-remove" | "plugin-rollback",
+                | "git-commit" | "git-push" | "git-diff" | "repo-inspect" | "doctor"
+                | "harness-detect" | "harness-plan" | "remote-pair" | "remote-tunnel"
+                | "gateway-manifest" | "gateway-envelope" | "memory-snapshot" | "memory-save"
+                | "skills-curate" | "review-prompt" | "web-fetch" | "web-backends"
+                | "oauth-providers" | "mcp-serve" | "codemode" | "remote-serve" | "gateway-send"
+                | "lsp-servers" | "lsp-symbols" | "subagent-plan" | "hub-search" | "hub-model"
+                | "hub-compat" | "plugin-validate" | "plugin-test" | "plugin-install"
+                | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove" | "plugin-rollback",
             ) if !private => {}
             _ => return Err("Unsupported native operation".into()),
         }
@@ -506,6 +506,12 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                 return Err("Text only".into());
             }
             let request = if framed { framed_prompt(0)?.0 } else { input()? };
+            let repo_set = mars_core::workspace::repo::RepoSet::from_env()?;
+            let model_prompt = if repo_set.is_empty() {
+                request.clone()
+            } else {
+                repo_set.retrieve_on_demand(&request, 2_560)
+            };
             let model = env::var("MARS_GGUF").map_err(|_| "Select a downloaded model")?;
             let binary = env::var("MARS_LLAMA").map_err(|_| "Install llama.cpp")?;
             let memory = env::var("MARS_RAM")
@@ -518,7 +524,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                     binary.as_ref(),
                     model.as_ref(),
                     memory,
-                    &request,
+                    &model_prompt,
                     history,
                     cancel,
                 )
@@ -589,7 +595,16 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             } else {
                 (input()?, Vec::new())
             };
-            endpoint.preflight(&request,&images).map_err(|e|failure(e,"chat",false))?;
+            let repo_set = mars_core::workspace::repo::RepoSet::from_env()?;
+            let repo_budget = mars_core::workspace::repo::RepoSet::budget_for_context_tokens(
+                limits.as_ref().and_then(|l| l.context),
+            );
+            let effective_prompt = if repo_set.is_empty() {
+                request.clone()
+            } else {
+                repo_set.retrieve_on_demand(&request, repo_budget)
+            };
+            endpoint.preflight(&effective_prompt,&images).map_err(|e|failure(e,"chat",false))?;
             let mut db = storage(path, private)?;
             // The full prompt stays on stdin. Only the user-authored suffix
             // may become a message, draft parent or session title.
@@ -627,15 +642,48 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                         .with_limits(limits.clone())
                         .with_samplers(samplers.clone())
                 };
+                let use_repo_tools = !repo_set.is_empty()
+                    && images.is_empty()
+                    && limits.as_ref().and_then(|l| l.tools) == Some(true);
                 let attempt = mars_core::provider::failover::run_with_key_ring(
                     &ring,
                     || emitted_any.get(),
                     |k| {
+                        if use_repo_tools {
+                            match repo_set.run_tool_loop(
+                                &candidate_ep,
+                                candidate_model,
+                                k,
+                                &effective_prompt,
+                                &history,
+                                &cancel,
+                            ) {
+                                Ok((text, usage, plan)) => {
+                                    if !text.is_empty() {
+                                        if text.len() > 1048576 {
+                                            failed = true;
+                                            return Err(mars_core::provider::Error::Invalid);
+                                        }
+                                        emitted_any.set(true);
+                                        answer.push_str(&text);
+                                        if !matches!(db.checkpoint(p, s, turn, &answer), Ok(true))
+                                            || !output(&mut out, &text)
+                                        {
+                                            failed = true;
+                                            cancel.store(true, std::sync::atomic::Ordering::Release);
+                                        }
+                                    }
+                                    return Ok((usage, plan));
+                                }
+                                Err(mars_core::provider::Error::UnsupportedModality) => {}
+                                Err(e) => return Err(e),
+                            }
+                        }
                         candidate_ep.stream_metered_parts(
                             candidate_model,
                             k,
                             mars_core::provider::Content {
-                                prompt: &request,
+                                prompt: &effective_prompt,
                                 history: &history,
                                 images: &images,
                             },
@@ -975,6 +1023,9 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         ["git-diff", repo, file] => {
             println!("{}", mars_core::git_actions::diff(repo.as_ref(), Some(file))?);
         }
+        ["repo-inspect", selected] => {
+            println!("{}", mars_core::workspace::repo::inspect_repository(selected)?.to_json());
+        }
         ["lsp-servers"] => {
             println!("{}", mars_core::lsp::detect_servers());
         }
@@ -1104,7 +1155,16 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             } else {
                 (input()?, Vec::new())
             };
-            endpoint.preflight(&request,&images).map_err(|e|failure(e,"ask",false))?;
+            let repo_set = mars_core::workspace::repo::RepoSet::from_env()?;
+            let repo_budget = mars_core::workspace::repo::RepoSet::budget_for_context_tokens(
+                limits.as_ref().and_then(|l| l.context),
+            );
+            let effective_prompt = if repo_set.is_empty() {
+                request.clone()
+            } else {
+                repo_set.retrieve_on_demand(&request, repo_budget)
+            };
+            endpoint.preflight(&effective_prompt,&images).map_err(|e|failure(e,"ask",false))?;
             let cancel = AtomicBool::new(false);
             let mut out = io::stdout().lock();
             let emitted = std::cell::Cell::new(false);
@@ -1137,7 +1197,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
                             candidate_model,
                             k,
                             mars_core::provider::Content {
-                                prompt: &request,
+                                prompt: &effective_prompt,
                                 history: &[],
                                 images: &images,
                             },

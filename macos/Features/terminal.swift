@@ -900,8 +900,9 @@ struct TerminalWorkspaceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
+                let isTempDir = directory == NSTemporaryDirectory() || directory.hasPrefix("/var/folders/")
                 Button(action: chooseFolder) {
-                    Label((directory as NSString).lastPathComponent, systemImage: "folder")
+                    Label(isTempDir ? "Personal" : (directory as NSString).lastPathComponent, systemImage: "folder")
                         .lineLimit(1).truncationMode(.middle)
                 }.accessibilityLabel("Choose terminal folder").help("New terminal folder: " + directory)
                 if folder != nil {

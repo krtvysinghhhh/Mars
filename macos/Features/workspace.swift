@@ -61,6 +61,7 @@ struct Workspace: View {
     @ViewState var refreshingLocal = false
     @ViewState var localRefreshTask: Task<Void, Never>?
     @StateObject var authorization = RouterAuthorization()
+    @StateObject var repoStore = RepositoryAttachmentStore()
     @StateObject var threads = MarsianThreads()
     var assistant: Runner { threads.current }
     var marsianSession: String { threads.id }
@@ -656,7 +657,7 @@ struct Workspace: View {
                 let file = home.appendingPathComponent("fixture.mars")
                 try? Data([0]).write(to: file)
                 testVault = file.path
-                if requested == "Welcome" || requested == "StorageRecovery" {
+                if requested == "Welcome" || requested == "WelcomeRepo" || requested == "StorageRecovery" {
                     mode = .prompt
                     if requested == "StorageRecovery" { runner.reportVaultIssue("Private storage unavailable.") }
                 } else {
@@ -664,8 +665,13 @@ struct Workspace: View {
                 }
                 if requested == "Collapsed" { collapsed = true }
                 Task { @MainActor in
+                    if requested == "WelcomeRepo" {
+                        repoStore.configure(home: home)
+                        let currentRepo = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+                        _ = await repoStore.attach(urls: [currentRepo], project: project, session: session)
+                    }
                     try? await Task.sleep(nanoseconds: 300_000_000)
-                    section = ["Welcome", "StorageRecovery", "Collapsed"].contains(requested) ? "Chat" : requested
+                    section = ["Welcome", "WelcomeRepo", "StorageRecovery", "Collapsed"].contains(requested) ? "Chat" : requested
                     if requested == "Files" {
                         let file = home.appendingPathComponent("sample-notes.txt")
                         try? Data("Sample file upload".utf8).write(to: file)
@@ -722,6 +728,7 @@ struct Workspace: View {
             mode = .prompt
             followLatest = followDefault
             onboarding = false
+            repoStore.configure(home: home)
             if section == "Images" { section = "Files" }
             consent = nil
             loadConversation()
@@ -1868,6 +1875,18 @@ struct Workspace: View {
             ChatComposer(text: $input, isActive: runner.active, canSend: Self.exactAction(input).map { available($0) } ?? canSend, focused: $composerFocused,
                          onSend: sendFromComposer, onStop: { runner.stop() },
                          onAttach: attachText, onImage: chooseImage,
+                         onAttachRepository: {
+                             repoStore.chooseAndAttach(project: project, session: session) { err in
+                                 runner.errorText = err
+                             }
+                         },
+                         attachedRepositories: repoStore.repositories(project: project, session: session),
+                         onRemoveRepository: { root in
+                             repoStore.remove(root: root, project: project, session: session)
+                         },
+                         onRefreshRepository: { root in
+                             repoStore.refresh(root: root, project: project, session: session)
+                         },
                          selectedModel: model.isEmpty ? "" : ChatModels.displayName(for: model, filePath: chatFiles[model]),
                          selectedProvider: provider == "gguf" ? "On this Mac" : ModelRoute.display(provider),
                          destination: (provider == "gguf" ? "On this Mac" : ModelRoute.display(provider)) + " · " + ChatModels.displayName(for: model, filePath: chatFiles[model]) + " · " + runner.slot.rawValue,
@@ -1879,9 +1898,23 @@ struct Workspace: View {
             .id([vault, project, session])
             .dropDestination(for: URL.self) { urls, _ in
                 guard !runner.active, !urls.isEmpty else { return false }
-                consent = nil
-                runner.stage(urls)
-                return runner.active
+                let dirs = urls.filter { url in
+                    var isDir: ObjCBool = false
+                    return url.isFileURL && FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+                }
+                let files = urls.filter { !dirs.contains($0) }
+                if !dirs.isEmpty {
+                    Task {
+                        if let err = await repoStore.attach(urls: dirs, project: project, session: session) {
+                            runner.errorText = err
+                        }
+                    }
+                }
+                if !files.isEmpty {
+                    consent = nil
+                    runner.stage(files)
+                }
+                return !dirs.isEmpty || runner.active
             }
             .confirmationDialog("Send protected content to \(ModelRoute.display(provider)) / \(model)?",
                                 isPresented: $confirmAttachment, titleVisibility: .visible) {
@@ -1891,12 +1924,16 @@ struct Workspace: View {
                         runner.errorText = "The request changed. Review and send again."
                         return
                     }
+                    let currentRoots = repoStore.repositories(project: project, session: session).map(\.root)
+                    if remote.contains(provider), !currentRoots.isEmpty {
+                        repoStore.recordCloudAuthorization(project: project, session: session, provider: provider, slot: runner.slot.rawValue, roots: currentRoots)
+                    }
                     self.reviewedSend = nil
                     sendMessage(reviewedSend.attachment)
                 }
                 Button("Cancel", role: .cancel) { consent = nil; reviewedSend = nil }
             } message: {
-                Text("This request includes reviewed files, original media, conversation history or agent context. The provider may retain transmitted content. Tool permissions remain separate.")
+                Text("This request includes reviewed files, attached repository context, original media, conversation history or agent context. The provider may retain transmitted content. Tool permissions remain separate.")
             }
             if !runner.contextEstimate.isEmpty {
                 Text(runner.contextEstimate)
@@ -2222,8 +2259,9 @@ struct Workspace: View {
         Button("Load timeline") { loadTimeline() }
     }
     func captureReviewedSend() -> ReviewedSend {
-        ReviewedSend(scope: [vault, project, session, provider, model, runner.slot.rawValue, String(describing: mode),
-                             String(agentMode), agentFolder, agentLimits(), String(useInstructions), runner.reasoningEffort],
+        let repoScope = repoStore.repositories(project: project, session: session).map(\.root).sorted().joined(separator: ";")
+        return ReviewedSend(scope: [vault, project, session, provider, model, runner.slot.rawValue, String(describing: mode),
+                             String(agentMode), agentFolder, agentLimits(), String(useInstructions), runner.reasoningEffort, repoScope],
                      text: projectPrompt, attachment: runner.attachment, images: runner.stagedImages)
     }
     static func needsSendReview(cloud: Bool, textAttachment: Bool, media: Bool, history: Bool, agent: Bool) -> Bool {
@@ -2301,7 +2339,10 @@ struct Workspace: View {
             }
             consent = approval
         }
-        if Self.needsSendReview(cloud: remote.contains(provider), textAttachment: runner.attachment != nil || projectExcerpt != nil,
+        let currentRepoRoots = repoStore.repositories(project: project, session: session).map(\.root)
+        let repoNeedsCloudReview = remote.contains(provider) && !currentRepoRoots.isEmpty &&
+            !repoStore.isCloudAuthorized(project: project, session: session, provider: provider, slot: runner.slot.rawValue, roots: currentRepoRoots)
+        if repoNeedsCloudReview || Self.needsSendReview(cloud: remote.contains(provider), textAttachment: runner.attachment != nil || projectExcerpt != nil,
                                 media: !runner.stagedImages.isEmpty, history: mode == .history, agent: agentMode) {
             reviewedSend = captureReviewedSend()
             confirmAttachment = true
@@ -2777,6 +2818,7 @@ struct Workspace: View {
             }
         }
 
+        runner.attachedRepoRoots = repoStore.repositories(project: project, session: session).map(\.root)
         let args = agentMode ? ["agent", db[1], project, session, dispatchProvider, dispatchModel,
                                 useInstructions ? "start-guided" : "start", agentFolder, agentLimits()] :
             (mode == .temporary ? ["ask", dispatchProvider, dispatchModel] :

@@ -70,6 +70,7 @@ final class Runner: ObservableObject {
     }
     @Published var catalog: LocalCatalog?
     @Published var localModel = ""
+    @Published var attachedRepoRoots: [String] = []
     // Runner is MainActor-isolated. Reserve before returning to the event loop.
     private static var directWorker: Process?
 
@@ -829,6 +830,11 @@ final class Runner: ObservableObject {
             ? true : UserDefaults.standard.bool(forKey: "mars.memory.autoLearn")
         if op == "chat" && autoLearnDefault {
             childEnv["MARS_LEARN"] = "1"
+        }
+        if (op == "chat" || op == "ask"), !attachedRepoRoots.isEmpty,
+           let encodedRepos = try? JSONEncoder().encode(attachedRepoRoots),
+           let jsonString = String(data: encodedRepos, encoding: .utf8) {
+            childEnv["MARS_REPOS"] = jsonString
         }
         let directGGUF = (op == "chat" && args.count > 4 && args[4] == "gguf") ||
             (op == "ask" && args.count > 1 && args[1] == "gguf")
