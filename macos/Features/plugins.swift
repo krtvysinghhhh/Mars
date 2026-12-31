@@ -143,7 +143,7 @@ extension Workspace {
                         }
                     }.padding(.top, 8)
                 }
-            }.padding(20).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
+            }.padding(20).frame(maxWidth: DesignTokens.managementMaxWidth, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear { refreshPlugins() }
         .onChange(of: generator.runSerial) { _ in

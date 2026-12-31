@@ -995,6 +995,11 @@ extension RunnerCheck {
         """#
         runner.sessions = try! JSONDecoder().decode([Runner.SessionItem].self, from: Data(sessions.utf8))
         runner.timeline = try! JSONDecoder().decode([Runner.TimelineMessage].self, from: Data(timeline.utf8))
+        runner.projectIDs = ["personal", "mars-macos", "compiler-notes"]
+        runner.preferences = [
+            Runner.Preference(id: "Response style", value: "Prefer concise SwiftUI and Rust explanations with runnable snippets.", source: "Learned from chat"),
+            Runner.Preference(id: "Build target", value: "Native Apple Silicon arm64 on macOS 13+.", source: "Manual memory")
+        ]
     }
 
     @MainActor static func checkThemeContrast() throws {
@@ -1044,7 +1049,7 @@ extension RunnerCheck {
         // never ordered front). Long variants additionally seed a long model
         // name so chip truncation is exercised at both sizes.
         let sections = focused ? ["Chat", "Welcome", "SignIn", "Share"] :
-            ["Chat", "Welcome", "StorageRecovery", "Marsian", "Memory", "Files", "Projects", "Plugins", "Models"]
+            ["Chat", "Collapsed", "Welcome", "StorageRecovery", "Marsian", "Memory", "Files", "Projects", "Plugins", "Models", "Terminal"]
         for section in sections {
             for dark in [false, true] {
                 for (w, h) in (focused ? [(920, 620)] : [(920, 620), (1280, 840)]) {
@@ -1085,6 +1090,38 @@ extension RunnerCheck {
             }
         }
         Workspace.forcedSection = nil
+        if !focused {
+            let settingsPages = ["General", "Appearance", "Account", "Connections", "Models",
+                                 "Agents & Integrations", "Memory", "Privacy & Data", "Keyboard Shortcuts", "Advanced", "About"]
+            for page in settingsPages {
+                for dark in [false, true] {
+                    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+                    defer { try? FileManager.default.removeItem(at: root) }
+                    try? Data([0]).write(to: root.appendingPathComponent("history.mars"))
+                    let size = NSSize(width: 820, height: 560)
+                    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+                    window.isReleasedWhenClosed = false
+                    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                    let settingsRunner = Runner()
+                    populate(settingsRunner)
+                    let view = NSHostingView(rootView: SettingsView(runner: settingsRunner, home: root, initialPage: page)
+                        .environment(\.colorScheme, dark ? .dark : .light)
+                        .frame(width: size.width, height: size.height))
+                    window.contentView = view
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                    view.layoutSubtreeIfNeeded()
+                    view.displayIfNeeded()
+                    guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds),
+                          let data = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+                    let slug = page.lowercased().replacingOccurrences(of: " & ", with: "-").replacingOccurrences(of: " ", with: "-")
+                    let name = "settings-\(slug)-\(dark ? "dark" : "light")"
+                    try data.write(to: outDir.appendingPathComponent(name + ".png"))
+                    print("Native capture", name, bitmap.pixelsWide, bitmap.pixelsHigh, data.count)
+                    window.close()
+                }
+            }
+        }
     }
 }
 

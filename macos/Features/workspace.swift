@@ -653,19 +653,19 @@ struct Workspace: View {
             }
             if CommandLine.arguments.contains("--snapshots") || CommandLine.arguments.contains("--ui-refresh-snapshots") {
                 let requested = Self.forcedSection ?? "Chat"
+                let file = home.appendingPathComponent("fixture.mars")
+                try? Data([0]).write(to: file)
+                testVault = file.path
                 if requested == "Welcome" || requested == "StorageRecovery" {
-                    // Disposable snapshot fixture, never open or modify the user's vault.
-                    let file = home.appendingPathComponent("fixture.mars")
-                    try? Data([0]).write(to: file)
-                    testVault = file.path
                     mode = .prompt
                     if requested == "StorageRecovery" { runner.reportVaultIssue("Private storage unavailable.") }
                 } else {
                     RunnerCheck.populate(runner)
                 }
+                if requested == "Collapsed" { collapsed = true }
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 300_000_000)
-                    section = ["Welcome", "StorageRecovery"].contains(requested) ? "Chat" : requested
+                    section = ["Welcome", "StorageRecovery", "Collapsed"].contains(requested) ? "Chat" : requested
                     if requested == "Files" {
                         let file = home.appendingPathComponent("sample-notes.txt")
                         try? Data("Sample file upload".utf8).write(to: file)
@@ -994,7 +994,7 @@ struct Workspace: View {
         }
     }
     func sessionRow(_ item: Runner.SessionItem, compact: Bool = false) -> some View {
-        ConversationRow(item: item, selected: session == item.id,
+        ConversationRow(item: item, selected: section == "Chat" && session == item.id,
                         running: item.id == session && runner.active, compact: compact,
                         onSelect: { selectSession(item.id) }) {
             Button(item.pinned ? "Unpin" : "Pin") {
@@ -2414,6 +2414,9 @@ struct Workspace: View {
         }
         .disabled(runner.active || !vaultExists)
         .onAppear {
+            #if MARS_RUNNER_TEST
+            if CommandLine.arguments.contains("--snapshots") || CommandLine.arguments.contains("--ui-refresh-snapshots") { return }
+            #endif
             if vaultExists && runner.projectIDs.isEmpty && !runner.active {
                 runner.run(db + ["projects"])
             }
@@ -2422,9 +2425,15 @@ struct Workspace: View {
 
     var filesPage: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Files").font(DesignTokens.heading)
                 Spacer()
+                if !runner.copies.isEmpty {
+                    Button("Review staged text…") { reviewFiles = true }
+                }
+                if !runner.stagedImages.isEmpty {
+                    Button("Clear staged originals") { runner.clearImages() }.disabled(runner.active)
+                }
                 Button("Add files…") { attachText() }.disabled(runner.active)
             }
             if runner.uploadedFiles.isEmpty {
@@ -2454,12 +2463,8 @@ struct Workspace: View {
                             Divider()
                         }
                     }
-                }
-                if !runner.copies.isEmpty {
-                    Button("Review staged text…") { reviewFiles = true }
-                }
-                if !runner.stagedImages.isEmpty {
-                    Button("Clear staged originals") { runner.clearImages() }.disabled(runner.active)
+                    .frame(maxWidth: DesignTokens.managementMaxWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             if !runner.errorText.isEmpty && !Runner.isVaultFailure(runner.errorText) {
@@ -2485,6 +2490,9 @@ struct Workspace: View {
                             Button("Switch project…") { section = "Projects" }.buttonStyle(.link).font(.caption)
                         }
                         .onAppear {
+                            #if MARS_RUNNER_TEST
+                            if CommandLine.arguments.contains("--snapshots") || CommandLine.arguments.contains("--ui-refresh-snapshots") { return }
+                            #endif
                             if vaultExists && !runner.active {
                                 runner.run(db + ["memories"])
                             }

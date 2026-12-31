@@ -157,32 +157,15 @@ extension Workspace {
                     }
                 }.disabled(assistant.active)
             }
-            HStack(alignment: .bottom, spacing: 10) {
             ZStack(alignment: .topLeading) {
                 if marsianInput.isEmpty {
                     Text(marsianAgent ? "Describe a change or ask about this project…" : "Message Marsian or type / for commands…")
-                        .font(DesignTokens.prose).foregroundStyle(.secondary).padding(.top, 3).allowsHitTesting(false)
+                        .font(DesignTokens.prose).foregroundStyle(DesignTokens.mutedText).padding(.top, 3).padding(.leading, 1).allowsHitTesting(false)
                 }
                 ComposerTextEditor(text: $marsianInput, focused: $marsianFocused,
                                canSend: vaultExists && !assistant.active && !marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                                onSubmit: { sendMarsian() })
                     .frame(height: 54).accessibilityLabel("Message Marsian")
-            }
-            if assistant.active {
-                Button { assistant.stop() } label: {
-                    Image(systemName: "stop.fill").font(.system(.body, weight: .bold))
-                        .frame(width: 32, height: 32).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel("Stop")
-            } else {
-                Button { sendMarsian() } label: {
-                    Image(systemName: "arrow.up").font(.system(.body, weight: .semibold))
-                        .frame(width: 32, height: 32)
-                        .foregroundColor(DesignTokens.onInk)
-                        .background(marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? DesignTokens.hover : DesignTokens.ink, in: Circle())
-                }.buttonStyle(.plain)
-                .disabled(!vaultExists || assistant.active || marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("Send to Marsian").help("Send message (Return) · Shift+Return for a new line")
-            }
             }
             marsianReferences
         }

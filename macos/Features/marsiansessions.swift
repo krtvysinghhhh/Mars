@@ -225,25 +225,60 @@ extension Workspace {
     }
 
     @ViewBuilder var marsianReferences: some View {
-        HStack(spacing: 8) {
+        let canSendMarsian = vaultExists && !assistant.active && !marsianInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        HStack(spacing: 9) {
             let route = marsianRoute()
-            Button { showMarsianCommands = true } label: { Image(systemName: "command") }
-                .help("Marsian commands (⌘K)").accessibilityLabel("Marsian commands")
+            Button { showMarsianCommands = true } label: {
+                Label("Commands", systemImage: "command").font(.caption)
+            }
+            .help("Marsian slash commands (⌘K)").accessibilityLabel("Marsian commands")
             Button { showMarsianModels = true } label: {
-                Label(route.model.isEmpty ? "Choose model" : ChatComposer<EmptyView, EmptyView>.displayModel(route.model), systemImage: "cpu")
-                    .font(.caption).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 5) {
+                    Image(systemName: "cpu").font(.caption)
+                    Text(route.model.isEmpty ? "Choose model" : ChatComposer<EmptyView, EmptyView>.displayModel(route.model))
+                        .font(.system(.callout, weight: .medium)).tracking(0.3).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .frame(minHeight: 32).contentShape(Rectangle())
             }.help(route.route + " · " + route.slot.rawValue).disabled(assistant.active)
-            Spacer()
-            Button { marsianLibrary = .assistant } label: { Image(systemName: "books.vertical") }
-                .help("Project library").accessibilityLabel("Project library").disabled(assistant.active || !vaultExists)
+            Spacer(minLength: 0)
+            Button { marsianLibrary = .assistant } label: {
+                Label("Library", systemImage: "books.vertical").font(.caption)
+            }
+            .help("Project library files").accessibilityLabel("Project library").disabled(assistant.active || !vaultExists)
             if !marsianAgent {
                 Toggle("Include history", isOn: $marsianHistory).toggleStyle(.checkbox).font(.caption)
-                    .help("Share earlier messages with this model once")
+                    .help("Include earlier messages from this session once when sending to the selected model")
             }
             if !marsianFolder.isEmpty {
-                Button { showMarsianContext = true } label: { Image(systemName: "paperclip") }.accessibilityLabel("Add project context").help("Review project context").disabled(!vaultExists)
+                Button { showMarsianContext = true } label: { Image(systemName: "paperclip") }
+                    .accessibilityLabel("Add project context").help("Attach task-specific project context").disabled(!vaultExists)
             }
             DictationButton(text: $marsianInput).disabled(assistant.active).id(marsianSession)
+            if assistant.active {
+                Button { assistant.stop() } label: {
+                    Image(systemName: "stop.fill").font(.system(.body, weight: .semibold))
+                        .frame(width: 32, height: 32)
+                        .foregroundColor(DesignTokens.onInk)
+                        .background(DesignTokens.ink, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop generating")
+                .help("Stop generating (Esc)")
+            } else {
+                Button { sendMarsian() } label: {
+                    Image(systemName: "arrow.up").font(.system(.body, weight: .semibold))
+                        .frame(width: 32, height: 32)
+                        .foregroundColor(canSendMarsian ? DesignTokens.onInk : DesignTokens.secondaryText)
+                        .background(canSendMarsian ? DesignTokens.ink : DesignTokens.hover, in: Circle())
+                        .overlay(Circle().strokeBorder(canSendMarsian ? Color.clear : DesignTokens.hairline, lineWidth: 1))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSendMarsian)
+                .accessibilityLabel("Send to Marsian")
+                .help(canSendMarsian ? "Send message (Return) · Shift+Return for a new line" : "Type a message to enable Send")
+            }
         }.buttonStyle(.plain)
         if !marsianContext.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
