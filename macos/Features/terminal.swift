@@ -960,7 +960,7 @@ struct TerminalWorkspaceView: View {
                     Button(isTemp ? "Open terminal" : "Open terminal in project") {
                         store.open(workingDirectory: directory, shell: shellChoice)
                     }
-                    .buttonStyle(.borderedProminent).tint(DesignTokens.ink)
+                    .buttonStyle(.borderedProminent)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Text("Shells run with your account permissions. Agent tools cannot send input to these sessions.")
