@@ -155,6 +155,50 @@ fn parameterized_enterprise_and_custom_routes_validate_and_reject_injection() {
     .is_ok());
     assert!(Endpoint::named("github-copilot-enterprise@octo.ghe.com", "gpt-4o").is_ok());
 
+    assert!(Endpoint::named("sap-ai-core@eu-central-1/dep123", "gpt-4o").is_ok());
+
+    // Every manifest route must resolve cleanly (with parameters if required),
+    // and parameterized routes must fail closed when parameters are omitted.
+    let manifest = mars_core::provider::provider_manifest();
+    for row in manifest.as_array().unwrap() {
+        let id = row["id"].as_str().unwrap();
+        let req_region = row["requires_region"] == true;
+        let req_proj = row["requires_project"] == true;
+        let req_dep = row["requires_deployment"] == true;
+        let req_acct = row["requires_account_id"] == true;
+        if req_region || req_proj || req_dep || req_acct {
+            if id != "amazon-bedrock-mantle" {
+                assert!(
+                    Endpoint::named(id, "test-model").is_err(),
+                    "unparameterized {id} should fail closed"
+                );
+            } else {
+                assert!(Endpoint::named(id, "test-model").is_ok());
+            }
+            let route = match id {
+                "amazon-bedrock" | "amazon-bedrock-mantle" => format!("{id}@us-east-1"),
+                "google-vertex" | "google-vertex-anthropic" => format!("{id}@proj/us-central1"),
+                "azure-openai" => format!("{id}@res/dep"),
+                "azure-ai-foundry" => format!("{id}@res"),
+                "sap-ai-core" => format!("{id}@eu-central-1/dep1"),
+                "cloudflare-workers-ai" => format!("{id}@acct1"),
+                "cloudflare-ai-gateway" => format!("{id}@acct1/gw1"),
+                "databricks" => format!("{id}@dbc.cloud.databricks.com"),
+                "github-copilot-enterprise" => format!("{id}@octo.ghe.com"),
+                other => panic!("unexpected parameterized route {other}"),
+            };
+            assert!(
+                Endpoint::named(&route, "test-model").is_ok(),
+                "parameterized {route} failed to resolve"
+            );
+        } else {
+            assert!(
+                Endpoint::named(id, "test-model").is_ok(),
+                "direct route {id} failed to resolve"
+            );
+        }
+    }
+
     assert!(Endpoint::named("custom-responses:https://api.example.com/v1", "gpt-5").is_ok());
     assert!(Endpoint::named(
         "custom-claude:https://api.example.com/v1",

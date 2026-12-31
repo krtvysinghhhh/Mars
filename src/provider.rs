@@ -389,6 +389,7 @@ enum AuthDialect {
     Azure,
     Vertex,
     Copilot,
+    SapAiCore,
 }
 
 pub struct Endpoint {
@@ -506,6 +507,9 @@ impl Endpoint {
                 req.header("authorization", secret)
             }
         };
+        if self.auth_dialect == AuthDialect::SapAiCore {
+            return Ok(req.header("ai-resource-group", "default"));
+        }
         if self.auth_dialect == AuthDialect::Copilot
             || self.url.contains("githubcopilot.com")
             || self.url.contains("copilot-api.")
@@ -690,6 +694,7 @@ impl Endpoint {
                     "azure-openai" | "azure-ai-foundry" => AuthDialect::Azure,
                     "google-vertex" | "google-vertex-anthropic" => AuthDialect::Vertex,
                     "github-copilot-enterprise" => AuthDialect::Copilot,
+                    "sap-ai-core" => AuthDialect::SapAiCore,
                     _ => AuthDialect::Standard,
                 };
                 return Ok(Self {
@@ -717,6 +722,9 @@ impl Endpoint {
             .iter()
             .find(|p| p.id == name)
             .ok_or(Error::Invalid)?;
+        if provider.url.contains('{') {
+            return Err(Error::Invalid);
+        }
         let format = provider.format;
         let url = if format == Format::Gemini {
             if model.contains(['/', ':']) || model == "." {

@@ -587,6 +587,15 @@ pub fn enterprise_url(
                 Format::Chat,
             ))
         }
+        "sap-ai-core" => {
+            if !valid_seg(param1) || !valid_seg(param2) {
+                return Err(Error::Invalid);
+            }
+            Ok((
+                format!("https://api.ai.prod.{param1}.aws.ml.hana.ondemand.com/v2/inference/deployments/{param2}/chat/completions"),
+                Format::Chat,
+            ))
+        }
         _ => Err(Error::Invalid),
     }
 }
