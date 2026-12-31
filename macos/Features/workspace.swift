@@ -1833,7 +1833,7 @@ struct Workspace: View {
                             }
                         }.disabled(runner.active)
                     } else if runner.providerFailure?.kind == "authentication" {
-                        Button("Check account") { showModelPopover = true }
+                        Button("Check \(ModelRoute.display(provider)) account") { showModelPopover = true }
                             .disabled(runner.active)
                     }
                     Button { runner.errorText = "" } label: {
@@ -2351,6 +2351,15 @@ struct Workspace: View {
         panel.message = ""
         guard panel.runModal() == .OK else { return false }
         consent = nil
+        if panel.urls.count == 1, let url = panel.urls.first, remote.contains(provider) {
+            let ext = url.pathExtension.lowercased()
+            let isImage = ["png", "jpg", "jpeg", "webp", "gif"].contains(ext)
+            let isPDF = ext == "pdf" && provider == "anthropic" && runner.modelInfo[model]?.pdf == true
+            if (isImage && runner.modelInfo[model]?.image == true) || isPDF {
+                runner.stageImage(url, document: isPDF)
+                return true
+            }
+        }
         runner.stage(panel.urls)
         return true
     }
@@ -2475,13 +2484,18 @@ struct Workspace: View {
                             Spacer()
                             Button("Switch project…") { section = "Projects" }.buttonStyle(.link).font(.caption)
                         }
+                        .onAppear {
+                            if vaultExists && !runner.active {
+                                runner.run(db + ["memories"])
+                            }
+                        }
                     } else if needsStorage { projectControls }
                     controls.disabled(runner.active)
                 }
                 if runner.active {
                     HStack { ProgressView().controlSize(.small); Button("Stop") { runner.stop() }.keyboardShortcut(.cancelAction) }
                 }
-                if !runner.output.isEmpty && !Runner.isVaultFailure(runner.output.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                if !runner.output.isEmpty && section != "Memory" && !Runner.isVaultFailure(runner.output.trimmingCharacters(in: .whitespacesAndNewlines)) {
                     Text(verbatim: runner.output).font(section == "Code" ? DesignTokens.mono : DesignTokens.prose)
                         .textSelection(.enabled).padding(12).frame(maxWidth: .infinity, alignment: .leading).obsidianPanel(DesignTokens.well)
                 }
@@ -2492,39 +2506,8 @@ struct Workspace: View {
         }
     }
     var settingsPage: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Settings").font(DesignTokens.heading)
-                DisclosureGroup("Chat Models", isExpanded: $chatModelsExpanded) { ChatModelSettings(home: home) }
-                LocalAccountView(runner: runner, home: home, vault: vault)
-                Divider()
-                VaultControlsView(runner: runner, home: home)
-                Divider()
-                Text("Project").font(.headline)
-                projectControls
-                Text("Conversations are stored per project. Your current project is used for new chats.")
-                    .font(.caption).foregroundColor(.secondary)
-                Divider()
-                Text("General").font(.headline)
-                GeneralPreferences()
-                DisclosureGroup("Appearance") { ThemeEditor().padding(.vertical, 10) }
-                Divider()
-                Text("Provider").font(.headline)
-                ProviderEditor(runner: runner, provider: providerSelection, useModel: { id in model = id; showModelPopover = false })
-                Divider()
-                Text("Advanced").font(.headline)
-                HStack {
-                    Button("Export conversation…") { exportSession(session, removing: false) }
-                    Button("Remove conversation…", role: .destructive) { confirmRemoval = true; pendingRemovalSession = session }
-                }
-                if !runner.output.isEmpty {
-                    Text(runner.output).font(.callout).foregroundColor(.secondary).textSelection(.enabled)
-                }
-            }
-            .padding(20)
-            .frame(maxWidth: 700, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        SettingsView(runner: runner, home: home, initialPage: chatModelsExpanded ? "Models" : "General", embedded: true)
+            .onDisappear { chatModelsExpanded = false }
     }
     var inspector: some View {
         VStack(alignment: .leading, spacing: 8) {

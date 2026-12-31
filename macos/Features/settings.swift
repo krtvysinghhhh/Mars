@@ -38,6 +38,8 @@ struct AdvancedPreferences: View {
 struct SettingsView: View {
     @ObservedObject var runner: Runner
     let home: URL
+    var initialPage: String = "General"
+    var embedded: Bool = false
     @ViewState private var settingsProvider = "local"
     @ViewState private var page = "General"
     @ViewState private var project = "personal"
@@ -89,14 +91,25 @@ struct SettingsView: View {
                     Text(page).font(DesignTokens.heading)
                     settingsContent
                         .fixedSize(horizontal: false, vertical: true)
-                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(24)
+                .frame(maxWidth: DesignTokens.managementMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .marsFocus()
-        .frame(width: 820, height: 550).background(theme.main)
+        .frame(minWidth: embedded ? nil : 680, idealWidth: embedded ? nil : 820, maxWidth: embedded ? .infinity : nil,
+               minHeight: embedded ? nil : 460, idealHeight: embedded ? nil : 560, maxHeight: embedded ? .infinity : nil)
+        .background(theme.main)
         .preferredColorScheme(theme.scheme)
         .foregroundColor(theme.text)
         .dynamicTypeSize(textSettings.size.dynamicTypeSize)
+        .onAppear {
+            if pages.contains(initialPage) { page = initialPage }
+        }
+        .onChange(of: initialPage) { next in
+            if pages.contains(next) { page = next }
+        }
         .onChange(of: page) { _ in runner.output = ""; runner.preferences = [] }
         .onChange(of: vaultName) { _ in runner.resetScope() }
         .sheet(isPresented: $showPermissions) { AgentSettingsView(runner: runner, database: database) }

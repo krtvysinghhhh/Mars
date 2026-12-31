@@ -95,6 +95,9 @@ struct ProviderEditor: View {
         }
     }
     @ViewBuilder private var credentials: some View {
+        let hasSavedKey = ProviderAccount(provider, slot: runner.slot).map {
+            Set(Credentials.accountNames() ?? []).contains($0.address)
+        } ?? false
         if providers.contains(provider) {
             Picker("Account", selection: $runner.slot) {
                 ForEach(ProviderAccount.Slot.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -104,8 +107,16 @@ struct ProviderEditor: View {
                 revealModels = false
                 runner.restoreModels(provider)
             }
+            HStack(spacing: 6) {
+                Image(systemName: hasSavedKey ? "checkmark.circle.fill" : "circle.dashed")
+                    .foregroundColor(hasSavedKey ? DesignTokens.success : DesignTokens.secondaryText)
+                Text(hasSavedKey ? "Saved credential in Keychain (\(runner.slot.rawValue))" :
+                     "Not connected — enter a key to verify connection and discover models")
+                    .foregroundColor(hasSavedKey ? DesignTokens.primaryText : DesignTokens.secondaryText)
+            }
+            .font(.caption)
         }
-        SecureField("Paste API key", text: $secret)
+        SecureField(hasSavedKey ? "Replace saved API key…" : "Paste API key", text: $secret)
             .textFieldStyle(.roundedBorder)
             .accessibilityLabel("Provider API key")
             .onChange(of: secret) { value in
@@ -319,8 +330,10 @@ struct ProviderEditor: View {
         .confirmationDialog("Save or replace the \(provider) key for \(runner.slot.rawValue) without checking?", isPresented: $saving, titleVisibility: .visible) {
             Button("Save in Keychain") { if CredentialKind.classify(secret).permits(provider) { write(secret) } }
         }
-        .confirmationDialog("Remove the \(runner.slot.rawValue) key for \(provider) from this Mac?", isPresented: $removing) {
-            Button("Remove local key", role: .destructive) { write("") }
+        .confirmationDialog("Remove the \(runner.slot.rawValue) key for \(ModelRoute.display(provider)) from this Mac?", isPresented: $removing, titleVisibility: .visible) {
+            Button("Remove saved key", role: .destructive) { write("") }
+        } message: {
+            Text("Removes only the saved \(runner.slot.rawValue) credential for \(ModelRoute.display(provider)) from Keychain on this Mac. Saved conversations, local models, and other accounts are kept.")
         }
         .onAppear { port = ModelRoute.localPort(provider) ?? "" }
         .onChange(of: provider) { name in

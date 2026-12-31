@@ -158,11 +158,11 @@ final class LocalInferenceManager: ObservableObject {
                 guard planner.terminationStatus == 0,
                       let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let bin = obj["binary"] as? String,
-                      var args = obj["args"] as? [String],
+                      let baseArgs = obj["args"] as? [String],
                       let route = obj["route"] as? String else { return }
-                args.append(contentsOf: ["--alias", id])
+                let finalArgs = baseArgs + ["--alias", id]
                 await MainActor.run {
-                    LocalInferenceManager.shared.start(binary: bin, args: args, route: route, modelName: id, modelPath: path)
+                    LocalInferenceManager.shared.start(binary: bin, args: finalArgs, route: route, modelName: id, modelPath: path)
                 }
             } catch {
                 return

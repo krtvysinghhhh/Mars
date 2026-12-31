@@ -315,12 +315,49 @@ struct AccountSettings: View {
     @ObservedObject var account = MarsAccount.shared
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Text("Cloud Sign-In").font(.headline)
             if let session = account.session, account.token != nil {
-                Text("Signed in with " + (session.provider == "github" ? "GitHub" : "Google")).font(.headline)
-                Text("This account is separate from your model provider keys.").foregroundColor(.secondary)
+                Label("Signed in with " + (session.provider == "github" ? "GitHub" : "Google"),
+                      systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(DesignTokens.success)
+                Text("This identity session is separate from your local vault and model provider API keys.")
+                    .font(.callout).foregroundColor(DesignTokens.secondaryText)
                 Button("Sign out", role: .destructive) { account.signOut() }.disabled(account.busy)
             } else {
-                AccountSignIn(account: account)
+                Text("Optional Google or GitHub sign-in for Mars identity features. Conversations, backups, and provider keys work independently on this Mac.")
+                    .font(.callout).foregroundColor(DesignTokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    ForEach(AccountService.providers, id: \.self) { provider in
+                        Button {
+                            account.signIn(provider)
+                        } label: {
+                            Label("Continue with " + (provider == "github" ? "GitHub" : provider.capitalized),
+                                  systemImage: "arrow.up.right.square")
+                        }
+                        .disabled(!account.available.contains(provider) || account.busy || account.checking)
+                    }
+                    if account.signingIn {
+                        Button("Cancel sign-in") { account.cancel() }
+                    } else if account.configured && !account.checking && !account.busy && (!account.status.isEmpty || account.available.count < 2) {
+                        Button("Refresh options") { account.refresh() }
+                    }
+                }
+                if account.checking {
+                    ProgressView("Checking sign-in options…").controlSize(.small)
+                } else if account.busy {
+                    ProgressView().controlSize(.small)
+                }
+                if !account.configured {
+                    Label("Cloud sign-in is disabled in this build because no MarsAccountOrigin HTTPS identity endpoint is configured. Your local profile above is active and complete.",
+                          systemImage: "info.circle")
+                        .font(.caption).foregroundColor(DesignTokens.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !account.status.isEmpty {
+                    Text(account.status).font(.caption).foregroundColor(DesignTokens.secondaryText)
+                }
             }
         }.onAppear { account.restore() }
     }
