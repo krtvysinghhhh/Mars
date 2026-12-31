@@ -2773,11 +2773,24 @@ struct Workspace: View {
         }
         if !model.contains(",") { entries.insert(entry, at: 0) }
 
-        let args = agentMode ? ["agent", db[1], project, session, provider, model,
+        var dispatchProvider = provider
+        var dispatchModel = model
+        if provider == "gguf", let ggufPath = chatFiles[model] {
+            runner.localModel = ggufPath
+            let srv = LocalInferenceManager.shared
+            if !agentMode, srv.state == .ready, !srv.activeRoute.isEmpty, srv.activeModelPath == ggufPath {
+                dispatchProvider = srv.activeRoute
+                dispatchModel = srv.activeModelName.isEmpty ? model : srv.activeModelName
+            } else if srv.state == .stopped || srv.activeModelPath != ggufPath {
+                srv.warmGGUF(id: model, path: ggufPath)
+            }
+        }
+
+        let args = agentMode ? ["agent", db[1], project, session, dispatchProvider, dispatchModel,
                                 useInstructions ? "start-guided" : "start", agentFolder, agentLimits()] :
-            (mode == .temporary ? ["ask", provider, model] :
-            ["chat", db[1], project, session, provider, model] + (mode == .history ? ["--history"] : []))
-        runner.sendChat(args, prompt: projectPrompt, cloud: remote.contains(provider) ? provider : nil, approved: approved, consent: consent, images: agentMode ? [] : runner.stagedImages)
+            (mode == .temporary ? ["ask", dispatchProvider, dispatchModel] :
+            ["chat", db[1], project, session, dispatchProvider, dispatchModel] + (mode == .history ? ["--history"] : []))
+        runner.sendChat(args, prompt: projectPrompt, cloud: remote.contains(dispatchProvider) ? dispatchProvider : nil, approved: approved, consent: consent, images: agentMode ? [] : runner.stagedImages)
         consent = nil
         // The message is on its way; clear the composer so the next prompt
         // starts empty (a rejected send leaves the text intact).

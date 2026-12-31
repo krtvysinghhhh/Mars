@@ -196,6 +196,48 @@ pub fn sanitize_local_reply(raw: &str, prompt: &str) -> String {
     text.to_owned()
 }
 
+/// Format single- or multi-turn prompts cleanly for `llama-completion --single-turn`
+/// without duplicating role headers (`User: User:`) across historical turns.
+pub fn format_local_prompt(
+    prompt: &str,
+    history: &[(String, String)],
+    context: u64,
+    reserve: usize,
+) -> String {
+    if history.is_empty() {
+        return prompt.to_owned();
+    }
+    let header = "Conversation so far:\n";
+    let trailer = "\nReply only to the user's latest message below:\n";
+    let base_len = header.len() + trailer.len() + prompt.len();
+    let ceiling = (context as usize).saturating_sub(reserve);
+    if base_len >= ceiling {
+        return prompt.to_owned();
+    }
+    let mut budget = ceiling - base_len;
+    let mut selected = Vec::new();
+    for (question, answer) in history.iter().rev() {
+        let turn = format!("User: {question}\nAssistant: {answer}\n");
+        if turn.len() > budget {
+            break;
+        }
+        budget -= turn.len();
+        selected.push(turn);
+    }
+    if selected.is_empty() {
+        return prompt.to_owned();
+    }
+    selected.reverse();
+    let mut text = String::with_capacity(ceiling - budget);
+    text.push_str(header);
+    for turn in selected {
+        text.push_str(&turn);
+    }
+    text.push_str(trailer);
+    text.push_str(prompt);
+    text
+}
+
 /// Run a cancellable, bounded direct GGUF conversational turn via `llama-completion`
 /// when no persistent `llama-server` is running.
 #[cfg(unix)]
@@ -213,14 +255,7 @@ pub fn chat(
     } else {
         272
     };
-    let mut text = prompt.to_owned();
-    for (question, answer) in history.iter().rev() {
-        let prefix = format!("User: {question}\nAssistant: {answer}\nUser: ");
-        if prefix.len() + text.len() + reserve > plan.context as usize {
-            break;
-        }
-        text.insert_str(0, &prefix);
-    }
+    let text = format_local_prompt(prompt, history, plan.context, reserve);
     let mut command = worker(binary, model, memory, false, Some(text.len() as u64))?;
     let started = Instant::now();
     let mut reply = chat_attempt(&mut command, &text, cancel, started)?;
@@ -367,4 +402,29 @@ pub fn mlx_stdin(python: &Path, folder: &Path) -> io::Result<()> {
         .args(["-I", "-B", "-c", include_str!("local/mlx_worker.py")])
         .arg(folder)
         .exec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_local_prompt_preserves_single_turn_and_chronological_history() {
+        assert_eq!(format_local_prompt("Hi", &[], 2048, 272), "Hi");
+
+        let history = vec![
+            ("My name is Bunny.".to_owned(), "Hello Bunny!".to_owned()),
+            ("I write Rust.".to_owned(), "Rust is great.".to_owned()),
+        ];
+        let formatted = format_local_prompt("What is my name?", &history, 2048, 272);
+        assert!(!formatted.contains("User: User:"));
+        let first_idx = formatted.find("User: My name is Bunny.").unwrap();
+        let second_idx = formatted.find("User: I write Rust.").unwrap();
+        let prompt_idx = formatted.find("What is my name?").unwrap();
+        assert!(first_idx < second_idx && second_idx < prompt_idx);
+
+        // Tight context falls back cleanly to latest turns or bare prompt.
+        let tight = format_local_prompt("What is my name?", &history, 340, 272);
+        assert_eq!(tight, "What is my name?");
+    }
 }

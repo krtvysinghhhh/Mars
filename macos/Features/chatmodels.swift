@@ -322,19 +322,26 @@ extension Workspace {
     }
 
     func chooseDefaultChat() {
-        if preferredChat.isEmpty && ChatModels.compatible(provider, model) && hiddenChats.isEmpty {
-            if provider == "gguf" && chatFiles[model] == nil { selectProvider("local") }
-            return
-        }
         refreshConnectedCatalogs()
         let groups = visibleCatalogs
-        for group in groups {
-            if let id = group.models.first(where: { ChatModels.key(group, $0) == preferredChat }) {
-                selectConnected(group, id)
-                return
+        if !preferredChat.isEmpty {
+            for group in groups {
+                if let id = group.models.first(where: { ChatModels.key(group, $0) == preferredChat }) {
+                    selectConnected(group, id)
+                    return
+                }
             }
         }
-        if !groups.contains(where: { $0.route == provider && $0.slot == runner.slot && $0.models.contains(model) }) {
+        if groups.contains(where: { $0.route == provider && $0.slot == runner.slot && $0.models.contains(model) }) {
+            if provider == "gguf", let path = chatFiles[model] {
+                runner.localModel = path
+                LocalInferenceManager.shared.warmGGUF(id: model, path: path)
+            }
+            return
+        }
+        if let firstGroup = groups.first, let firstModel = firstGroup.models.first {
+            selectConnected(firstGroup, firstModel)
+        } else {
             selectProvider("local")
         }
     }
@@ -349,6 +356,7 @@ extension Workspace {
         }
         agentMode = false
         selectProvider("gguf", modelID: id)
+        LocalInferenceManager.shared.warmGGUF(id: id, path: path)
         section = "Chat"
         showModelPopover = false
     }

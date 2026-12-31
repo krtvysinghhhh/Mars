@@ -127,6 +127,50 @@ final class LocalInferenceManager: ObservableObject {
         }
     }
 
+    /// Asynchronously plan and warm a persistent `llama-server` for a selected
+    /// downloaded GGUF model so multi-turn conversations use the GGUF's native
+    /// chat template, stream SSE tokens live, and auto-unload on idle/pressure.
+    func warmGGUF(id: String, path: String) {
+        #if !MARS_RUNNER_TEST
+        guard !id.isEmpty, !path.isEmpty, FileManager.default.isReadableFile(atPath: path) else { return }
+        if isRunning && activeModelPath == path && (state == .ready || state == .loading || state == .generating) {
+            if state == .ready { touchActivity() }
+            return
+        }
+        let engine = ChatModels.serverEngine
+        guard !engine.isEmpty,
+              let coreURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("mars-core"),
+              FileManager.default.isExecutableFile(atPath: coreURL.path) else { return }
+        let mem = String(ProcessInfo.processInfo.physicalMemory)
+        let chosenPort = Self.availablePort(startingAt: port)
+        port = chosenPort
+        Task.detached(priority: .utility) {
+            let planner = Process()
+            let out = Pipe()
+            planner.executableURL = coreURL
+            planner.arguments = ["local-server-plan", "llama-server", engine, path, mem, String(chosenPort), "1"]
+            planner.standardOutput = out
+            planner.standardError = FileHandle.nullDevice
+            do {
+                try planner.run()
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                planner.waitUntilExit()
+                guard planner.terminationStatus == 0,
+                      let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let bin = obj["binary"] as? String,
+                      var args = obj["args"] as? [String],
+                      let route = obj["route"] as? String else { return }
+                args.append(contentsOf: ["--alias", id])
+                await MainActor.run {
+                    LocalInferenceManager.shared.start(binary: bin, args: args, route: route, modelName: id, modelPath: path)
+                }
+            } catch {
+                return
+            }
+        }
+        #endif
+    }
+
     func start(binary: String, args: [String], route: String, modelName: String, modelPath: String = "") {
         // Avoid duplicate server spawns for the exact same already-ready model.
         if isRunning, !modelPath.isEmpty, activeModelPath == modelPath, state == .ready || state == .generating {
