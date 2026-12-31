@@ -171,6 +171,11 @@ fn chat_completions_and_enterprise_auth_variants_stream_and_parse_tools() {
             "ghu_copilot12345",
             "copilot-integration-id",
         ),
+        (
+            "sap-ai-core@eu-central-1/dep1",
+            "sap-oauth-token-123",
+            "ai-resource-group",
+        ),
     ] {
         let ep = Endpoint::named(route, "test-model")
             .unwrap()
@@ -257,6 +262,17 @@ fn chat_completions_and_enterprise_auth_variants_stream_and_parse_tools() {
             .get("copilot-integration-id")
             .map(String::as_str),
         Some("vscode-chat")
+    );
+    assert_eq!(
+        captured[6]
+            .headers
+            .get("ai-resource-group")
+            .map(String::as_str),
+        Some("default")
+    );
+    assert_eq!(
+        captured[6].headers.get("authorization").map(String::as_str),
+        Some("Bearer sap-oauth-token-123")
     );
 }
 
