@@ -765,32 +765,41 @@ struct Workspace: View {
                     .lineLimit(1).frame(maxWidth: .infinity, alignment: .center).padding(.bottom, 4)
             } else {
                 HStack(spacing: 8) {
-                    Text("Mars").font(.system(.body, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
+                    Text("Mars").font(.system(.title3, weight: .semibold)).foregroundColor(DesignTokens.primaryText)
                     Spacer()
                 }
-                .padding(.bottom, 4)
+                .padding(.bottom, 6)
             }
             SidebarRow(title: "New Chat", symbol: "square.and.pencil", compact: compact) { newSession() }
-            // Marsian stays prominent with New Chat; the remaining
-            // destinations group compactly below it.
+            // Marsian stays prominent with New Chat; Library and Tools group cleanly below it.
             if let marsian = sections.first {
                 SidebarRow(title: marsian.name, symbol: marsian.symbol, selected: section == marsian.name, compact: compact) {
                     section = marsian.name
                 }
             }
             if !compact {
-                Text("Library").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                    .padding(.top, 2)
+                Text("Library").font(.caption.weight(.semibold)).foregroundColor(DesignTokens.secondaryText)
+                    .padding(.top, 4)
                 Divider()
             }
-            ForEach(sections.dropFirst(), id: \.name) { item in
+            ForEach(sections.dropFirst().filter { $0.name != "Terminal" }, id: \.name) { item in
                 SidebarRow(title: item.name, symbol: item.symbol, selected: section == item.name, compact: compact, prominent: false) {
                     section = item.name
                 }
             }
+            if let terminal = sections.first(where: { $0.name == "Terminal" }) {
+                if !compact {
+                    Text("Workspace").font(.caption.weight(.semibold)).foregroundColor(DesignTokens.secondaryText)
+                        .padding(.top, 4)
+                    Divider()
+                }
+                SidebarRow(title: terminal.name, symbol: terminal.symbol, selected: section == terminal.name, compact: compact, prominent: false) {
+                    section = terminal.name
+                }
+            }
             if !compact {
-                Text("Conversations").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                    .padding(.top, 2)
+                Text("Conversations").font(.caption.weight(.semibold)).foregroundColor(DesignTokens.secondaryText)
+                    .padding(.top, 4)
                 Divider()
             }
             if compact {
@@ -1118,13 +1127,14 @@ struct Workspace: View {
             if !runner.usage.isEmpty {
                 Text(runner.usage).font(.system(.subheadline)).foregroundColor(DesignTokens.mutedText)
             }
-            ShareLink(item: shareText) {
-                Image(systemName: "square.and.arrow.up")
+            if !runner.timeline.isEmpty {
+                ShareLink(item: shareText) {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .buttonStyle(.plain)
+                .help("Share conversation")
+                .accessibilityLabel("Share conversation")
             }
-            .buttonStyle(.plain)
-            .disabled(runner.timeline.isEmpty)
-            .help("Share conversation")
-            .accessibilityLabel("Share conversation")
         }
 
     }
@@ -1303,8 +1313,16 @@ struct Workspace: View {
         accountsUnavailable = addresses == nil
         savedAddresses = Set(addresses ?? [])
         connectedCatalogs = Runner.connectedCatalogs(addresses: savedAddresses, routes: remote)
-        for catalog in connectedCatalogs {
-            if let account = ProviderAccount(catalog.route, slot: catalog.slot) { savedAddresses.insert(account.address) }
+        if remote.contains(provider),
+           ProviderAccount.savedSlots(provider, in: savedAddresses).isEmpty,
+           !connectedCatalogs.contains(where: { $0.route == provider && $0.slot == runner.slot }) {
+            if let firstLocal = chatFiles.keys.sorted().first, let path = chatFiles[firstLocal] {
+                provider = "gguf"
+                model = firstLocal
+                runner.localModel = path
+            } else {
+                model = ""
+            }
         }
     }
     func refreshLocalConnections() {
@@ -2337,25 +2355,60 @@ struct Workspace: View {
         return true
     }
     var projectControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            LabeledContent("Current project", value: project)
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                TextField("Project name", text: $projectEntry).accessibilityLabel("Project name")
-                Button("Open or create") {
-                    runner.run(["db", vault, projectEntry.trimmingCharacters(in: .whitespacesAndNewlines), "open-project"])
-                }.disabled(projectEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || projectEntry.utf8.count > 200)
-                Button("List projects") { runner.run(db + ["projects"]) }
-                if !runner.projectIDs.isEmpty {
-                    Menu("Switch") {
-                        ForEach(runner.projectIDs, id: \.self) { name in
-                            Button(name) { project = name; projectEntry = "" }
+                Label(project == "personal" ? "Personal workspace" : "Project: \(project)",
+                      systemImage: project == "personal" ? "person.crop.square" : "folder")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Button("Refresh") { runner.run(db + ["projects"]) }
+            }
+            HStack {
+                TextField("Project name", text: $projectEntry)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Project name")
+                let trimmed = projectEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+                Button("Open") {
+                    runner.run(["db", vault, trimmed, "open-project"])
+                }.disabled(trimmed.isEmpty || projectEntry.utf8.count > 200 || !runner.projectIDs.contains(trimmed))
+                Button("Create") {
+                    runner.run(["db", vault, trimmed, "open-project"])
+                }.buttonStyle(.borderedProminent).tint(DesignTokens.ink)
+                .disabled(trimmed.isEmpty || projectEntry.utf8.count > 200)
+            }
+            if !runner.projectIDs.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Available projects").font(.caption.weight(.semibold)).foregroundColor(DesignTokens.secondaryText)
+                    ForEach(runner.projectIDs, id: \.self) { name in
+                        HStack {
+                            Image(systemName: name == "personal" ? "person" : "folder")
+                                .foregroundColor(DesignTokens.secondaryText)
+                            Text(name == "personal" ? "Personal workspace" : name)
+                                .font(.body)
+                            Spacer()
+                            if project == name {
+                                Text("Active").font(.caption).foregroundColor(DesignTokens.success)
+                            } else {
+                                Button("Open") { project = name; projectEntry = "" }
+                            }
                         }
+                        .padding(.vertical, 4)
                     }
                 }
+                .padding(10)
+                .obsidianPanel()
+            } else {
+                Text("No named projects yet. Enter a name above to create one, or stay in your Personal workspace.")
+                    .font(.caption).foregroundColor(DesignTokens.secondaryText)
             }
             if !vaultExists { Text("Create an encrypted vault in Settings first.").font(.caption) }
         }
         .disabled(runner.active || !vaultExists)
+        .onAppear {
+            if vaultExists && runner.projectIDs.isEmpty && !runner.active {
+                runner.run(db + ["projects"])
+            }
+        }
     }
 
     var filesPage: some View {
@@ -2364,7 +2417,6 @@ struct Workspace: View {
                 Text("Files").font(DesignTokens.heading)
                 Spacer()
                 Button("Add files…") { attachText() }.disabled(runner.active)
-                Button("Add image…") { chooseImage() }.disabled(runner.active)
             }
             if runner.uploadedFiles.isEmpty {
                 VStack(spacing: 8) {
@@ -2414,7 +2466,16 @@ struct Workspace: View {
                 if needsStorage && (runner.vaultIssue != nil || !vaultExists) {
                     storageRecovery(runner) { loadConversation() }
                 } else {
-                    if needsStorage { projectControls }
+                    if section == "Projects" { projectControls }
+                    else if section == "Memory" {
+                        HStack {
+                            Label(project == "personal" ? "Scope: Personal workspace" : "Scope: \(project)",
+                                  systemImage: project == "personal" ? "person" : "folder")
+                                .font(.caption).foregroundColor(DesignTokens.secondaryText)
+                            Spacer()
+                            Button("Switch project…") { section = "Projects" }.buttonStyle(.link).font(.caption)
+                        }
+                    } else if needsStorage { projectControls }
                     controls.disabled(runner.active)
                 }
                 if runner.active {
@@ -2852,7 +2913,7 @@ struct Workspace: View {
         }
     }
     @ViewBuilder var controls: some View {
-        if let hint = ["Local":"Prompt for local inference", "Tasks":"Task description", "Memory":"Preference value", "Research":"Document text to store", "Downloads":"Direct HTTPS link to a GGUF file"][section] {
+        if let hint = ["Local":"Prompt for local inference", "Tasks":"Task description", "Memory":"What to remember", "Research":"Document text to store", "Downloads":"Direct HTTPS link to a GGUF file"][section] {
             Text(hint).font(.headline)
             TextEditor(text: $input).accessibilityLabel(hint).font(DesignTokens.prose)
                 .scrollContentBackground(.hidden).frame(height: 100).padding(8).obsidianPanel(DesignTokens.well)
@@ -2863,28 +2924,37 @@ struct Workspace: View {
         case "Chat":
             EmptyView()
         case "Memory":
-            TextField("Preference name", text: $field)
+            TextField("Memory label (e.g. Response style)", text: $field)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Memory label")
             HStack {
-                Button("List") { runner.run(db + ["memories"]) }
-                Button("Save") { runner.run(db + ["remember",field], input: input) }
+                Button("Refresh") { runner.run(db + ["memories"]) }
+                Button("Save memory") { runner.run(db + ["remember",field], input: input) }
+                    .buttonStyle(.borderedProminent).tint(DesignTokens.ink)
                     .disabled(field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Forget…") { confirmForget = true }.disabled(field.isEmpty)
-                    .confirmationDialog("Forget this preference in \(project)?", isPresented: $confirmForget) {
-                        Button("Forget preference", role: .destructive) { runner.run(db + ["forget",field]) }
+                Button("Delete…", role: .destructive) { confirmForget = true }.disabled(field.isEmpty)
+                    .confirmationDialog("Delete this memory from \(project == "personal" ? "your Personal workspace" : project)?", isPresented: $confirmForget) {
+                        Button("Delete memory", role: .destructive) { runner.run(db + ["forget",field]) }
                     }
             }
-            LazyVStack(alignment: .leading, spacing: 8) {
-                ForEach(runner.preferences) { preference in
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: preference.id).font(.headline)
-                            Text(verbatim: preference.value).lineLimit(6).textSelection(.enabled)
-                            Text(verbatim: preference.source).font(DesignTokens.mono).foregroundColor(DesignTokens.secondaryText)
-                        }
-                        Spacer()
-                        Button("Edit") { field = preference.id; input = preference.value }
-                            .disabled(!input.isEmpty && input != preference.value)
-                    }.padding(12).obsidianPanel()
+            if runner.preferences.isEmpty {
+                Text("No saved memories yet. Mars can learn durable preferences from your chats, or you can add one above.")
+                    .font(.callout).foregroundColor(DesignTokens.secondaryText)
+                    .padding(.top, 6)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(runner.preferences) { preference in
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: preference.id).font(.headline)
+                                Text(verbatim: preference.value).lineLimit(6).textSelection(.enabled)
+                                Text(verbatim: preference.source).font(DesignTokens.mono).foregroundColor(DesignTokens.secondaryText)
+                            }
+                            Spacer()
+                            Button("Edit") { field = preference.id; input = preference.value }
+                                .disabled(!input.isEmpty && input != preference.value)
+                        }.padding(12).obsidianPanel()
+                    }
                 }
             }
         case "Research":

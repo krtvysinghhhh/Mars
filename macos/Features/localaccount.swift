@@ -578,11 +578,7 @@ struct LocalAccountView: View {
                 Image(systemName: "person.crop.circle")
                     .font(.system(.title3))
                     .foregroundColor(DesignTokens.secondaryText)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(profileStore.profile.name).font(.system(.body, weight: .semibold))
-                    Text("Profile ID \(profileStore.profile.id)").font(.caption).foregroundColor(DesignTokens.secondaryText)
-                        .textSelection(.enabled)
-                }
+                Text(profileStore.profile.name).font(.system(.body, weight: .semibold))
                 Spacer()
                 Text("Local only").font(.caption).foregroundColor(DesignTokens.secondaryText)
             }
@@ -601,19 +597,25 @@ struct LocalAccountView: View {
                 Button("Reset") { nameDraft = profileStore.profile.name }
                     .disabled(nameDraft == profileStore.profile.name)
             }
-            Text("Created \(createdLabel). The profile name is local to this Mac and is included in backups.")
+            DisclosureGroup("Technical details") {
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("Profile ID", value: profileStore.profile.id).textSelection(.enabled)
+                    LabeledContent("Created", value: createdLabel)
+                }
                 .font(.caption).foregroundColor(DesignTokens.secondaryText)
+                .padding(.top, 4)
+            }
             Divider()
             Text("Backup & Restore").font(.headline)
-            Text("Complete backups use the versioned .marsbackup format. Plain JSON exports contain the same data for portability. Both include conversations, message metadata, project memories, the local profile and preferences such as theme and text size.")
+            Text("Encrypted backups use the versioned .marsbackup format. Plain JSON exports contain the same unencrypted data for portability. Both include conversations, message metadata, project memories, the local profile and preferences such as theme and text size.")
                 .font(.callout).foregroundColor(DesignTokens.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Never included: provider API keys, account tokens, Keychain items, local folder paths, MCP server configuration or other machine-specific settings.")
                 .font(.callout).foregroundColor(DesignTokens.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                Button("Export Backup…") { chooseExport(plainJSON: false) }
-                Button("Export JSON…") { chooseExport(plainJSON: true) }
+                Button("Export Encrypted Backup…") { chooseExport(plainJSON: false) }
+                Button("Export Plain JSON…") { chooseExport(plainJSON: true) }
                 Button("Restore from Backup…") { chooseRestore() }
                 if runner.active { ProgressView().controlSize(.small) }
             }

@@ -200,9 +200,8 @@ struct ChatModelSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Chat Models").font(.headline)
             Text("Control which models appear in the Chat and Marsian model selectors, choose favorites, and configure independent defaults. Newly downloaded GGUF models appear immediately.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(.secondary)
 
             // Independent defaults (Phase E2)
             GroupBox("Default models") {

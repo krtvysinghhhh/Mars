@@ -470,6 +470,11 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
             .replacingOccurrences(of: "-", with: " ")
             .replacingOccurrences(of: "_", with: " ")
             .split(separator: " ", omittingEmptySubsequences: true)
+            .filter { token in
+                let upper = token.uppercased()
+                // Keep readable family/parameter names while trimming noisy quantization/build tags in the compact chip.
+                return !["8K", "16K", "32K", "LC100K", "MIX1", "EP2", "Q4", "K", "M", "Q5", "Q6", "Q8", "GGUF"].contains(upper)
+            }
             .joined(separator: " ")
             .uppercased()
     }
@@ -496,9 +501,8 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
             }
             HStack(spacing: 9) {
                 Menu {
-                    Button("Add files for text review…", action: onAttach)
+                    Button("Add files or images…", action: onAttach)
                         .keyboardShortcut("o", modifiers: [.command, .shift])
-                    Button("Add original image or supported PDF…", action: onImage)
                     Menu("Tools") { tools() }
                 } label: {
                     Image(systemName: "paperclip").font(.system(.title3, weight: .medium))
@@ -522,9 +526,9 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                     } else {
                         HStack(spacing: 6) {
                             if verified || listed {
-                                Circle()
-                                    .fill(verified ? Color.green : Color.orange)
-                                    .frame(width: 8, height: 8)
+                                Image(systemName: verified ? "checkmark.circle.fill" : "exclamationmark.circle")
+                                    .font(.caption)
+                                    .foregroundColor(verified ? DesignTokens.success : DesignTokens.warning)
                                     .accessibilityHidden(true)
                             }
                             Text(verbatim: modelLabel)
@@ -566,8 +570,9 @@ struct ChatComposer<ToolsContent: View, Connection: View>: View {
                     Button(action: onSend) {
                         Image(systemName: "arrow.up").font(.system(.body, weight: .semibold))
                             .frame(width: 32, height: 32)
-                            .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.mutedText.opacity(0.55))
+                            .foregroundColor(canSend ? DesignTokens.onInk : DesignTokens.secondaryText)
                             .background(canSend ? DesignTokens.ink : DesignTokens.hover, in: Circle())
+                            .overlay(Circle().strokeBorder(canSend ? Color.clear : DesignTokens.hairline, lineWidth: 1))
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -609,20 +614,25 @@ struct EmptyConversationView<ComposerContent: View>: View {
     @ObservedObject private var profile = LocalProfileStore.shared
     @ViewBuilder var composer: () -> ComposerContent
     var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 12) {
-                Spacer(minLength: 8)
+        VStack(spacing: 20) {
+            Spacer(minLength: 24)
+            VStack(spacing: 8) {
                 Text("How can I help, \(profile.profile.name)?")
                     .font(.system(.largeTitle, weight: .medium))
-                    .tracking(-0.8)
-                    .foregroundStyle(Color.primary.opacity(0.85))
+                    .tracking(-0.6)
+                    .foregroundStyle(DesignTokens.primaryText)
                     .multilineTextAlignment(.center).lineLimit(1).minimumScaleFactor(0.8)
                     .padding(.horizontal, 24)
-                Spacer(minLength: 8)
-                composer().padding(.bottom, 12)
+                Text("Ask a question, attach files, or switch between local and cloud models.")
+                    .font(.callout)
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            composer()
+            Spacer(minLength: 36)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

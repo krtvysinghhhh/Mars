@@ -949,12 +949,18 @@ struct TerminalWorkspaceView: View {
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(.quaternary))
                 TerminalFooter(session: current)
             } else {
+                let isTemp = directory == NSTemporaryDirectory() || directory.hasPrefix("/var/folders/")
+                let folderLabel = isTemp ? "Personal workspace (no project folder selected)" : URL(fileURLWithPath: directory).lastPathComponent
                 VStack(spacing: 12) {
                     Image(systemName: "terminal").font(.system(size: 34, weight: .light)).foregroundStyle(.secondary)
                     Text("Start a shell").font(.title3.weight(.semibold))
-                    Text(verbatim: directory).lineLimit(2).truncationMode(.middle).foregroundStyle(.secondary)
-                    Button("Open terminal in project") { store.open(workingDirectory: directory, shell: shellChoice) }
-                        .buttonStyle(.borderedProminent)
+                    Text(folderLabel)
+                        .font(.callout).foregroundStyle(.secondary)
+                        .help(directory)
+                    Button(isTemp ? "Open terminal" : "Open terminal in project") {
+                        store.open(workingDirectory: directory, shell: shellChoice)
+                    }
+                    .buttonStyle(.borderedProminent).tint(DesignTokens.ink)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Text("Shells run with your account permissions. Agent tools cannot send input to these sessions.")

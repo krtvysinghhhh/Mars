@@ -259,18 +259,34 @@ extension Workspace {
                 Button("Newer") { marsianEarlier.removeLast(); loadMarsian(before: previous) }.disabled(assistant.active)
             }
             if assistant.timeline.isEmpty && !assistant.active && assistant.output.isEmpty {
-                VStack(spacing: 12) {
-                    Spacer(minLength: 8)
-                    Text("Marsian").font(.system(.largeTitle, weight: .medium))
-                        .tracking(-0.8).foregroundStyle(Color.primary.opacity(0.85))
-                    Spacer(minLength: 8)
+                VStack(spacing: 20) {
+                    Spacer(minLength: 24)
+                    VStack(spacing: 8) {
+                        Text("Marsian").font(.system(.largeTitle, weight: .medium))
+                            .tracking(-0.6).foregroundStyle(DesignTokens.primaryText)
+                        Text("Autonomous agent workspace for project tasks, file edits, and tool runs.")
+                            .font(.callout).foregroundStyle(DesignTokens.secondaryText)
+                            .multilineTextAlignment(.center)
+                        HStack(spacing: 10) {
+                            Label(marsianFolder.isEmpty ? "Personal workspace" : URL(fileURLWithPath: marsianFolder).lastPathComponent,
+                                  systemImage: "folder")
+                            Text("·").foregroundStyle(DesignTokens.secondaryText)
+                            Label(marsianAgent ? (marsianReadOnly ? "Plan (read-only)" : "Build (review edits)") : "Chat & commands",
+                                  systemImage: marsianAgent ? "hammer" : "sparkles")
+                        }
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .padding(.top, 2)
+                    }
+                    .padding(.horizontal, 24)
                     if !vaultExists {
                         Text("Marsian needs encrypted storage for conversations and instructions.").font(.callout)
                         Button("Open Settings") { section = "Settings" }
                     } else if !ModelRoute.validModel(marsianRoute().model) {
                         Button("Choose a model in Chat") { section = "Chat"; showModelPopover = true }
                     }
-                    marsianComposer.padding(.bottom, 12)
+                    marsianComposer
+                    Spacer(minLength: 36)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {

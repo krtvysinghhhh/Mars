@@ -65,52 +65,8 @@ extension Workspace {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Plugins").font(DesignTokens.heading)
-                TextEditor(text: $pluginPrompt)
-                    .font(DesignTokens.prose).scrollContentBackground(.hidden)
-                    .frame(height: 72).accessibilityLabel("Describe what you want to build")
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(DesignTokens.border))
-                HStack {
-                    if generator.active || pluginStage.contains("…") {
-                        ProgressView().controlSize(.small)
-                    }
-                    Text(pluginStage.isEmpty ? "Describe what you want to build..." : pluginStage)
-                        .font(.caption).foregroundColor(.secondary)
-                    Spacer()
-                    Button("Create a plugin") {
-                        generatePlugin(from: pluginPrompt)
-                    }.buttonStyle(.borderedProminent).tint(theme.accent)
-                    .disabled(generator.active || pluginRunner.active ||
-                              pluginPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                if !pluginReport.isEmpty {
-                    Text(pluginReport).font(.caption).textSelection(.enabled)
-                        .padding(10).background(DesignTokens.well, in: RoundedRectangle(cornerRadius: 8))
-                }
-                if !pendingPluginManifest.isEmpty {
-                    HStack {
-                        Button("Install plugin…") { confirmPluginInstall = true }
-                            .disabled(pluginRunner.active || generator.active)
-                        Button("Discard") {
-                            pendingPluginManifest = ""
-                            pluginStage = ""
-                            pluginReport = ""
-                        }
-                    }
-                    .confirmationDialog("Install this declarative plugin?",
-                                        isPresented: $confirmPluginInstall, titleVisibility: .visible) {
-                        Button("Install") {
-                            pendingPluginJSON = "install"
-                            pluginStage = "Installing…"
-                            pluginRunner.run(["plugin-install", pluginsRoot], input: pendingPluginManifest)
-                        }
-                    } message: {
-                        Text(pluginReport.isEmpty ? "The manifest will be validated again before installation." : pluginReport)
-                    }
-                }
-                if !pluginRunner.errorText.isEmpty {
-                    Text(pluginRunner.errorText).font(.caption).foregroundColor(DesignTokens.error).lineLimit(3)
-                }
-                Divider()
+                Text("Manage declarative plugins installed in this workspace. For external tool servers, configure MCP in Settings.")
+                    .font(.callout).foregroundColor(DesignTokens.secondaryText)
                 HStack {
                     Text("Installed").font(.headline)
                     Spacer()
@@ -118,7 +74,8 @@ extension Workspace {
                     Button("Import…") { importPlugin() }.disabled(pluginRunner.active)
                 }
                 if installedPlugins.isEmpty {
-                    Text("No plugins installed.").foregroundColor(.secondary)
+                    Text("No plugins installed. Import a declarative JSON plugin manifest or create one below.")
+                        .font(.callout).foregroundColor(DesignTokens.secondaryText)
                 }
                 ForEach(installedPlugins) { plugin in
                     HStack(spacing: 10) {
@@ -135,6 +92,56 @@ extension Workspace {
                             .accessibilityLabel("Enable \(plugin.name)")
                         Button("Configure") { pluginDetailID = plugin.id }
                     }.padding(8).obsidianPanel()
+                }
+                Divider()
+                DisclosureGroup("Create a plugin") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextEditor(text: $pluginPrompt)
+                            .font(DesignTokens.prose).scrollContentBackground(.hidden)
+                            .frame(height: 72).accessibilityLabel("Describe what you want to build")
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(DesignTokens.border))
+                        HStack {
+                            if generator.active || pluginStage.contains("…") {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(pluginStage.isEmpty ? "Describe what you want to build…" : pluginStage)
+                                .font(.caption).foregroundColor(DesignTokens.secondaryText)
+                            Spacer()
+                            Button("Create plugin") {
+                                generatePlugin(from: pluginPrompt)
+                            }.buttonStyle(.borderedProminent).tint(DesignTokens.ink)
+                            .disabled(generator.active || pluginRunner.active ||
+                                      pluginPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        if !pluginReport.isEmpty {
+                            Text(pluginReport).font(.caption).textSelection(.enabled)
+                                .padding(10).background(DesignTokens.well, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        if !pendingPluginManifest.isEmpty {
+                            HStack {
+                                Button("Install plugin…") { confirmPluginInstall = true }
+                                    .disabled(pluginRunner.active || generator.active)
+                                Button("Discard") {
+                                    pendingPluginManifest = ""
+                                    pluginStage = ""
+                                    pluginReport = ""
+                                }
+                            }
+                            .confirmationDialog("Install this declarative plugin?",
+                                                isPresented: $confirmPluginInstall, titleVisibility: .visible) {
+                                Button("Install") {
+                                    pendingPluginJSON = "install"
+                                    pluginStage = "Installing…"
+                                    pluginRunner.run(["plugin-install", pluginsRoot], input: pendingPluginManifest)
+                                }
+                            } message: {
+                                Text(pluginReport.isEmpty ? "The manifest will be validated again before installation." : pluginReport)
+                            }
+                        }
+                        if !pluginRunner.errorText.isEmpty {
+                            Text(pluginRunner.errorText).font(.caption).foregroundColor(DesignTokens.error).lineLimit(3)
+                        }
+                    }.padding(.top, 8)
                 }
             }.padding(20).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
         }

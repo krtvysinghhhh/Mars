@@ -390,16 +390,11 @@ final class Runner: ObservableObject {
             return ConnectedCatalog(route: route, slot: .primary, models: entries.keys.sorted(), status: "Listed this session")
         }
         // Metadata can fail independently of a specific account read.
-        // Probe known configured addresses without sending network requests.
+        // Only surface cloud catalogs that actually have saved credentials
+        // (or were explicitly discovered in this session), never orphaned
+        // `catalog.v1|*` entries left behind without an active key.
         var accounts = Set(ProviderAccount.grouped(Array(addresses)).flatMap { $0.1 })
         accounts.formUnion(cloudCatalogs.keys)
-        if addresses.isEmpty {
-            for route in routes {
-                for slot in ProviderAccount.Slot.allCases {
-                    if let account = ProviderAccount(route, slot: slot) { accounts.insert(account) }
-                }
-            }
-        }
         for account in accounts.sorted(by: { $0.address < $1.address }) {
             guard let snapshot = knownSnapshot(account), !snapshot.records.isEmpty else { continue }
             result.append(ConnectedCatalog(route: account.provider, slot: account.slot,
@@ -1320,7 +1315,6 @@ final class Runner: ObservableObject {
                         reported: report?.total, read: report?.cache_read, write: report?.cache_write)
                 }
                 usage = report?.usageLabel ?? ""
-                if usage.isEmpty { usage = "Token usage unavailable" }
                 contextEstimate = report?.estimateLabel ?? ""
                 if op == "chat" { chatRevision += 1 }
             } else if op == "db", args.count == 6, args[3] == "move" {

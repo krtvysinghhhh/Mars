@@ -67,8 +67,8 @@ final class MarsTheme: ObservableObject {
         var composer: UInt32 = 0x232124
         var accent: UInt32 = 0xE5677D
         var glow: UInt32 = 0xC64C77
-        var intensity = 0.03
-        var contrast = 0.9
+        var intensity = 0.015
+        var contrast = 0.92
         var density = 1.0
         var mode = "dark"
     }
@@ -142,7 +142,7 @@ final class MarsTheme: ObservableObject {
     func background(welcome: Bool) -> some View {
         let rgb = palette.glow
         let glow = DesignTokens.adaptive(light: rgb, dark: rgb)
-        let amount = min(0.16, max(0, palette.intensity)) * (welcome ? 1 : 0.45)
+        let amount = min(0.08, max(0, palette.intensity)) * (welcome ? 1 : 0.35)
         return main.overlay(RadialGradient(colors: [glow.opacity(amount), .clear],
                                            center: UnitPoint(x: 0.52, y: 0.34), startRadius: 0, endRadius: 530))
             .ignoresSafeArea().allowsHitTesting(false)
@@ -152,6 +152,7 @@ final class MarsTheme: ObservableObject {
 struct ThemeEditor: View {
     @ObservedObject private var theme = MarsTheme.shared
     @ObservedObject private var text = TextSettings.shared
+    @State private var showAdvanced = false
     private func color(_ key: WritableKeyPath<MarsTheme.Palette, UInt32>) -> Binding<Color> {
         Binding(get: {
             let rgb = theme.palette[keyPath: key]
@@ -164,43 +165,110 @@ struct ThemeEditor: View {
         })
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Picker("Theme", selection: $theme.state.style) {
-                ForEach(MarsTheme.Style.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        VStack(alignment: .leading, spacing: 16) {
+            GroupBox("Appearance mode") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("Appearance", selection: $theme.palette.mode) {
+                        Text("System").tag("system")
+                        Text("Light").tag("light")
+                        Text("Dark").tag("dark")
+                    }.pickerStyle(.segmented)
+                    Picker("Theme", selection: $theme.state.style) {
+                        ForEach(MarsTheme.Style.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                }.padding(6)
             }
-            Picker("Appearance", selection: $theme.palette.mode) {
-                Text("System").tag("system")
-                Text("Light").tag("light")
-                Text("Dark").tag("dark")
-            }.pickerStyle(.segmented)
-            Picker("Text size", selection: $text.size) {
-                ForEach(TextSize.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented)
-            Text("Applies to messages, sidebar, composer and settings. Medium is the default; larger sizes use the system’s scalable text styles.")
-                .font(.caption).foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                ColorPicker("Accent", selection: color(\.accent), supportsOpacity: false)
-                ColorPicker("Glow", selection: color(\.glow), supportsOpacity: false)
+            GroupBox("Typography") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Text size", selection: $text.size) {
+                        ForEach(TextSize.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                    Text("Applies to messages, sidebar, composer and settings. Medium is the default.")
+                        .font(.caption).foregroundColor(DesignTokens.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.padding(6)
+            }
+            GroupBox("Accent & colors") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 16) {
+                        ColorPicker("Accent", selection: color(\.accent), supportsOpacity: false)
+                        ColorPicker("Glow", selection: color(\.glow), supportsOpacity: false)
+                    }
+                    HStack(spacing: 16) {
+                        ColorPicker("Background", selection: color(\.main), supportsOpacity: false)
+                        ColorPicker("Sidebar", selection: color(\.sidebar), supportsOpacity: false)
+                        ColorPicker("Composer", selection: color(\.composer), supportsOpacity: false)
+                    }
+                    Text("Surfaces outside the readable contrast range automatically use a safe light or dark fallback.")
+                        .font(.caption).foregroundColor(DesignTokens.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.padding(6)
+            }
+            DisclosureGroup("Advanced customization", isExpanded: $showAdvanced) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Slider(value: $theme.palette.intensity, in: 0...0.08) { Text("Ambient glow") }
+                        Text("\(Int((theme.palette.intensity / 0.08 * 100).rounded()))%")
+                            .font(.caption.monospacedDigit()).foregroundColor(DesignTokens.secondaryText).frame(width: 42, alignment: .trailing)
+                    }
+                    HStack {
+                        Slider(value: $theme.palette.contrast, in: 0.82...1) { Text("Text contrast") }
+                        Text("\(Int((theme.palette.contrast * 100).rounded()))%")
+                            .font(.caption.monospacedDigit()).foregroundColor(DesignTokens.secondaryText).frame(width: 42, alignment: .trailing)
+                    }
+                    HStack {
+                        Slider(value: $theme.palette.density, in: 0.8...1.25) { Text("Interface spacing") }
+                        Text(String(format: "%.2fx", theme.palette.density))
+                            .font(.caption.monospacedDigit()).foregroundColor(DesignTokens.secondaryText).frame(width: 42, alignment: .trailing)
+                    }
+                }.padding(.top, 6)
+            }
+            GroupBox("Preview") {
+                HStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Mars").font(.caption.weight(.semibold)).foregroundColor(theme.text)
+                        Text("New Chat").font(.caption2).foregroundColor(theme.text)
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(DesignTokens.selected, in: RoundedRectangle(cornerRadius: 4))
+                        Text("Models").font(.caption2).foregroundColor(DesignTokens.secondaryText)
+                            .padding(.horizontal, 6)
+                        Spacer()
+                    }
+                    .padding(8)
+                    .frame(width: 96)
+                    .background(theme.sidebar)
+                    Divider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Spacer()
+                            Text("Summarize this file").font(.caption).foregroundColor(theme.text)
+                        }
+                        Text("Here is a concise summary of the key points.").font(.caption).foregroundColor(theme.text)
+                        Spacer()
+                        HStack {
+                            Text("Ask anything…").font(.caption2).foregroundColor(DesignTokens.secondaryText)
+                            Spacer()
+                            Text("Send").font(.caption2.weight(.medium))
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(theme.accent, in: Capsule())
+                                .foregroundColor(.white)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .background(theme.composer, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.background(welcome: false))
+                }
+                .frame(height: 120)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.hairline))
             }
             HStack {
-                ColorPicker("Background", selection: color(\.main), supportsOpacity: false)
-                ColorPicker("Sidebar", selection: color(\.sidebar), supportsOpacity: false)
-                ColorPicker("Composer", selection: color(\.composer), supportsOpacity: false)
-            }
-            Text("Surfaces outside the readable range use a safe light or dark fallback.")
-                .font(.caption).foregroundColor(.secondary)
-            Slider(value: $theme.palette.intensity, in: 0...0.16) { Text("Ambient glow") }
-            Slider(value: $theme.palette.contrast, in: 0.82...1) { Text("Text contrast") }
-            Slider(value: $theme.palette.density, in: 0.8...1.25) { Text("Interface spacing") }
-            HStack {
-                theme.sidebar.frame(width: 70)
-                Text("Mars").foregroundColor(theme.text).padding(10 * theme.spacing)
-                    .background(theme.composer, in: RoundedRectangle(cornerRadius: 10))
+                Button("Reset this theme") { theme.state.overrides.removeValue(forKey: theme.state.style.rawValue) }
                 Spacer()
-            }.frame(height: 64).background(theme.background(welcome: true))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-            Button("Reset this theme") { theme.state.overrides.removeValue(forKey: theme.state.style.rawValue) }
+            }
         }
     }
 }
@@ -239,12 +307,20 @@ enum DesignTokens {
     static let ink = adaptive(light: 0x18181B, dark: 0xE4E1E6)
     static let onInk = adaptive(light: 0xFFFFFF, dark: 0x1B1B1E)
     static let error = adaptive(light: 0xBA1A1A, dark: 0xFFB4AB)
+    static let warning = adaptive(light: 0x9A5B00, dark: 0xFFB95C)
+    static let success = adaptive(light: 0x1B6E3A, dark: 0x6FD68E)
     static let readingColumn: CGFloat = 720
     static let composerWidth: CGFloat = 680
+    static let managementMaxWidth: CGFloat = 780
+    static let sectionSpacing: CGFloat = 18
+    static let cardPadding: CGFloat = 14
+    static let panelRadius: CGFloat = 10
+    static let controlRadius: CGFloat = 8
     /// Body size is the default for conversation, composer and sidebar text.
     static let prose = Font.body
     static let mono = Font.system(.callout, design: .monospaced)
     static let heading = Font.title2.weight(.semibold)
+    static let sectionHeading = Font.headline.weight(.semibold)
     static let display = Font.system(.largeTitle, weight: .medium)
     static let rowHeight: CGFloat = 32
     static let compactIconColumn: CGFloat = 28

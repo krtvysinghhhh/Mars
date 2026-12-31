@@ -296,8 +296,9 @@ struct AccountSignIn: View {
                     Button("Refresh sign-in options") { account.refresh() }
                 }
                 if !account.configured {
-                    Label("Account service not configured in this build.", systemImage: "info.circle")
+                    Label("Cloud sign-in is unavailable because no Mars identity service is configured in this build. Your local profile works without signing in.", systemImage: "info.circle")
                         .font(.callout).foregroundColor(DesignTokens.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if !account.status.isEmpty { Text(account.status).font(.callout).multilineTextAlignment(.center) }
             }.frame(maxWidth: 330)
