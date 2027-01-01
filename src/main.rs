@@ -1,3 +1,6 @@
+mod cli_agent;
+mod cli_chat;
+mod cli_db;
 mod cli_tools;
 
 use mars_core::context::{Limits, Plan};
@@ -6,7 +9,7 @@ use mars_core::store::vault::{self, Key};
 use serde_json::json;
 use zeroize::Zeroizing;
 const VAULT_FAILURE:&str="Private storage unavailable. Check the key, file integrity and destination. Existing files are never replaced.";
-fn storage(path: &str, key: Option<&Key>) -> Result<Store, String> {
+pub(crate) fn storage(path: &str, key: Option<&Key>) -> Result<Store, String> {
     if let Some(k) = key {
         Store::unlock(path.as_ref(), k).map_err(|_| VAULT_FAILURE.into())
     } else {
@@ -21,10 +24,10 @@ fn secret<const N: usize>() -> Result<Zeroizing<[u8; N]>, String> {
     Ok(value)
 }
 
-fn number(s: &str) -> Result<i64, String> {
+pub(crate) fn number(s: &str) -> Result<i64, String> {
     s.parse().map_err(|_| "Expected integer".into())
 }
-fn now() -> Result<i64, String> {
+pub(crate) fn now() -> Result<i64, String> {
     Ok(std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "Clock error")?
@@ -49,7 +52,7 @@ fn read_piped_token() -> Result<Zeroizing<String>, String> {
     ))
 }
 
-fn credential(
+pub(crate) fn credential(
     provider: &str,
     endpoint: &Endpoint,
     piped: bool,
@@ -69,7 +72,7 @@ fn credential(
     Ok(Zeroizing::new(credential_env(provider, endpoint)?))
 }
 
-fn credential_ring(
+pub(crate) fn credential_ring(
     provider: &str,
     endpoint: &Endpoint,
     piped: bool,
@@ -96,7 +99,7 @@ fn credential_env(provider: &str, endpoint: &Endpoint) -> Result<String, String>
         env::var(format!("MARS_{route}_KEY")).map_err(|_| "Missing provider-specific key")?
     })
 }
-fn output(out: &mut impl Write, s: &str) -> bool {
+pub(crate) fn output(out: &mut impl Write, s: &str) -> bool {
     let safe: String = s
         .chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
@@ -111,7 +114,7 @@ use std::{
     io::{self, Read, Write},
     sync::atomic::AtomicBool,
 };
-fn input() -> Result<String, String> {
+pub(crate) fn input() -> Result<String, String> {
     let mut s = String::new();
     io::stdin()
         .take(262145)
@@ -122,7 +125,7 @@ fn input() -> Result<String, String> {
     }
     Ok(s)
 }
-fn usage_report_ex(
+pub(crate) fn usage_report_ex(
     usage: mars_core::provider::Usage,
     plan: Option<&Plan>,
     model_used: Option<&str>,
@@ -173,7 +176,7 @@ fn usage_report_ex(
 }
 
 /// Read the versioned prompt frame and optional bounded image parts.
-fn framed_prompt(image_count: usize) -> Result<(String, Vec<ImageInput>), String> {
+pub(crate) fn framed_prompt(image_count: usize) -> Result<(String, Vec<ImageInput>), String> {
     let mut head = [0u8; 4];
     io::stdin()
         .read_exact(&mut head)
@@ -217,7 +220,7 @@ fn framed_prompt(image_count: usize) -> Result<(String, Vec<ImageInput>), String
 // A helper serves exactly one request. Install only after input is complete,
 // so a blocked pipe can still be terminated normally. Unwind the agent to
 // release child process groups and record the interrupted provider turn.
-fn agent_cancel_flag(native: bool) -> Result<&'static AtomicBool, String> {
+pub(crate) fn agent_cancel_flag(native: bool) -> Result<&'static AtomicBool, String> {
     static STOP: AtomicBool = AtomicBool::new(false);
     extern "C" fn stop(_: libc::c_int) {
         STOP.store(true, std::sync::atomic::Ordering::Release);
@@ -232,7 +235,35 @@ fn agent_cancel_flag(native: bool) -> Result<&'static AtomicBool, String> {
     Ok(&STOP)
 }
 
-fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
+pub(crate) struct CliCtx<'a> {
+    pub(crate) native: bool,
+    pub(crate) framed: bool,
+    pub(crate) piped: bool,
+    pub(crate) versioned: bool,
+    pub(crate) private: Option<&'a Key>,
+    pub(crate) effort: Option<String>,
+    pub(crate) limits: Option<Limits>,
+    pub(crate) samplers: Option<mars_core::provider::registry::SamplerParams>,
+    pub(crate) fallback_raw: Option<String>,
+    pub(crate) key_count: usize,
+    pub(crate) image_count: usize,
+    pub(crate) report: &'a mut Option<serde_json::Value>,
+}
+
+struct ParsedEnvelope {
+    args: Vec<String>,
+    native: bool,
+    versioned: bool,
+    framed: bool,
+    effort: Option<String>,
+    limits: Option<Limits>,
+    samplers: Option<mars_core::provider::registry::SamplerParams>,
+    fallback_raw: Option<String>,
+    key_count: usize,
+    image_count: usize,
+}
+
+fn parse_native_envelope() -> Result<ParsedEnvelope, String> {
     let mut versioned = false;
     let mut args: Vec<String> = env::args().skip(1).collect();
     let native = args == ["--native"];
@@ -399,54 +430,79 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             _ => return Err("Unsupported native operation".into()),
         }
     }
-    let mut failure = |error: mars_core::provider::Error, operation: &str, draft: bool| {
-        use mars_core::provider::Error;
-        let local = operation == "models"
-            && args
-                .windows(2)
-                .find(|pair| pair[0] == "models")
-                .and_then(|pair| Endpoint::named(&pair[1], "catalog").ok())
-                .is_some_and(|ep| ep.is_local());
-        let message = match (&error,local) {
-            (Error::Http(400,_),false) => "The provider rejected this request (HTTP 400). Choose a text chat model, remove unsupported attachments, or shorten the prompt.".into(),
-            (Error::Connect,true) => "Could not connect to the local server. Start it and check its listening port.".into(),
-            (Error::Http(404,_),true) => "Server reached but /v1/models was not found. Check the port and enable the OpenAI-compatible API.".into(),
-            (Error::Protocol,true) => "Malformed model catalog. Check that the port serves the OpenAI-compatible API.".into(),
-            _=>error.describe()
-        };
-        if versioned {
-            let kind = match error {
-                Error::ToolRequested => "tool_blocked",
-                Error::Truncated => "truncated",
-                Error::Http(401, _) => "authentication",
-                Error::Http(403, _) => "access",
-                Error::Http(429, _) => "rate_limit",
-                Error::Quota | Error::Http(402, _) => "quota",
-                Error::Http(_, _) => "http",
-                Error::Network | Error::Connect | Error::Timeout => "connection",
-                Error::Interrupted | Error::Cancelled => "interrupted",
-                Error::Oversize => "size",
-                Error::Empty => "empty",
-                Error::UnsupportedImage
-                | Error::UnsupportedDocument
-                | Error::UnsupportedModality => "unsupported",
-                Error::ContextOverflow => "context",
-                _ => "provider",
-            };
-            *report = Some(json!({
-                "version": "mars.v1", "kind": kind, "message": message, "draft": draft
-            }));
-        }
-        if operation == "models" {
-            format!("Model discovery failed: {message}")
-        } else if draft {
-            format!("Request failed: {message} Inspect draft.")
-        } else {
-            format!("Request failed: {message}")
-        }
+    Ok(ParsedEnvelope {
+        args,
+        native,
+        versioned,
+        framed,
+        effort,
+        limits,
+        samplers,
+        fallback_raw,
+        key_count,
+        image_count,
+    })
+}
+
+pub(crate) fn format_failure(
+    error: mars_core::provider::Error,
+    operation: &str,
+    draft: bool,
+    versioned: bool,
+    args: &[String],
+    report: &mut Option<serde_json::Value>,
+) -> String {
+    use mars_core::provider::Error;
+    let local = operation == "models"
+        && args
+            .windows(2)
+            .find(|pair| pair[0] == "models")
+            .and_then(|pair| Endpoint::named(&pair[1], "catalog").ok())
+            .is_some_and(|ep| ep.is_local());
+    let message = match (&error,local) {
+        (Error::Http(400,_),false) => "The provider rejected this request (HTTP 400). Choose a text chat model, remove unsupported attachments, or shorten the prompt.".into(),
+        (Error::Connect,true) => "Could not connect to the local server. Start it and check its listening port.".into(),
+        (Error::Http(404,_),true) => "Server reached but /v1/models was not found. Check the port and enable the OpenAI-compatible API.".into(),
+        (Error::Protocol,true) => "Malformed model catalog. Check that the port serves the OpenAI-compatible API.".into(),
+        _=>error.describe()
     };
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut args = args.as_slice();
+    if versioned {
+        let kind = match error {
+            Error::ToolRequested => "tool_blocked",
+            Error::Truncated => "truncated",
+            Error::Http(401, _) => "authentication",
+            Error::Http(403, _) => "access",
+            Error::Http(429, _) => "rate_limit",
+            Error::Quota | Error::Http(402, _) => "quota",
+            Error::Http(_, _) => "http",
+            Error::Network | Error::Connect | Error::Timeout => "connection",
+            Error::Interrupted | Error::Cancelled => "interrupted",
+            Error::Oversize => "size",
+            Error::Empty => "empty",
+            Error::UnsupportedImage | Error::UnsupportedDocument | Error::UnsupportedModality => {
+                "unsupported"
+            }
+            Error::ContextOverflow => "context",
+            _ => "provider",
+        };
+        *report = Some(json!({
+            "version": "mars.v1", "kind": kind, "message": message, "draft": draft
+        }));
+    }
+    if operation == "models" {
+        format!("Model discovery failed: {message}")
+    } else if draft {
+        format!("Request failed: {message} Inspect draft.")
+    } else {
+        format!("Request failed: {message}")
+    }
+}
+
+fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
+    let env_cfg = parse_native_envelope()?;
+    let all_args = env_cfg.args;
+    let args_vec: Vec<&str> = all_args.iter().map(String::as_str).collect();
+    let mut args = args_vec.as_slice();
     let key = if let Some(rest) = args.strip_prefix(&["--vault"]) {
         args = rest;
         Some(secret::<32>()?)
@@ -456,7 +512,6 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
     let private = key.as_deref();
     let piped = args.first() == Some(&"--token");
     if piped {
-        // Reject a misplaced token before its length and bytes can be read as user content.
         if !matches!(args.get(1), Some(&("models" | "chat" | "ask" | "agent"))) {
             return Err("Unexpected credential".into());
         }
@@ -493,6 +548,23 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
     if let Some(result) = cli_tools::try_dispatch(args, &mut || input()) {
         return result;
     }
+    let mut ctx = CliCtx {
+        native: env_cfg.native,
+        framed: env_cfg.framed,
+        piped,
+        versioned: env_cfg.versioned,
+        private,
+        effort: env_cfg.effort,
+        limits: env_cfg.limits,
+        samplers: env_cfg.samplers,
+        fallback_raw: env_cfg.fallback_raw,
+        key_count: env_cfg.key_count,
+        image_count: env_cfg.image_count,
+        report,
+    };
+    if let Some(result) = cli_chat::try_run_chat(&mut ctx, args, &all_args) {
+        return result;
+    }
     match args {
         ["download", dir, sha, size] => {
             let url = input()?;
@@ -505,513 +577,8 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             .map_err(|e| format!("Download failed: {e:?}"))?;
             println!("{}", json!(path));
         }
-        #[cfg(unix)]
-        ["chat", _, _, _, "gguf", _, ..] | ["ask", "gguf", _] if !piped => {
-            if image_count > 0 {
-                return Err("Text only".into());
-            }
-            let request = if framed { framed_prompt(0)?.0 } else { input()? };
-            let repo_set = mars_core::workspace::repo::RepoSet::from_env()?;
-            let model_prompt = if repo_set.is_empty() {
-                request.clone()
-            } else {
-                repo_set.retrieve_on_demand(&request, 2_560)
-            };
-            let model = env::var("MARS_GGUF").map_err(|_| "Select a downloaded model")?;
-            let binary = env::var("MARS_LLAMA").map_err(|_| "Install llama.cpp")?;
-            let memory = env::var("MARS_RAM")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .ok_or("Missing memory size")?;
-            let cancel = agent_cancel_flag(native)?;
-            let infer = |history: &[(String, String)]| {
-                mars_core::local::chat(
-                    binary.as_ref(),
-                    model.as_ref(),
-                    memory,
-                    &model_prompt,
-                    history,
-                    cancel,
-                )
-                .map_err(|_| {
-                    "Request failed: Local inference stopped. Check GGUF compatibility or try a shorter message."
-                })
-            };
-            if args[0] == "ask" {
-                print!("{}", infer(&[])?);
-            } else {
-                let (p, s) = (args[2], args[3]);
-                let mut db = storage(args[1], private)?;
-                let offset = if matches!(
-                    args.get(6),
-                    Some(&"--marsian-prefix" | &"--marsian-history")
-                ) {
-                    args.get(7)
-                        .and_then(|v| v.parse().ok())
-                        .ok_or("Invalid message offset")?
-                } else {
-                    0
-                };
-                let text = request.get(offset..).ok_or("Invalid message")?;
-                let (turn, history) = db
-                    .start_chat(
-                        p,
-                        s,
-                        text,
-                        matches!(args.get(6), Some(&"--history" | &"--marsian-history")),
-                    )
-                    .map_err(|_| "Recover draft first")?;
-                let answer = match infer(&history) {
-                    Ok(answer) => answer,
-                    Err(err) => {
-                        let _ = db.close_turn(p, s, Some(turn), false);
-                        return Err(err.into());
-                    }
-                };
-                if !db
-                    .checkpoint(p, s, turn, &answer)
-                    .map_err(|_| "Checkpoint failed")?
-                {
-                    return Err("Turn interrupted".into());
-                }
-                db.close_turn(p, s, Some(turn), true)
-                    .map_err(|_| "Save failed")?;
-                let learn_enabled = env::var("MARS_LEARN").as_deref() == Ok("1");
-                mars_core::memory_engine::learn_from_turn(&db, p, s, text, learn_enabled);
-                print!("{answer}");
-            }
-        }
-        ["chat", path, p, s, provider, model]
-        | ["chat", path, p, s, provider, model, "--history"]
-        | ["chat", path, p @ "marsian", s, provider, model, "--marsian-prefix" | "--marsian-history", _] => {
-            let endpoint = Endpoint::named(provider, model)
-                .and_then(|ep| ep.with_effort(effort.as_deref()))
-                .map_err(|_| "Unknown destination or reasoning option")?
-                .with_limits(limits.clone())
-                .with_samplers(samplers.clone());
-            let fallbacks = match fallback_raw.as_deref() {
-                Some(raw) => mars_core::provider::failover::parse_same_provider_fallbacks(provider, raw)
-                    .map_err(|_| "Invalid fallback model list")?,
-                None => Vec::new(),
-            };
-            let ring = credential_ring(provider, &endpoint, piped, key_count)?;
-            let (request, images) = if framed {
-                framed_prompt(image_count)?
-            } else {
-                (input()?, Vec::new())
-            };
-            let repo_set = mars_core::workspace::repo::RepoSet::from_env()?;
-            let repo_budget = mars_core::workspace::repo::RepoSet::budget_for_context_tokens(
-                limits.as_ref().and_then(|l| l.context),
-            );
-            let effective_prompt = if repo_set.is_empty() {
-                request.clone()
-            } else {
-                repo_set.retrieve_on_demand(&request, repo_budget)
-            };
-            endpoint.preflight(&effective_prompt,&images).map_err(|e|failure(e,"chat",false))?;
-            let mut db = storage(path, private)?;
-            // The full prompt stays on stdin. Only the user-authored suffix
-            // may become a message, draft parent or session title.
-            let transcript = if let [_,_,_,_,_,_,"--marsian-prefix" | "--marsian-history", size] = args {
-                let offset = size.parse::<usize>().map_err(|_| "Invalid instruction length")?;
-                request.get(offset..).filter(|text| !text.trim().is_empty()).ok_or("Invalid message boundary")?
-            } else { &request };
-            let (turn, history) = db
-                .start_chat(p, s, transcript, args.last() == Some(&"--history") || args.get(6) == Some(&"--marsian-history"))
-                .map_err(|_| "Cannot start turn. Check session or recover existing draft.")?;
-            let cancel = AtomicBool::new(false);
-            let mut answer = String::new();
-            let mut last = std::time::Instant::now();
-            let mut out = io::stdout().lock();
-            let mut failed = false;
-            let mut models_to_try: Vec<String> = Vec::with_capacity(1 + fallbacks.len());
-            models_to_try.push((*model).to_owned());
-            for target in fallbacks {
-                if target.model != *model {
-                    models_to_try.push(target.model);
-                }
-            }
-            let mut active_model = (*model).to_owned();
-            let mut used_key_index = 0usize;
-            let mut result: Result<(mars_core::provider::Usage, Option<Plan>), mars_core::provider::Error> =
-                Err(mars_core::provider::Error::Invalid);
-            let emitted_any = std::cell::Cell::new(false);
-            for (model_idx, candidate_model) in models_to_try.iter().enumerate() {
-                let candidate_ep = if model_idx == 0 {
-                    endpoint.with_limits_ref(limits.clone())
-                } else {
-                    Endpoint::named(provider, candidate_model)
-                        .and_then(|ep| ep.with_effort(effort.as_deref()))
-                        .map_err(|_| "Unknown destination or reasoning option")?
-                        .with_limits(limits.clone())
-                        .with_samplers(samplers.clone())
-                };
-                let use_repo_tools = !repo_set.is_empty()
-                    && images.is_empty()
-                    && limits.as_ref().and_then(|l| l.tools) == Some(true);
-                let attempt = mars_core::provider::failover::run_with_key_ring(
-                    &ring,
-                    || emitted_any.get(),
-                    |k| {
-                        if use_repo_tools {
-                            match repo_set.run_tool_loop(
-                                &candidate_ep,
-                                candidate_model,
-                                k,
-                                &effective_prompt,
-                                &history,
-                                &cancel,
-                            ) {
-                                Ok((text, usage, plan)) => {
-                                    if !text.is_empty() {
-                                        if text.len() > 1048576 {
-                                            failed = true;
-                                            return Err(mars_core::provider::Error::Invalid);
-                                        }
-                                        emitted_any.set(true);
-                                        answer.push_str(&text);
-                                        if !matches!(db.checkpoint(p, s, turn, &answer), Ok(true))
-                                            || !output(&mut out, &text)
-                                        {
-                                            failed = true;
-                                            cancel.store(true, std::sync::atomic::Ordering::Release);
-                                        }
-                                    }
-                                    return Ok((usage, plan));
-                                }
-                                Err(mars_core::provider::Error::UnsupportedModality) => {}
-                                Err(e) => return Err(e),
-                            }
-                        }
-                        candidate_ep.stream_metered_parts(
-                            candidate_model,
-                            k,
-                            mars_core::provider::Content {
-                                prompt: &effective_prompt,
-                                history: &history,
-                                images: &images,
-                            },
-                            &cancel,
-                            |delta| {
-                                if answer.len() + delta.len() > 1048576 {
-                                    failed = true;
-                                    cancel.store(true, std::sync::atomic::Ordering::Release);
-                                    return;
-                                }
-                                let first = answer.is_empty();
-                                emitted_any.set(true);
-                                answer.push_str(delta);
-                                if first || last.elapsed() >= std::time::Duration::from_millis(500) {
-                                    if !matches!(db.checkpoint(p, s, turn, &answer), Ok(true)) {
-                                        failed = true;
-                                        cancel.store(true, std::sync::atomic::Ordering::Release);
-                                        return;
-                                    }
-                                    last = std::time::Instant::now();
-                                }
-                                if !output(&mut out, delta) {
-                                    failed = true;
-                                    cancel.store(true, std::sync::atomic::Ordering::Release)
-                                }
-                            },
-                        )
-                    },
-                );
-                match attempt {
-                    Ok((metered, k_idx)) => {
-                        active_model = candidate_model.clone();
-                        used_key_index = k_idx;
-                        result = Ok(metered);
-                        break;
-                    }
-                    Err(err) => {
-                        let can_failover = model_idx + 1 < models_to_try.len()
-                            && answer.is_empty()
-                            && !failed
-                            && mars_core::provider::failover::should_failover_model(&err);
-                        result = Err(err);
-                        if !can_failover {
-                            break;
-                        }
-                    }
-                }
-            }
-            if !db
-                .checkpoint(p, s, turn, &answer)
-                .map_err(|e| e.to_string())?
-                || failed
-            {
-                return Err("Turn interrupted. Inspect draft.".into());
-            }
-            let (usage, plan) = match result {
-                Ok(ok) => ok,
-                Err(e) => {
-                    if answer.is_empty() {
-                        let _ = db.close_turn(p, s, Some(turn), false);
-                    }
-                    return Err(failure(e, "chat", !answer.is_empty()));
-                }
-            };
-            if answer.is_empty() {
-                let _ = db.close_turn(p, s, Some(turn), false);
-                return Err("Empty response.".into());
-            }
-            db.close_turn(p, s, Some(turn), true)
-                .map_err(|e| e.to_string())?;
-            let learn_enabled = env::var("MARS_LEARN").as_deref() == Ok("1");
-            mars_core::memory_engine::learn_from_turn(&db, p, s, transcript, learn_enabled);
-            let model_used = (active_model != *model).then_some(active_model.as_str());
-            usage_report_ex(usage, plan.as_ref(), model_used, Some(used_key_index));
-        }
-
-        ["catalog-sync", dir] => {
-            let status = mars_core::provider::registry::sync_models_dev(dir.as_ref())
-                .map_err(|e| failure(e, "models", false))?;
-            println!("{status}");
-        }
-        ["api-serve", port, provider, model] | ["api-serve", port, provider, model, _] => {
-            let p: u16 = port.parse().map_err(|_| "Invalid port")?;
-            let cors = args.get(4).is_none_or(|v| *v != "0" && *v != "false");
-            let endpoint = Endpoint::named(provider, model).map_err(|_| "Invalid upstream")?;
-            let upstream_key = credential(provider, &endpoint, piped)?.to_string();
-            let api_key = env::var("MARS_API_SERVER_KEY").ok().filter(|s| !s.is_empty());
-            mars_core::apiserver::serve(mars_core::apiserver::ApiServerConfig {
-                port: p,
-                upstream_provider: (*provider).to_owned(),
-                upstream_model: (*model).to_owned(),
-                upstream_key,
-                api_key,
-                cors,
-            })?;
-        }
-        ["subagent-plan", repo, role] => {
-            let goal = if framed { framed_prompt(0)?.0 } else { input()? };
-            println!("{}", mars_core::subagent::build_plan(repo.as_ref(), role, &goal, 0)?);
-        }
-        ["models","opencode","public"] if !piped=>{
-            let ids=Endpoint::public_opencode_ids().map_err(|e|failure(e,"models",false))?;
-            println!("{}",json!(ids));
-        }
-        ["models","openrouter","public"] if !piped=>{
-            let ids=Endpoint::public_openrouter_ids().map_err(|e|failure(e,"models",false))?;
-            println!("{}",json!(ids));
-        }
-        ["models",provider,"details"]=>{
-            let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
-            let key=credential(provider,&endpoint,piped)?;
-            let info=endpoint.model_info(&key).map_err(|e|failure(e, "models", false))?;
-            println!("{}",json!(info));
-        }
-        ["models",provider]=>{
-            let endpoint=Endpoint::named(provider,"catalog").map_err(|_|"Unknown provider")?;
-            let key=credential(provider,&endpoint,piped)?;
-            let ids=endpoint.models(&key).map_err(|e|failure(e, "models", false))?;
-            println!("{}",json!(ids));
-        }
-        ["ask", provider, model] => {
-            let endpoint = Endpoint::named(provider, model)
-                .and_then(|ep| ep.with_effort(effort.as_deref()))
-                .map_err(|_| "Invalid provider or model")?
-                .with_limits(limits.clone())
-                .with_samplers(samplers.clone());
-            let fallbacks = match fallback_raw.as_deref() {
-                Some(raw) => mars_core::provider::failover::parse_same_provider_fallbacks(provider, raw)
-                    .map_err(|_| "Invalid fallback model list")?,
-                None => Vec::new(),
-            };
-            let ring = credential_ring(provider, &endpoint, piped, key_count)?;
-            let (request, images) = if framed {
-                framed_prompt(image_count)?
-            } else {
-                (input()?, Vec::new())
-            };
-            let repo_set = mars_core::workspace::repo::RepoSet::from_env()?;
-            let repo_budget = mars_core::workspace::repo::RepoSet::budget_for_context_tokens(
-                limits.as_ref().and_then(|l| l.context),
-            );
-            let effective_prompt = if repo_set.is_empty() {
-                request.clone()
-            } else {
-                repo_set.retrieve_on_demand(&request, repo_budget)
-            };
-            endpoint.preflight(&effective_prompt,&images).map_err(|e|failure(e,"ask",false))?;
-            let cancel = AtomicBool::new(false);
-            let mut out = io::stdout().lock();
-            let emitted = std::cell::Cell::new(false);
-            let mut models_to_try: Vec<String> = Vec::with_capacity(1 + fallbacks.len());
-            models_to_try.push((*model).to_owned());
-            for target in fallbacks {
-                if target.model != *model {
-                    models_to_try.push(target.model);
-                }
-            }
-            let mut active_model = (*model).to_owned();
-            let mut used_key_index = 0usize;
-            let mut result: Result<(mars_core::provider::Usage, Option<Plan>), mars_core::provider::Error> =
-                Err(mars_core::provider::Error::Invalid);
-            for (model_idx, candidate_model) in models_to_try.iter().enumerate() {
-                let candidate_ep = if model_idx == 0 {
-                    endpoint.with_limits_ref(limits.clone())
-                } else {
-                    Endpoint::named(provider, candidate_model)
-                        .and_then(|ep| ep.with_effort(effort.as_deref()))
-                        .map_err(|_| "Invalid provider or model")?
-                        .with_limits(limits.clone())
-                        .with_samplers(samplers.clone())
-                };
-                let attempt = mars_core::provider::failover::run_with_key_ring(
-                    &ring,
-                    || emitted.get(),
-                    |k| {
-                        candidate_ep.stream_metered_parts(
-                            candidate_model,
-                            k,
-                            mars_core::provider::Content {
-                                prompt: &effective_prompt,
-                                history: &[],
-                                images: &images,
-                            },
-                            &cancel,
-                            |s| {
-                                emitted.set(true);
-                                if !output(&mut out, s) {
-                                    cancel.store(true, std::sync::atomic::Ordering::Release)
-                                }
-                            },
-                        )
-                    },
-                );
-                match attempt {
-                    Ok((metered, k_idx)) => {
-                        active_model = candidate_model.clone();
-                        used_key_index = k_idx;
-                        result = Ok(metered);
-                        break;
-                    }
-                    Err(err) => {
-                        let can_failover = model_idx + 1 < models_to_try.len()
-                            && !emitted.get()
-                            && mars_core::provider::failover::should_failover_model(&err);
-                        result = Err(err);
-                        if !can_failover {
-                            break;
-                        }
-                    }
-                }
-            }
-            let (usage, plan) = result.map_err(|e| failure(e, "ask", false))?;
-            let model_used = (active_model != *model).then_some(active_model.as_str());
-            usage_report_ex(usage, plan.as_ref(), model_used, Some(used_key_index));
-            // Only the terminal CLI adds its own line ending. Swift consumes raw deltas.
-            if !native {
-                writeln!(out).map_err(|e| e.to_string())?;
-            }
-        }
         ["agent", path, p, s, provider, model, sub, rest @ ..] => {
-            let (slot,rest) = match rest.split_last() {
-                Some((slot,rest)) if slot.starts_with("--slot=") => (&slot[7..], rest),
-                _ => ("Primary", rest),
-            };
-            let build = || -> Result<Endpoint, String> {
-                Endpoint::named(provider, model)
-                    .and_then(|ep| ep.with_effort(effort.as_deref()))
-                    .map(|ep| ep.with_limits(limits.clone()).with_samplers(samplers.clone()))
-                    .map_err(|_| "Unknown destination or reasoning option".to_string())
-            };
-            if *sub == "runs" && rest.is_empty() {
-                let db = storage(path, private)?;
-                let rows = db
-                    .agent_recent(p, s)
-                    .map_err(|_| "Agent state is unavailable.".to_string())?;
-                println!(
-                    "{}",
-                    json!(rows
-                        .iter()
-                        .map(|(run, state, step)| json!({"run": run, "state": state, "step": step}))
-                        .collect::<Vec<_>>())
-                );
-            } else {
-                if let ("resume" | "approve" | "deny", [run, ..]) = (*sub, rest) {
-                    let db = storage(path, private)?;
-                    let saved = db.agent_get(p, s, run)
-                        .map_err(|_| "Agent state is unavailable.")?
-                        .ok_or("Agent run not found.")?;
-                    if saved.provider != *provider || saved.model != *model {
-                        return Err("Select the original agent provider and model before continuing.".into());
-                    }
-                }
-                let outcome: Result<mars_core::agent::Report, String> = match (*sub, rest) {
-                    ("start" | "start-guided", [workspace, options @ ..]) if options.len() <= 1 => build().and_then(|endpoint| {
-                        let key = credential(provider, &endpoint, piped)?;
-                        let prompt = if framed {
-                            framed_prompt(0)?.0
-                        } else {
-                            input()?
-                        };
-                        let mut db = storage(path, private)?;
-                        mars_core::agent::begin(
-                            &mut db,
-                            &mars_core::agent::Start {
-                                guided: *sub == "start-guided",
-                                slot,
-                                options: options.first().copied(),
-                                p,
-                                s,
-                                workspace,
-                                provider,
-                                model,
-                                prompt: &prompt,
-                                limits: limits.as_ref(),
-                                endpoint: &endpoint,
-                                key: &key,
-                                cancel: agent_cancel_flag(native)?,
-                            },
-                        )
-                    }),
-                    ("resume", [run]) => build().and_then(|endpoint| {
-                        let key = credential(provider, &endpoint, piped)?;
-                        let mut db = storage(path, private)?;
-                        mars_core::agent::advance(&mut db, p, s, run, &endpoint, (slot, &key), agent_cancel_flag(native)?)
-                    }),
-                    ("approve", [run, call_id]) | ("deny", [run, call_id]) => {
-                        let allow = *sub == "approve";
-                        build().and_then(|endpoint| {
-                            let key = credential(provider, &endpoint, piped)?;
-                            let mut db = storage(path, private)?;
-                            let cancel = agent_cancel_flag(native)?;
-                            mars_core::agent::approve(
-                                &mut db, p, s, run, call_id, (allow, slot, &key), cancel,
-                            )?;
-                            mars_core::agent::advance(
-                                &mut db, p, s, run, &endpoint, (slot, &key), cancel,
-                            )
-                        })
-                    }
-                    ("cancel", [run]) => {
-                        let db = storage(path, private)?;
-                        mars_core::agent::cancel(&db, p, s, run)
-                    }
-                    ("report", [run]) => {
-                        let db = storage(path, private)?;
-                        mars_core::agent::report(&db, p, s, run)
-                    }
-                    ("latest", []) => {
-                        let db = storage(path, private)?;
-                        let run = db.agent_recent(p,s).map_err(|_| "Cannot load agent runs.")?
-                            .into_iter().next().ok_or("No previous agent run in this session.")?.0;
-                        mars_core::agent::report(&db,p,s,&run)
-                    }
-                    ("rollback", [run,step,call]) => {
-                        let db = storage(path,private)?;
-                        mars_core::agent::rollback(&db,&mars_core::store::agent::AgentScope { p,s,run },number(step)?,call)
-                    }
-                    _ => Err("Unknown agent operation or arguments".to_string()),
-                };
-                let report =
-                    outcome.map_err(|message| format!("Request failed: {message}"))?;
-                println!("{}", report.to_json());
-            }
+            cli_agent::run_agent(&ctx, path, p, s, provider, model, sub, rest)?;
         }
         [kind @ ("image" | "document"), root, file] => {
             let (bytes, mime) = image::read(std::path::Path::new(root), file).map_err(|_| {
@@ -1054,269 +621,7 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
             println!("{}", db.account_import(source.as_ref())?);
         }
         ["db", path, p, op, rest @ ..] => {
-            let mut db = storage(path, private)?;
-            let locations = || db.locations(p).map(|rows|json!(rows.into_iter().map(|(name,path)|json!({"name":name,"path":path})).collect::<Vec<_>>()));
-            let result = match (*op, rest) {
-                ("desktop-filter",[session,folder,program,relative,approval]) if private.is_some() => {
-                    use sha2::{Digest,Sha256};
-                    use std::os::unix::fs::MetadataExt;
-                    let stop=agent_cancel_flag(native)?;
-                    if !db.context_scope(p,session).unwrap_or(false)
-                        || !matches!(*program,"/usr/bin/head"|"/usr/bin/tail"|"/usr/bin/wc"|"/bin/cat")
-                        || db.policy_get(p,"execute",program).map_err(|_|"Cannot check command policy.")?.as_deref()==Some("deny")
-                    {return Err("This file command is blocked for the current project.".into());}
-                    let root=mars_core::workspace::canonical_root(folder).map_err(|_|"Choose the project folder again.")?;
-                    if root.to_str()!=Some(*folder){return Err("Choose a canonical project folder.".into());}
-                    let meta=std::fs::symlink_metadata(&root).map_err(|_|"Folder unavailable.")?;
-                    let args=vec![relative.to_string()];
-                    let (review,digest)=mars_core::exec::preview(&root,program,&args,10)?;
-                    let scope=json!([p,session,folder,meta.dev(),meta.ino(),digest]);
-                    let pin=mars_core::policy::hex(&Sha256::digest(scope.to_string().as_bytes()));
-                    if *approval=="preview" {
-                        Ok(json!({"review":review,"pin":pin}))
-                    } else {
-                        if *approval!=pin {return Err("Command or file changed. Review again.".into());}
-                        let result=mars_core::exec::run(&root,program,&args,10,&digest,stop)?;
-                        Ok(json!({"program":program,"args":args,"exit":result.exit_code,"duration":result.duration_ms,"limited":result.truncated,"cancelled":result.cancelled,"timedOut":result.timed_out,"stdout":result.stdout,"stderr":result.stderr}))
-                    }
-                }
-                ("locations", []) if private.is_some() => locations(),
-                ("location-save",[name,folder]) if private.is_some() => {
-                    db.save_location(p,name,folder).map_err(|_|"Choose an accessible, unique folder and a new name (64 bytes maximum). Each project can save 16 folders.")?;
-                    locations()
-                }
-                ("location-forget",[name,folder]) if private.is_some() => {
-                    if !db.forget_location(p,name,folder).unwrap_or(false) {return Err("Folder list changed. Refresh folders.".into());}
-                    locations()
-                }
-                ("location-open",[name,folder]) if private.is_some() => {
-                    if !db.use_location(p,name,folder).unwrap_or(false) {return Err("Folder moved, inaccessible or replaced. Select it again in Finder.".into());}
-                    Ok(json!({"name":name,"path":folder}))
-                }
-                ("sidebar",[])=>db.sidebar(p).map(|rows|json!(rows.into_iter().map(|((id,title,pin,archive,count),wake)|json!([id,title,pin,archive,count,wake])).collect::<Vec<_>>())),
-                ("focus",[session,action])=>{
-                    if !db.focus(p,session,action).map_err(|_|"Cannot change conversation state.")? {return Err("Refresh conversations and finish any pending agent run first.".into());}
-                    Ok(json!(true))
-                }
-                ("project-file", [session,folder,relative,revision,approval]) if private.is_some() => {
-                    if !db.context_scope(p,session).unwrap_or(false) {
-                        return Err("Check the workspace session.".into());
-                    }
-                    let root=mars_core::workspace::canonical_root(folder).map_err(|_|"Choose a trusted folder again.")?;
-                    if root.to_str()!=Some(*folder) {return Err("Choose the original folder.".into());}
-                    let text=if matches!(*approval,"open"|"new"){None}else{
-                        if db.policy_get(p,"write",relative).map_err(|_|"Cannot check write permission.")?.as_deref()==Some("deny"){
-                            return Err("Project policy blocks this edit.".into());
-                        }
-                        Some(input()?)
-                    };
-                    Ok(mars_core::workspace::editor::edit(&root,p,session,relative,revision,approval,text.as_deref())?)
-                }
-                ("project-context", [session, folder, kind, relative, query]) => {
-                    if !db.context_scope(p,session).map_err(|_|"Cannot verify this session.")? {
-                        return Err("The selected session belongs to another project.".into());
-                    }
-                    let root=mars_core::workspace::canonical_root(folder).map_err(|_|"Choose an accessible project folder.")?;
-                    if root.to_str()!=Some(*folder) {return Err("Choose the original project folder again.".into());}
-                    let result=mars_core::workspace::context_preview(&root,kind,relative,query)?;
-                    println!("{result}");
-                    return Ok(());
-                }
-                ("export",[s,destination])=>{
-                    let count=db.export(p,s,destination.as_ref()).map_err(|e|format!("Export failed. Use a new file and check for an incomplete transcript. {e}"))?;
-                    println!("{count}");
-                    return Ok(());
-                }
-                ("read", [id]) => db.message(p, number(id)?).map(|x| json!(x)),
-                ("edit", [id]) => db.edit(p, number(id)?, &input()?).map(|x| json!(x)),
-                ("duplicate",[s,target]) => db.duplicate(p,s,target).map(|_|json!(true)),
-                ("move",[s,dest]) => db.move_session(p,s,dest).map(|ok|json!(ok)),
-                ("fork-before", [s,new,id]) => db.fork_before(p,s,new,number(id)?).map(|_|json!(true)),
-                ("branch", [s, new, id]) => db.branch(p, s, new, number(id)?).map(|_| json!(true)),
-                ("flags", [s, pin, archive]) => db
-                    .flags(
-                        p,
-                        s,
-                        pin.parse().map_err(|_| "Expected boolean")?,
-                        archive.parse().map_err(|_| "Expected boolean")?,
-                    )
-                    .map(|x| json!(x)),
-                ("rename", [s, title]) => db.rename(p, s, title).map(|x| json!(x)),
-                ("page", [s, before]) => db.page(p, s, number(before)?).map(|x| json!(x)),
-                ("timeline", [s, before]) => db.timeline(p, s, number(before)?).map(|x| json!(x)),
-                ("draft-state", [s]) => db.draft_state(p, s).map(|x| json!(x)),
-                ("recover" | "discard", [s, turn, bytes]) => db
-                    .resolve_draft(p, s, (number(turn)?, number(bytes)?), *op == "recover")
-                    .map(|_| json!(true)),
-                ("draft", [s]) => db.draft(p, s).map(|x| json!(x)),
-                ("recover", [s]) => db.close_turn(p, s, None, true).map(|_| json!(true)),
-                ("discard", [s]) => db.close_turn(p, s, None, false).map(|_| json!(true)),
-                ("open-project", []) => db.ensure_project(p).map(|_|json!(true)),
-                ("projects", []) => db.projects().map(|x|json!(x)),
-                ("manual-review",[id]) => {
-                    let text=db.begin_manual_review(p,number(id)?).map_err(|_|"Check the due date, prerequisite and task state. Open scheduled prompts in Automation.")?;
-                    Ok(json!(text))
-                }
-                ("tasks", []) => db.recent_tasks(p).map(|x|json!(x)),
-                ("library" | "library-change", []) if private.is_some() => {
-                    if *op == "library-change" {
-                        let change = serde_json::from_str(&input()?).map_err(|_|"Check the library item.")?;
-                        db.ensure_project(p).map_err(|_|"Check the project.")?;
-                        db.edit_library(p,change)?;
-                    }
-                    db.library(p).map(|rows|json!(rows))
-                }
-                ("memories", []) => db.memories(p, now()?).map(|x| json!(x)),
-                ("schedule", [due, priority, dep]) => db
-                    .enqueue(
-                        p,
-                        &input()?,
-                        number(due)?,
-                        priority.parse().map_err(|_| "Invalid priority")?,
-                        if *dep == "-" {
-                            None
-                        } else {
-                            Some(number(dep)?)
-                        },
-                    )
-                    .map(|id| json!(id)),
-                ("claim", []) => db.claim(p, now()?).map(|x| json!(x)),
-                ("events", [id]) => db.events(p, number(id)?).map(|x| json!(x)),
-                ("reap", []) => db.recover(p, now()?).map(|x| json!(x)),
-                ("finish", [id, state]) => db
-                    .finish_at(p, number(id)?, state, &input()?, now()?)
-                    .map(|x| json!(x)),
-
-                ("sessions", []) => db.sessions(p).map(|x| json!(x)),
-                ("create", [s]) => db.create(p, s, s).map(|_| serde_json::json!(true)),
-                ("append", [s, role]) => db
-                    .append(p, s, role, &input()?)
-                    .map(|id| serde_json::json!(id)),
-                ("history", [s]) => db.page(p, s, i64::MAX).map(|v| serde_json::json!(v)),
-                ("find", [term]) => db.search(p, term).map(|v| serde_json::json!(v)),
-                ("remember", [key]) => db
-                    .remember(p, key, input()?.trim(), "manual", None)
-                    .map(|_| serde_json::json!(true)),
-                ("recall", [key]) => db
-                    .recall(
-                        p,
-                        key,
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map_err(|_| "Clock error")?
-                            .as_secs() as i64,
-                    )
-                    .map(|v| serde_json::json!(v)),
-                ("forget", [key]) => Ok(serde_json::json!(
-                    mars_core::memory_engine::forget_memory(&db, p, key)
-                )),
-                ("memory-context", [query]) => Ok(serde_json::json!(
-                    mars_core::memory_engine::retrieve_for_prompt(&db, p, query, 2048)
-                )),
-                ("usage-stats", []) => mars_core::usage_stats::project_usage(&db, p)
-                    .map_err(|_| rusqlite::Error::InvalidQuery),
-                ("import", [title]) => db
-                    .document(p, title, &input()?)
-                    .map(|v| serde_json::json!(v)),
-                ("cite", [term]) => db.excerpts(p, term).map(|v| serde_json::json!(v)),
-                ("policy-list", []) => db.policy_list(p).map(|rows| json!(rows)),
-                ("policy-set", [action, target, decision]) => {
-                    if !["write", "execute", "external"].contains(action)
-                        || !["allow", "deny"].contains(decision)
-                        || target.is_empty()
-                        || target.len() > 4096
-                        || target.chars().any(char::is_control)
-                    {
-                        return Err("Invalid policy action, target or decision".into());
-                    }
-                    db.policy_set(p, action, target, decision)
-                        .map(|_| json!(true))
-                }
-                ("policy-remove", [action, target]) => {
-                    if !["write", "execute", "external"].contains(action) {
-                        return Err("Invalid policy action".into());
-                    }
-                    db.policy_remove(p, action, target).map(|x| json!(x))
-                }
-                ("automation-dashboard", []) => db.automation_dashboard(p),
-                ("automation-tick" | "automation-wake", []) => db.automation_tick(p, now()?, *op == "automation-wake"),
-                ("automation-retry", [task]) => db.automation_retry(p, number(task)?, now()?).map(|id| json!(id)),
-                ("automation-review", [task]) => db.automation_review(p, number(task)?, now()?).map(|text| json!(text)),
-                ("automation-prompt", [id]) => db.automation_prompt(p, id).map(|text| json!(text)),
-                ("automation-create" | "automation-edit", [id, name, kind, interval, due, zone, missed, retries, enabled]) => {
-                    let schedule = mars_core::store::agent::AutomationInput {
-                        p, id, name, prompt: &input()?, interval: number(interval)?, next_due: number(due)?,
-                        enabled: enabled.parse().map_err(|_| "Expected boolean")?,
-                    };
-                    let rule = mars_core::store::automation::Rule { kind, zone, missed, retries: number(retries)? };
-                    db.automation_save(&schedule, &rule, *op == "automation-edit").map(|_| json!(true))
-                }
-                ("automation-list", []) => db.automation_list(p).map(|x| json!(x)),
-                ("automation-add", [id, name, interval, due, enabled]) => {
-                    let interval = number(interval)?;
-                    let due = if *due == "-" { now()? } else { number(due)? };
-                    let enabled: bool =
-                        enabled.parse().map_err(|_| "Expected boolean".to_string())?;
-                    db.automation_add(&mars_core::store::agent::AutomationInput {
-                        p,
-                        id,
-                        name,
-                        prompt: &input()?,
-                        interval,
-                        next_due: due,
-                        enabled,
-                    })
-                    .map(|_| json!(true))
-                }
-                ("automation-set", [id, enabled, due]) => {
-                    let enabled = if *enabled == "-" {
-                        None
-                    } else {
-                        Some(enabled.parse::<bool>().map_err(|_| "Expected boolean".to_string())?)
-                    };
-                    let due = if *due == "-" { None } else { Some(number(due)?) };
-                    db.automation_set(p, id, enabled, due).map(|x| json!(x))
-                }
-                ("automation-remove", [id]) => db.automation_remove(p, id).map(|x| json!(x)),
-                ("automation-due", []) => db.automation_due(p, now()?).map(|x| json!(x)),
-                ("automation-advance", [id]) => db
-                    .automation_advance(p, id, now()?)
-                    .map(|x| json!(x)),
-                ("mcp-list", []) => db.mcp_list(p).map(|x| json!(x)),
-                ("agent-settings", []) => {
-                    let servers = db.mcp_list(p).map_err(|_|"Cannot list MCP servers.")?
-                        .into_iter().map(|(id,name,transport,target,_,enabled)|json!({
-                            "id":id,"name":name,"transport":transport,"target":target,"enabled":enabled
-                        })).collect::<Vec<_>>();
-                    db.policy_list(p).map(|rows|json!({"servers":servers,"rules":rows}))
-                }
-                ("mcp-browse",[id,kind])=>Ok(mars_core::mcp::browse(&db,p,id,kind,None,agent_cancel_flag(native)?)?),
-                ("mcp-preview",[id,kind,pin,key])=>Ok(mars_core::mcp::browse(&db,p,id,kind,Some((pin,key,&input()?)),agent_cancel_flag(native)?)?),
-                ("mcp-check", [id]) => Ok(json!(mars_core::mcp::check_tools(&db,p,id,agent_cancel_flag(native)?)?)),
-                ("mcp-add", [id, name, transport, target, args]) => {
-                    let args = mars_core::mcp::validate_config(name, transport, target, args)
-                        .map_err(|_| "Invalid MCP configuration".to_string())?;
-                    db.mcp_add(&mars_core::store::agent::McpInput {
-                        p,
-                        id,
-                        name,
-                        transport,
-                        target,
-                        args: &args,
-                        enabled: true,
-                    })
-                    .map(|_| json!(true))
-                }
-                ("mcp-set", [id, enabled]) => {
-                    let enabled: bool =
-                        enabled.parse().map_err(|_| "Expected boolean".to_string())?;
-                    db.mcp_set(p, id, enabled).map(|x| json!(x))
-                }
-                ("mcp-remove", [id]) => db.mcp_remove(p, id).map(|x| json!(x)),
-                _ => return Err("Unknown db operation or arguments".into()),
-            }
-            .map_err(|e| e.to_string())?;
-            println!("{result}");
+            cli_db::run_db(path, p, op, rest, ctx.private, ctx.native)?;
         }
         _ => {
             return Err(
