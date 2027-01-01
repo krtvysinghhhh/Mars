@@ -397,6 +397,53 @@ pub fn try_dispatch(
             );
             Ok(())
         }),
+        ["host-negotiate", version] => version
+            .parse::<u32>()
+            .map_err(|_| "Invalid protocol version".to_string())
+            .and_then(mars_core::host::negotiate_version)
+            .map(|v| println!("{v}")),
+        ["remote-pair-link", host_url, code, ttl] => ttl
+            .parse::<u64>()
+            .map_err(|_| "Invalid TTL".to_string())
+            .and_then(|t| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                mars_core::remote::expiring_pair_link(host_url, code, t, now)
+            })
+            .map(|v| println!("{v}")),
+        ["multi-repo-inspect", repos @ ..] => {
+            let paths: Vec<std::path::PathBuf> =
+                repos.iter().map(std::path::PathBuf::from).collect();
+            println!(
+                "{}",
+                mars_core::workspace::multiproject::inspect_multi_repo(&paths)
+            );
+            Ok(())
+        }
+        ["safe-ff", repo, target_ref] => {
+            mars_core::workspace::multiproject::safe_fast_forward(repo.as_ref(), target_ref)
+                .map(|v| println!("{v}"))
+        }
+        ["worktree-cleanup-preview", repo] => {
+            mars_core::workspace::multiproject::preview_worktree_cleanup(repo.as_ref(), &[])
+                .map(|v| println!("{v}"))
+        }
+        ["code-workspace-parse", file] => {
+            mars_core::workspace::multiproject::parse_code_workspace(file.as_ref())
+                .map(|v| println!("{v}"))
+        }
+        ["dev-servers"] => {
+            println!("{}", mars_core::devices::discover_dev_servers());
+            Ok(())
+        }
+        ["visual-validate", kind] => input()
+            .and_then(|src| mars_core::devices::validate_visual_sandbox(kind, &src))
+            .map(|v| println!("{v}")),
+        ["theme-import"] => input()
+            .and_then(|raw| mars_core::settings_policy::import_theme_json(&raw))
+            .map(|v| println!("{v}")),
         _ => return None,
     };
     Some(result)
