@@ -5,6 +5,7 @@ pub mod checkpoint;
 pub mod editor;
 #[cfg(target_os = "macos")]
 mod index;
+pub mod multiproject;
 pub mod patch;
 pub mod repo;
 use sha2::{Digest, Sha256};
