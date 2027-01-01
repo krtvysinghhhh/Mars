@@ -342,20 +342,20 @@ struct SwiftInspection: View {
     let jump: (Int) -> Void
     let replace: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @SwiftUI.State private var server: SwiftInspectionServer?
-    @SwiftUI.State private var outline = [SwiftFinding]()
-    @SwiftUI.State private var diagnostics = [SwiftFinding]()
-    @SwiftUI.State private var selected: SwiftFinding?
-    @SwiftUI.State private var lookup: SwiftLookup?
-    @SwiftUI.State private var busy = false
-    @SwiftUI.State private var ready = false
-    @SwiftUI.State private var problem = ""
-    @SwiftUI.State private var warning = ""
-    @SwiftUI.State private var filter = ""
-    @SwiftUI.State private var issues = false
-    @SwiftUI.State private var rename = ""
-    @SwiftUI.State private var proposed: String?
-    @SwiftUI.State private var showOriginal = false
+    @ViewState private var server: SwiftInspectionServer?
+    @ViewState private var outline = [SwiftFinding]()
+    @ViewState private var diagnostics = [SwiftFinding]()
+    @ViewState private var selected: SwiftFinding?
+    @ViewState private var lookup: SwiftLookup?
+    @ViewState private var busy = false
+    @ViewState private var ready = false
+    @ViewState private var problem = ""
+    @ViewState private var warning = ""
+    @ViewState private var filter = ""
+    @ViewState private var issues = false
+    @ViewState private var rename = ""
+    @ViewState private var proposed: String?
+    @ViewState private var showOriginal = false
 
     private func perform<T>(_ work: @escaping (SwiftInspectionServer) throws -> T, apply: @escaping (T) -> Void) {
         guard let session = server, !busy else { return }

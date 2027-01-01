@@ -152,7 +152,7 @@ final class MarsTheme: ObservableObject {
 struct ThemeEditor: View {
     @ObservedObject private var theme = MarsTheme.shared
     @ObservedObject private var text = TextSettings.shared
-    @State private var showAdvanced = false
+    @ViewState private var showAdvanced = false
     private func color(_ key: WritableKeyPath<MarsTheme.Palette, UInt32>) -> Binding<Color> {
         Binding(get: {
             let rgb = theme.palette[keyPath: key]

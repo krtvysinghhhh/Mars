@@ -878,12 +878,12 @@ private struct TerminalFooter: View {
 struct TerminalWorkspaceView: View {
     let workingDirectory: String
     @ObservedObject private var store = TerminalStore.shared
-    @SwiftUI.State private var shellChoice = "/bin/zsh"
-    @SwiftUI.State private var folder: String?
-    @SwiftUI.State private var searchQuery = ""
-    @SwiftUI.State private var findStep = 0
-    @SwiftUI.State private var found = true
-    @SwiftUI.State private var closing: TerminalSession?
+    @TerminalViewState private var shellChoice = "/bin/zsh"
+    @TerminalViewState private var folder: String?
+    @TerminalViewState private var searchQuery = ""
+    @TerminalViewState private var findStep = 0
+    @TerminalViewState private var found = true
+    @TerminalViewState private var closing: TerminalSession?
     @FocusState private var searching: Bool
     private var directory: String { folder ?? workingDirectory }
 
@@ -975,3 +975,5 @@ struct TerminalWorkspaceView: View {
         }
     }
 }
+
+private typealias TerminalViewState<Value> = SwiftUI.State<Value>
