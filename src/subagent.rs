@@ -2,15 +2,16 @@
 //!
 //! Enforces strict workspace containment, role-based tool permission scopes
 //! (`research`, `review`, `plan`, `build`), parent-child task relationships,
-//! dependency ordering, cooperative cancellation, and an 8 GB Apple Silicon-friendly
-//! concurrency ceiling (max 4 concurrent workers).
+//! dependency ordering, cooperative cancellation, worker panic containment,
+//! and an 8 GB Apple Silicon-friendly concurrency ceiling (max 4 concurrent workers).
 
 use crate::workspace::canonical_root;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 pub const MAX_CONCURRENT_SUBAGENTS: usize = 4;
@@ -194,8 +195,9 @@ impl SubagentEngine {
         Ok(())
     }
 
-    /// Execute the task DAG with bounded parallelism, dependency propagation,
-    /// cooperative cancellation, and aggregated structured results.
+    /// Execute the task DAG with bounded parallelism, complete result accounting
+    /// (`completed + failed + cancelled == total`), panic containment, and
+    /// cooperative cancellation.
     pub fn execute<F>(&self, tasks: &[SubagentTask], runner: F) -> Result<Value, String>
     where
         F: Fn(&SubagentTask, &BTreeMap<String, String>, &AtomicBool) -> Result<String, String>
@@ -203,64 +205,13 @@ impl SubagentEngine {
     {
         Self::validate_graph(tasks)?;
         let started_all = Instant::now();
-        let results: Mutex<HashMap<String, TaskResult>> = Mutex::new(HashMap::new());
+        let mut results: HashMap<String, TaskResult> = HashMap::with_capacity(tasks.len());
         let mut remaining: Vec<SubagentTask> = tasks.to_vec();
 
         while !remaining.is_empty() {
-            let mut ready_batch = Vec::new();
-            let mut deferred = Vec::new();
-            {
-                let done = results.lock().unwrap();
-                for task in remaining {
-                    if self.cancel.load(Ordering::Acquire) {
-                        deferred.push(task);
-                        continue;
-                    }
-                    let mut dep_failed = false;
-                    let mut all_ready = true;
-                    for dep in &task.depends_on {
-                        match done.get(dep) {
-                            Some(r) if r.state == TaskState::Completed => {}
-                            Some(_) => {
-                                dep_failed = true;
-                                break;
-                            }
-                            None => {
-                                all_ready = false;
-                            }
-                        }
-                    }
-                    if dep_failed {
-                        drop(done);
-                        results.lock().unwrap().insert(
-                            task.id.clone(),
-                            TaskResult {
-                                id: task.id,
-                                parent_id: task.parent_id,
-                                role: task.role,
-                                state: TaskState::Cancelled,
-                                output: String::new(),
-                                error: Some(
-                                    "Skipped because an upstream dependency failed.".into(),
-                                ),
-                                elapsed_ms: 0,
-                            },
-                        );
-                        // Re-acquire lock on next loop iteration.
-                        deferred.append(&mut ready_batch);
-                        break;
-                    } else if all_ready && ready_batch.len() < self.max_concurrent {
-                        ready_batch.push(task);
-                    } else {
-                        deferred.push(task);
-                    }
-                }
-            }
-
             if self.cancel.load(Ordering::Acquire) {
-                let mut done = results.lock().unwrap();
-                for task in ready_batch.into_iter().chain(deferred) {
-                    done.entry(task.id.clone()).or_insert(TaskResult {
+                for task in remaining.drain(..) {
+                    results.entry(task.id.clone()).or_insert(TaskResult {
                         id: task.id,
                         parent_id: task.parent_id,
                         role: task.role,
@@ -273,25 +224,73 @@ impl SubagentEngine {
                 break;
             }
 
-            if ready_batch.is_empty() {
-                // Only happens if we broke early after marking a dep_failed task; continue loop.
-                let done_ids: HashSet<String> = results.lock().unwrap().keys().cloned().collect();
-                remaining = deferred
-                    .into_iter()
-                    .filter(|t| !done_ids.contains(&t.id))
-                    .collect();
-                continue;
+            let mut ready_batch = Vec::new();
+            let mut deferred = Vec::new();
+            let mut propagated = 0usize;
+
+            for task in remaining.drain(..) {
+                let mut dep_failed = false;
+                let mut all_ready = true;
+                for dep in &task.depends_on {
+                    match results.get(dep) {
+                        Some(r) if r.state == TaskState::Completed => {}
+                        Some(_) => {
+                            dep_failed = true;
+                            break;
+                        }
+                        None => {
+                            all_ready = false;
+                        }
+                    }
+                }
+                if dep_failed {
+                    propagated += 1;
+                    results.insert(
+                        task.id.clone(),
+                        TaskResult {
+                            id: task.id,
+                            parent_id: task.parent_id,
+                            role: task.role,
+                            state: TaskState::Cancelled,
+                            output: String::new(),
+                            error: Some("Skipped because an upstream dependency failed.".into()),
+                            elapsed_ms: 0,
+                        },
+                    );
+                } else if all_ready && ready_batch.len() < self.max_concurrent {
+                    ready_batch.push(task);
+                } else {
+                    deferred.push(task);
+                }
             }
 
-            // Snapshot completed dependency outputs for this wave (context isolation).
-            let completed_outputs: BTreeMap<String, String> = {
-                let done = results.lock().unwrap();
-                done.iter()
-                    .filter(|(_, r)| r.state == TaskState::Completed)
-                    .map(|(k, r)| (k.clone(), r.output.clone()))
-                    .collect()
-            };
+            if ready_batch.is_empty() {
+                if propagated > 0 {
+                    remaining = deferred;
+                    continue;
+                }
+                // Defensive no-progress guard: every remaining task gets a terminal failure.
+                for task in deferred {
+                    results.entry(task.id.clone()).or_insert(TaskResult {
+                        id: task.id,
+                        parent_id: task.parent_id,
+                        role: task.role,
+                        state: TaskState::Failed,
+                        output: String::new(),
+                        error: Some("Scheduler made no progress on remaining dependencies.".into()),
+                        elapsed_ms: 0,
+                    });
+                }
+                break;
+            }
 
+            let completed_outputs: BTreeMap<String, String> = results
+                .iter()
+                .filter(|(_, r)| r.state == TaskState::Completed)
+                .map(|(k, r)| (k.clone(), r.output.clone()))
+                .collect();
+
+            let mut wave_results: Vec<TaskResult> = Vec::with_capacity(ready_batch.len());
             std::thread::scope(|s| {
                 let mut handles = Vec::with_capacity(ready_batch.len());
                 for task in &ready_batch {
@@ -302,55 +301,76 @@ impl SubagentEngine {
                         .filter_map(|d| completed_outputs.get(d).map(|v| (d.clone(), v.clone())))
                         .collect();
                     let runner_ref = &runner;
-                    handles.push(s.spawn(move || {
-                        let t0 = Instant::now();
-                        match runner_ref(task, &dep_ctx, &cancel) {
-                            Ok(out) => TaskResult {
-                                id: task.id.clone(),
-                                parent_id: task.parent_id.clone(),
-                                role: task.role,
-                                state: if cancel.load(Ordering::Acquire) {
-                                    TaskState::Cancelled
-                                } else {
-                                    TaskState::Completed
+                    handles.push((
+                        task.clone(),
+                        s.spawn(move || {
+                            let t0 = Instant::now();
+                            let outcome =
+                                catch_unwind(AssertUnwindSafe(|| runner_ref(task, &dep_ctx, &cancel)));
+                            match outcome {
+                                Ok(Ok(out)) => TaskResult {
+                                    id: task.id.clone(),
+                                    parent_id: task.parent_id.clone(),
+                                    role: task.role,
+                                    state: if cancel.load(Ordering::Acquire) {
+                                        TaskState::Cancelled
+                                    } else {
+                                        TaskState::Completed
+                                    },
+                                    output: out,
+                                    error: None,
+                                    elapsed_ms: t0.elapsed().as_millis(),
                                 },
-                                output: out,
-                                error: None,
-                                elapsed_ms: t0.elapsed().as_millis(),
-                            },
-                            Err(err) => TaskResult {
-                                id: task.id.clone(),
-                                parent_id: task.parent_id.clone(),
-                                role: task.role,
-                                state: TaskState::Failed,
-                                output: String::new(),
-                                error: Some(err),
-                                elapsed_ms: t0.elapsed().as_millis(),
-                            },
-                        }
-                    }));
+                                Ok(Err(err)) => TaskResult {
+                                    id: task.id.clone(),
+                                    parent_id: task.parent_id.clone(),
+                                    role: task.role,
+                                    state: TaskState::Failed,
+                                    output: String::new(),
+                                    error: Some(err),
+                                    elapsed_ms: t0.elapsed().as_millis(),
+                                },
+                                Err(_) => TaskResult {
+                                    id: task.id.clone(),
+                                    parent_id: task.parent_id.clone(),
+                                    role: task.role,
+                                    state: TaskState::Failed,
+                                    output: String::new(),
+                                    error: Some("Subagent worker panicked.".into()),
+                                    elapsed_ms: t0.elapsed().as_millis(),
+                                },
+                            }
+                        }),
+                    ));
                 }
-                for h in handles {
-                    if let Ok(res) = h.join() {
-                        results.lock().unwrap().insert(res.id.clone(), res);
+                for (task, handle) in handles {
+                    match handle.join() {
+                        Ok(res) => wave_results.push(res),
+                        Err(_) => wave_results.push(TaskResult {
+                            id: task.id,
+                            parent_id: task.parent_id,
+                            role: task.role,
+                            state: TaskState::Failed,
+                            output: String::new(),
+                            error: Some("Subagent worker thread terminated unexpectedly.".into()),
+                            elapsed_ms: 0,
+                        }),
                     }
                 }
             });
 
-            let done_ids: HashSet<String> = results.lock().unwrap().keys().cloned().collect();
-            remaining = deferred
-                .into_iter()
-                .filter(|t| !done_ids.contains(&t.id))
-                .collect();
+            for res in wave_results {
+                results.insert(res.id.clone(), res);
+            }
+            remaining = deferred;
         }
 
-        let done = results.lock().unwrap();
         let mut completed = 0usize;
         let mut failed = 0usize;
         let mut cancelled = 0usize;
         let mut ordered = Vec::with_capacity(tasks.len());
         for t in tasks {
-            if let Some(r) = done.get(&t.id) {
+            if let Some(r) = results.get(&t.id) {
                 match r.state {
                     TaskState::Completed => completed += 1,
                     TaskState::Failed => failed += 1,
@@ -425,6 +445,29 @@ pub fn build_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn make_task(dir: &Path, id: &str, deps: &[&str]) -> SubagentTask {
+        SubagentTask {
+            id: id.into(),
+            parent_id: deps.first().map(|s| (*s).to_owned()),
+            role: SubagentRole::Research,
+            workspace: dir.to_path_buf(),
+            goal: format!("Task {id}"),
+            depends_on: deps.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    fn assert_complete_accounting(out: &Value, expected_total: usize) {
+        let s = &out["summary"];
+        let total = s["total"].as_u64().unwrap() as usize;
+        let completed = s["completed"].as_u64().unwrap() as usize;
+        let failed = s["failed"].as_u64().unwrap() as usize;
+        let cancelled = s["cancelled"].as_u64().unwrap() as usize;
+        assert_eq!(total, expected_total);
+        assert_eq!(completed + failed + cancelled, total);
+        assert_eq!(out["tasks"].as_array().unwrap().len(), expected_total);
+    }
 
     #[test]
     fn subagent_plan_enforces_roles_and_concurrency_ceiling() {
@@ -450,88 +493,82 @@ mod tests {
     }
 
     #[test]
-    fn dag_engine_executes_parallel_dependencies_and_propagates_failures() {
-        let dir = std::env::temp_dir().join(format!("mars-subdag-{}", std::process::id()));
+    fn dag_preserves_siblings_propagates_multi_level_failures_and_catches_panics() {
+        let dir = std::env::temp_dir().join(format!("mars-subdag-full-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
 
+        // Failed root (a) -> child (b) -> grandchild (c), while independent siblings (x, y) MUST still run!
         let tasks = vec![
-            SubagentTask {
-                id: "r1".into(),
-                parent_id: None,
-                role: SubagentRole::Research,
-                workspace: dir.clone(),
-                goal: "Scan providers".into(),
-                depends_on: vec![],
-            },
-            SubagentTask {
-                id: "r2".into(),
-                parent_id: None,
-                role: SubagentRole::Review,
-                workspace: dir.clone(),
-                goal: "Audit keychain".into(),
-                depends_on: vec![],
-            },
-            SubagentTask {
-                id: "b1".into(),
-                parent_id: Some("r1".into()),
-                role: SubagentRole::Build,
-                workspace: dir.clone(),
-                goal: "Synthesize fix".into(),
-                depends_on: vec!["r1".into(), "r2".into()],
-            },
+            make_task(&dir, "a", &[]),
+            make_task(&dir, "b", &["a"]),
+            make_task(&dir, "c", &["b"]),
+            make_task(&dir, "x", &[]),
+            make_task(&dir, "y", &["x"]),
         ];
-
-        let engine = SubagentEngine::new(4, Arc::new(AtomicBool::new(false)));
+        let engine = SubagentEngine::new(2, Arc::new(AtomicBool::new(false)));
         let out = engine
-            .execute(&tasks, |task, deps, _| {
-                if task.id == "b1" {
-                    assert_eq!(deps.len(), 2);
-                    Ok(format!("merged: {} + {}", deps["r1"], deps["r2"]))
-                } else {
-                    Ok(format!("done:{}", task.id))
-                }
+            .execute(&tasks, |task, deps, _| match task.id.as_str() {
+                "a" => Err("root failed".into()),
+                "x" => Ok("x-ok".into()),
+                "y" => Ok(format!("y-saw-{}", deps["x"])),
+                _ => Ok("unexpected".into()),
             })
             .unwrap();
-        assert_eq!(out["summary"]["completed"], 3);
-        assert_eq!(out["summary"]["failed"], 0);
-        assert_eq!(out["tasks"][2]["output"], "merged: done:r1 + done:r2");
+        assert_complete_accounting(&out, 5);
+        assert_eq!(out["summary"]["completed"], 2);
+        assert_eq!(out["summary"]["failed"], 1);
+        assert_eq!(out["summary"]["cancelled"], 2);
+        assert_eq!(out["tasks"][1]["state"], "cancelled");
+        assert_eq!(out["tasks"][2]["state"], "cancelled");
+        assert_eq!(out["tasks"][4]["output"], "y-saw-x-ok");
 
-        // Upstream failure skips downstream dependent cleanly.
-        let out_fail = engine
-            .execute(&tasks, |task, _, _| {
-                if task.id == "r1" {
-                    Err("upstream boom".into())
-                } else {
-                    Ok("ok".into())
-                }
-            })
-            .unwrap();
-        assert_eq!(out_fail["summary"]["failed"], 1);
-        assert_eq!(out_fail["summary"]["cancelled"], 1);
-        assert_eq!(out_fail["tasks"][2]["state"], "cancelled");
-
-        // Cycle detection rejects circular dependencies.
-        let cyclic = vec![
-            SubagentTask {
-                id: "a".into(),
-                parent_id: None,
-                role: SubagentRole::Plan,
-                workspace: dir.clone(),
-                goal: "A".into(),
-                depends_on: vec!["b".into()],
-            },
-            SubagentTask {
-                id: "b".into(),
-                parent_id: None,
-                role: SubagentRole::Plan,
-                workspace: dir.clone(),
-                goal: "B".into(),
-                depends_on: vec!["a".into()],
-            },
+        // Worker panic becomes structured Failed and propagates to downstream dependent.
+        let panic_tasks = vec![
+            make_task(&dir, "boom", &[]),
+            make_task(&dir, "after_boom", &["boom"]),
+            make_task(&dir, "healthy", &[]),
         ];
-        assert!(SubagentEngine::validate_graph(&cyclic)
-            .unwrap_err()
-            .contains("cycle"));
+        let panic_out = engine
+            .execute(&panic_tasks, |task, _, _| {
+                if task.id == "boom" {
+                    panic!("simulated worker crash");
+                }
+                Ok("fine".into())
+            })
+            .unwrap();
+        assert_complete_accounting(&panic_out, 3);
+        assert_eq!(panic_out["summary"]["failed"], 1);
+        assert_eq!(panic_out["summary"]["cancelled"], 1);
+        assert_eq!(panic_out["summary"]["completed"], 1);
+        assert_eq!(panic_out["tasks"][0]["error"], "Subagent worker panicked.");
+
+        // Pre-cancelled engine cancels every task cleanly without executing runner.
+        let ran = AtomicUsize::new(0);
+        let cancelled_engine = SubagentEngine::new(4, Arc::new(AtomicBool::new(true)));
+        let cancel_out = cancelled_engine
+            .execute(&tasks, |_, _, _| {
+                ran.fetch_add(1, Ordering::Relaxed);
+                Ok("never".into())
+            })
+            .unwrap();
+        assert_complete_accounting(&cancel_out, 5);
+        assert_eq!(cancel_out["summary"]["cancelled"], 5);
+        assert_eq!(ran.load(Ordering::Relaxed), 0);
+
+        // Graph validation catches empty, duplicate, unknown dep, and cyclic graphs.
+        assert!(SubagentEngine::validate_graph(&[]).is_err());
+        assert!(SubagentEngine::validate_graph(&[
+            make_task(&dir, "dup", &[]),
+            make_task(&dir, "dup", &[]),
+        ])
+        .is_err());
+        assert!(SubagentEngine::validate_graph(&[make_task(&dir, "u", &["missing"])]).is_err());
+        assert!(SubagentEngine::validate_graph(&[
+            make_task(&dir, "c1", &["c2"]),
+            make_task(&dir, "c2", &["c1"]),
+        ])
+        .unwrap_err()
+        .contains("cycle"));
 
         let _ = std::fs::remove_dir_all(dir);
     }
