@@ -296,7 +296,7 @@ pub fn apply_patch(root: &Path, patch_text: &str) -> Result<Value, String> {
         return Err("Patch must modify between 1 and 32 files.".into());
     }
 
-    // Phase 1: pre-compute & verify every file before mutating anything.
+    // Pre-compute and verify every file before mutating anything.
     let mut staged: Vec<(String, String, WritePreview)> = Vec::with_capacity(ops.len());
     for op in ops {
         match op {
@@ -321,7 +321,7 @@ pub fn apply_patch(root: &Path, patch_text: &str) -> Result<Value, String> {
         }
     }
 
-    // Phase 2: commit all verified writes.
+    // Commit all verified writes.
     let mut results = Vec::with_capacity(staged.len());
     for (path, content, preview) in staged {
         execute_write(&root, &path, &content, &preview.precondition)?;

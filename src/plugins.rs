@@ -420,7 +420,7 @@ pub fn install(root: &Path, text: &str) -> Result<Value, String> {
     let sum = report
         .get("checksum")
         .and_then(Value::as_str)
-        .unwrap()
+        .ok_or_else(|| "missing checksum".to_string())?
         .to_string();
     manifest
         .as_object_mut()
@@ -429,7 +429,7 @@ pub fn install(root: &Path, text: &str) -> Result<Value, String> {
     let id = manifest
         .get("id")
         .and_then(Value::as_str)
-        .unwrap()
+        .ok_or_else(|| "missing plugin id".to_string())?
         .to_string();
     if !root.is_absolute() || root.is_symlink() {
         return err("invalid plugin root");

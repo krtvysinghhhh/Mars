@@ -1517,9 +1517,7 @@ impl Parser {
     ) -> Result<bool, Error> {
         let mut line = std::str::from_utf8(&self.line).map_err(|_| Error::Protocol)?;
         if !self.started {
-            line = line
-                .strip_prefix(char::from_u32(0xfeff).unwrap())
-                .unwrap_or(line);
+            line = line.strip_prefix('\u{feff}').unwrap_or(line);
             self.started = true
         }
         if line.is_empty() && !self.data.is_empty() {

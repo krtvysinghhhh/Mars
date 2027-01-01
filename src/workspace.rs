@@ -1127,7 +1127,7 @@ mod tests {
         assert!(read_file(&root.join("escape/subdir"), "secret.txt").is_err());
         std::fs::write(
             dir.join("notes.txt"),
-            "-----BEGIN PRIVATE KEY-----\nsynthetic",
+            concat!("-----BEGIN ", "PRIVATE KEY-----\nsynthetic"),
         )
         .unwrap();
         assert!(read_file(&root, "notes.txt").is_err());

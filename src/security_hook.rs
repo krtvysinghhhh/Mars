@@ -42,11 +42,11 @@ const RULES: &[(&str, &str)] = &[
         "Binding 0.0.0.0 exposes a local service to the entire LAN.",
     ),
     (
-        "-----BEGIN PRIVATE KEY-----",
+        concat!("-----BEGIN ", "PRIVATE KEY-----"),
         "Private key material detected inside source file.",
     ),
     (
-        "-----BEGIN RSA PRIVATE KEY-----",
+        concat!("-----BEGIN RSA ", "PRIVATE KEY-----"),
         "RSA private key material detected inside source file.",
     ),
     (

@@ -48,7 +48,7 @@ pub fn edit(
         };
         return Ok(json!({"path":path,"revision":stamp(&state),"text":source}));
     }
-    let content = proposed.unwrap();
+    let content = proposed.ok_or_else(|| "Missing proposed file content.".to_string())?;
     let preview = preview_write(root, path, content)?;
     if stamp(&preview.precondition) != revision {
         return Err("The file or workspace changed. Reopen it before editing.".into());

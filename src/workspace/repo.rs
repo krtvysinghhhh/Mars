@@ -384,145 +384,12 @@ impl RepoSet {
         let args = call.validate()?;
         let repo = self.resolve(args.get("repo").and_then(Value::as_str))?;
         match call.name.as_str() {
-            "repo_list_files" => {
-                let rel = args
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim_matches('/');
-                let entries = super::list_dir(&repo.root_path, rel)?;
-                if entries.is_empty() {
-                    Ok("(empty directory)".into())
-                } else {
-                    Ok(entries.join("\n"))
-                }
-            }
-            "repo_read_file" => {
-                let rel = args
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "Missing `path`.".to_string())?
-                    .trim_start_matches("./");
-                let content = super::read_file(&repo.root_path, rel)?;
-                let lines: Vec<&str> = content.lines().collect();
-                let start = args
-                    .get("start_line")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1)
-                    .max(1) as usize;
-                let end = args
-                    .get("end_line")
-                    .and_then(Value::as_u64)
-                    .map(|v| v as usize)
-                    .unwrap_or(lines.len())
-                    .min(lines.len());
-                if start > lines.len() || start > end {
-                    return Ok(format!("File has {} lines.", lines.len()));
-                }
-                let mut out = String::new();
-                for (idx, line) in lines[(start - 1)..end].iter().enumerate() {
-                    let line_no = start + idx;
-                    let entry = format!("{line_no:>4} | {line}\n");
-                    if out.len() + entry.len() > 16_000 {
-                        out.push_str("... [truncated to 16 KiB]\n");
-                        break;
-                    }
-                    out.push_str(&entry);
-                }
-                Ok(out)
-            }
-            "repo_search_code" => {
-                let query = args
-                    .get("query")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "Missing `query`.".to_string())?;
-                let rel = args
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim_matches('/');
-                let is_glob = args.get("glob").and_then(Value::as_bool).unwrap_or(false);
-                let (hits, capped) =
-                    super::search_bounded(&repo.root_path, rel, query, 40, is_glob)?;
-                if hits.is_empty() {
-                    Ok("No matches found.".into())
-                } else {
-                    let mut out = hits.join("\n");
-                    if capped {
-                        out.push_str("\n... [search limit reached]");
-                    }
-                    Ok(out)
-                }
-            }
-            "repo_find_symbols" => {
-                let query = args
-                    .get("query")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "Missing `query`.".to_string())?;
-                let val = lsp::workspace_symbols(&repo.root_path, query, 40)?;
-                let mut rows = Vec::new();
-                if let Some(items) = val["symbols"].as_array() {
-                    for item in items {
-                        let Some(file) = item["file"].as_str() else {
-                            continue;
-                        };
-                        if super::allowed(&repo.root_path, file).is_err() {
-                            continue;
-                        }
-                        let name = item["name"].as_str().unwrap_or("");
-                        let kind = item["kind"].as_str().unwrap_or("symbol");
-                        let line = item["line"].as_u64().unwrap_or(1);
-                        rows.push(format!("{file}:{line} [{kind}] {name}"));
-                    }
-                }
-                if rows.is_empty() {
-                    Ok("No matching symbols found.".into())
-                } else {
-                    Ok(rows.join("\n"))
-                }
-            }
-            "repo_git_status" => {
-                let status = git_actions::status(&repo.root_path)?;
-                let mut out = format!(
-                    "Repository: {}\nBranch: {}\nClean: {}\nStaged: {}, Modified: {}, Untracked: {}\n",
-                    repo.meta.id,
-                    status["branch"].as_str().unwrap_or(&repo.meta.branch),
-                    status["clean"].as_bool().unwrap_or(false),
-                    status["staged"].as_u64().unwrap_or(0),
-                    status["unstaged"].as_u64().unwrap_or(0),
-                    status["untracked"].as_u64().unwrap_or(0),
-                );
-                if let Some(files) = status["files"].as_array() {
-                    for f in files.iter().take(60) {
-                        let code = f["code"].as_str().unwrap_or("  ");
-                        let path = f["path"].as_str().unwrap_or("");
-                        if super::allowed(&repo.root_path, path).is_ok() {
-                            out.push_str(&format!("{code} {path}\n"));
-                        }
-                    }
-                }
-                Ok(out)
-            }
-            "repo_git_diff" => {
-                let path_filter = args
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if let Some(rel) = path_filter {
-                    super::allowed(&repo.root_path, rel)
-                        .map_err(|_| "Path is ignored or not permitted.".to_string())?;
-                }
-                let val = git_actions::diff(&repo.root_path, path_filter)?;
-                let unified = val["unified"].as_str().unwrap_or("");
-                if unified.trim().is_empty() {
-                    return Ok("No working-tree diff.".into());
-                }
-                if super::sensitive_text(unified) {
-                    return Err("Diff excluded because possible credentials were detected.".into());
-                }
-                Ok(truncate_utf8(unified, 14_000).to_owned())
-            }
+            "repo_list_files" => tool_list_files(&repo.root_path, &args),
+            "repo_read_file" => tool_read_file(&repo.root_path, &args),
+            "repo_search_code" => tool_search_code(&repo.root_path, &args),
+            "repo_find_symbols" => tool_find_symbols(&repo.root_path, &args),
+            "repo_git_status" => tool_git_status(repo),
+            "repo_git_diff" => tool_git_diff(&repo.root_path, &args),
             _ => Err(format!(
                 "Unsupported read-only repository tool '{}'.",
                 call.name
@@ -796,6 +663,149 @@ impl RepoSet {
 struct QueryTerms {
     paths: Vec<String>,
     keywords: Vec<String>,
+}
+
+fn tool_list_files(root: &Path, args: &Value) -> Result<String, String> {
+    let rel = args
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim_matches('/');
+    let entries = super::list_dir(root, rel)?;
+    if entries.is_empty() {
+        Ok("(empty directory)".into())
+    } else {
+        Ok(entries.join("\n"))
+    }
+}
+
+fn tool_read_file(root: &Path, args: &Value) -> Result<String, String> {
+    let rel = args
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Missing `path`.".to_string())?
+        .trim_start_matches("./");
+    let content = super::read_file(root, rel)?;
+    let lines: Vec<&str> = content.lines().collect();
+    let start = args
+        .get("start_line")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .max(1) as usize;
+    let end = args
+        .get("end_line")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .unwrap_or(lines.len())
+        .min(lines.len());
+    if start > lines.len() || start > end {
+        return Ok(format!("File has {} lines.", lines.len()));
+    }
+    let mut out = String::new();
+    for (idx, line) in lines[(start - 1)..end].iter().enumerate() {
+        let line_no = start + idx;
+        let entry = format!("{line_no:>4} | {line}\n");
+        if out.len() + entry.len() > 16_000 {
+            out.push_str("... [truncated to 16 KiB]\n");
+            break;
+        }
+        out.push_str(&entry);
+    }
+    Ok(out)
+}
+
+fn tool_search_code(root: &Path, args: &Value) -> Result<String, String> {
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Missing `query`.".to_string())?;
+    let rel = args
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim_matches('/');
+    let is_glob = args.get("glob").and_then(Value::as_bool).unwrap_or(false);
+    let (hits, capped) = super::search_bounded(root, rel, query, 40, is_glob)?;
+    if hits.is_empty() {
+        Ok("No matches found.".into())
+    } else {
+        let mut out = hits.join("\n");
+        if capped {
+            out.push_str("\n... [search limit reached]");
+        }
+        Ok(out)
+    }
+}
+
+fn tool_find_symbols(root: &Path, args: &Value) -> Result<String, String> {
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Missing `query`.".to_string())?;
+    let val = lsp::workspace_symbols(root, query, 40)?;
+    let mut rows = Vec::new();
+    if let Some(items) = val["symbols"].as_array() {
+        for item in items {
+            let Some(file) = item["file"].as_str() else {
+                continue;
+            };
+            if super::allowed(root, file).is_err() {
+                continue;
+            }
+            let name = item["name"].as_str().unwrap_or("");
+            let kind = item["kind"].as_str().unwrap_or("symbol");
+            let line = item["line"].as_u64().unwrap_or(1);
+            rows.push(format!("{file}:{line} [{kind}] {name}"));
+        }
+    }
+    if rows.is_empty() {
+        Ok("No matching symbols found.".into())
+    } else {
+        Ok(rows.join("\n"))
+    }
+}
+
+fn tool_git_status(repo: &AttachedRepo) -> Result<String, String> {
+    let status = git_actions::status(&repo.root_path)?;
+    let mut out = format!(
+        "Repository: {}\nBranch: {}\nClean: {}\nStaged: {}, Modified: {}, Untracked: {}\n",
+        repo.meta.id,
+        status["branch"].as_str().unwrap_or(&repo.meta.branch),
+        status["clean"].as_bool().unwrap_or(false),
+        status["staged"].as_u64().unwrap_or(0),
+        status["unstaged"].as_u64().unwrap_or(0),
+        status["untracked"].as_u64().unwrap_or(0),
+    );
+    if let Some(files) = status["files"].as_array() {
+        for f in files.iter().take(60) {
+            let code = f["code"].as_str().unwrap_or("  ");
+            let path = f["path"].as_str().unwrap_or("");
+            if super::allowed(&repo.root_path, path).is_ok() {
+                out.push_str(&format!("{code} {path}\n"));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn tool_git_diff(root: &Path, args: &Value) -> Result<String, String> {
+    let path_filter = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(rel) = path_filter {
+        super::allowed(root, rel).map_err(|_| "Path is ignored or not permitted.".to_string())?;
+    }
+    let val = git_actions::diff(root, path_filter)?;
+    let unified = val["unified"].as_str().unwrap_or("");
+    if unified.trim().is_empty() {
+        return Ok("No working-tree diff.".into());
+    }
+    if super::sensitive_text(unified) {
+        return Err("Diff excluded because possible credentials were detected.".into());
+    }
+    Ok(truncate_utf8(unified, 14_000).to_owned())
 }
 
 fn extract_query_terms(query: &str) -> QueryTerms {
