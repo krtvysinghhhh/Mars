@@ -11,7 +11,7 @@ fn temp_dir(tag: &str) -> PathBuf {
             .as_nanos()
     ));
     std::fs::create_dir_all(&raw).unwrap();
-    raw.canonicalize().unwrap()
+    crate::workspace::canonical_root(raw.to_str().unwrap()).unwrap()
 }
 
 fn init_git_repo(dir: &Path, branch: &str) {

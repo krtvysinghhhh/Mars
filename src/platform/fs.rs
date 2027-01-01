@@ -138,13 +138,13 @@ pub fn metadata_id(meta: &Metadata) -> (u64, u64) {
     }
     #[cfg(not(unix))]
     {
-        let modified = meta
-            .modified()
+        let created = meta
+            .created()
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
+            .map(|d| d.as_nanos() as u64)
             .unwrap_or(0);
-        (meta.len(), modified)
+        (meta.len(), created)
     }
 }
 

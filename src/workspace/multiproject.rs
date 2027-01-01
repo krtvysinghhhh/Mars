@@ -154,8 +154,7 @@ mod tests {
 
     #[test]
     fn multi_repo_dirty_protection_safe_ff_and_worktree_cleanup() {
-        let base = std::env::temp_dir()
-            .canonicalize()
+        let base = crate::workspace::canonical_root(std::env::temp_dir().to_str().unwrap())
             .unwrap()
             .join(format!("mars-mrepo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
