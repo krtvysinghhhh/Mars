@@ -43,16 +43,42 @@ jobs:
           # notarized build. Without them the build is ad-hoc signed and
           # published as a prerelease (Gatekeeper will warn on first launch).
           MARS_SIGN_IDENTITY: ${{ secrets.MARS_SIGN_IDENTITY || '-' }}
+          MARS_SPARKLE_PUBLIC_KEY: ${{ secrets.MARS_SPARKLE_PUBLIC_KEY || '' }}
+          MARS_UPDATE_FEED_URL: https://marsbykrtvysingh.web.app/appcast.xml
 
-      - name: Package release archive
+      - name: Package and verify release archive
         run: |
           version="${GITHUB_REF_NAME#v}"
+          build_num="$(git rev-list --count HEAD)"
           test -x target/Mars.app/Contents/MacOS/Mars
           file target/Mars.app/Contents/MacOS/Mars
           codesign --verify --strict --deep target/Mars.app
           ditto -c -k --sequesterRsrc --keepParent target/Mars.app "Mars-${version}-arm64.zip"
           shasum -a 256 "Mars-${version}-arm64.zip" > SHA256SUMS
           cat SHA256SUMS
+          ed_sig=""
+          if [ -n "${SPARKLE_EDDSA_PRIVATE_KEY:-}" ]; then
+            ed_sig="$(python3 -c '
+import base64, sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(sys.argv[1]))
+data = open(sys.argv[2], "rb").read()
+print(base64.b64encode(key.sign(data)).decode("ascii"))
+' "$SPARKLE_EDDSA_PRIVATE_KEY" "Mars-${version}-arm64.zip")"
+          fi
+          python3 scripts/generate_appcast.py \
+            --version "$version" \
+            --build "$build_num" \
+            --download-url "https://github.com/krtvysinghhhh/Mars/releases/download/${GITHUB_REF_NAME}/Mars-${version}-arm64.zip" \
+            --archive "Mars-${version}-arm64.zip" \
+            --ed-signature "$ed_sig" \
+            --min-os "13.0" \
+            --arch "arm64" \
+            --notes-file RELEASE_NOTES.md \
+            --release-notes-url "https://github.com/krtvysinghhhh/Mars/releases/tag/${GITHUB_REF_NAME}" \
+            --output appcast.xml
+        env:
+          SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY || '' }}
 
       - name: Publish GitHub release
         env:
@@ -63,12 +89,12 @@ jobs:
             gh release create "$GITHUB_REF_NAME" \
               --title "Mars $version" \
               --notes-file RELEASE_NOTES.md \
-              "Mars-${version}-arm64.zip" SHA256SUMS
+              "Mars-${version}-arm64.zip" SHA256SUMS appcast.xml
           else
             gh release create "$GITHUB_REF_NAME" --prerelease \
               --title "Mars $version (ad-hoc signed development build)" \
               --notes-file RELEASE_NOTES.md \
-              "Mars-${version}-arm64.zip" SHA256SUMS
+              "Mars-${version}-arm64.zip" SHA256SUMS appcast.xml
           fi
 
       - name: Update Homebrew tap (requires TAP_TOKEN secret)

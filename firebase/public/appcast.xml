@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"
+     xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"
+     xmlns:dc="http://purl.org/dc/elements/1.1/"
+     xmlns:mars="https://marsbykrtvysingh.web.app/ns/mars">
+  <channel>
+    <title>Mars Releases</title>
+    <link>https://marsbykrtvysingh.web.app/</link>
+    <description>Signed native macOS updates for Mars.</description>
+    <language>en</language>
+    <item>
+      <title>Mars 0.3.1</title>
+      <pubDate>Thu, 01 Jan 2027 14:00:00 +0000</pubDate>
+      <sparkle:version>310</sparkle:version>
+      <sparkle:shortVersionString>0.3.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://github.com/krtvysinghhhh/Mars/releases/tag/v0.3.1</sparkle:releaseNotesLink>
+      <mars:arch>arm64</mars:arch>
+      <mars:sha256></mars:sha256>
+      <description><![CDATA[Mars 0.3.1 for Apple Silicon macOS. Native local and cloud AI workspace with encrypted storage.]]></description>
+      <enclosure url="https://github.com/krtvysinghhhh/Mars/releases/download/v0.3.1/Mars-0.3.1-arm64.zip"
+                 length="0"
+                 type="application/octet-stream"
+                 sparkle:version="310"
+                 sparkle:shortVersionString="0.3.1"
+                 sparkle:edSignature=""
+                 mars:sha256=""
+                 mars:arch="arm64" />
+    </item>
+  </channel>
+</rss>

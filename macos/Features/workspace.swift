@@ -13,6 +13,7 @@ struct Workspace: View {
     @StateObject var runner = Runner()
     @ObservedObject private var textSettings = TextSettings.shared
     @ObservedObject private var profile = LocalProfileStore.shared
+    @ObservedObject private var updater = SoftwareUpdateManager.shared
     let home: URL
     @SceneStorage("mars.provider") var provider = UserDefaults.standard.string(forKey: "lastProvider") ?? "local"
     @ViewState var model = UserDefaults.standard.string(forKey: "lastModel").flatMap {
@@ -732,9 +733,22 @@ struct Workspace: View {
             if section == "Images" { section = "Files" }
             consent = nil
             loadConversation()
+            updater.startBackgroundSchedule()
             DispatchQueue.main.async { composerFocused = true }
         }
-        .onDisappear { runner.stop(); discovery.stop(); localRefreshTask?.cancel(); localDiscovery.stop(); authorization.cancel() }
+        .onChange(of: runner.active) { active in
+            updater.updateBusyState(
+                active: active || threads.current.active || pluginRunner.active || generator.active,
+                reason: active ? "AI response in progress" : nil
+            )
+        }
+        .onChange(of: marsianActivity) { active in
+            updater.updateBusyState(
+                active: active || runner.active || threads.current.active,
+                reason: active ? "Marsian task in progress" : nil
+            )
+        }
+        .onDisappear { runner.stop(); discovery.stop(); localRefreshTask?.cancel(); localDiscovery.stop(); authorization.cancel(); updater.stopBackgroundSchedule() }
     }
     static let greeting = "Welcome"
 
@@ -851,6 +865,7 @@ struct Workspace: View {
                     .padding(.top, 6)
             }
             Spacer()
+            SidebarUpdateIndicator(updater: updater, compact: compact)
             if compact {
                 profileAccess(compact: true)
                 settingsAccess(compact: true).padding(2)

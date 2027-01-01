@@ -15,6 +15,8 @@ struct GeneralPreferences: View {
                 Text("Clears the recent models menu in Chat. Saved providers and favorites are kept.")
                     .font(.caption).foregroundColor(DesignTokens.secondaryText)
             }
+            Divider()
+            SoftwareUpdatesSettingsSection()
         }
     }
 }
@@ -97,7 +99,7 @@ struct SettingsView: View {
     private let pages = ["General", "Appearance", "Account", "Connections", "Models",
                          "Agents & Integrations", "Memory", "Privacy & Data", "Keyboard Shortcuts", "Advanced", "About"]
     private var matches: [String] {
-        let keywords = ["General":"follow recent models",
+        let keywords = ["General":"follow recent models update updates software version check",
                         "Appearance":"theme font color text size dark light",
                         "Account":"local profile google github sign in",
                         "Connections":"provider api key oauth endpoint account health",

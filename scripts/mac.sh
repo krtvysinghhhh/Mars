@@ -60,6 +60,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSMicrophoneUsageDescription</key><string>Record your voice when you choose Record to dictate a draft.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe your voice on this Mac for review before inserting text into a draft.</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>SUFeedURL</key><string>__MARS_FEED_URL__</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>dev.mars.workspace.auth</string></array></dict></array>
 </dict></plist>
 PLIST
@@ -67,16 +68,28 @@ PLIST
 if [ -n "${MARS_ACCOUNT_ORIGIN:-}" ]; then
     plutil -insert MarsAccountOrigin -string "$MARS_ACCOUNT_ORIGIN" "$app/Contents/Info.plist"
 fi
-xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
+if [ -n "${MARS_SPARKLE_PUBLIC_KEY:-}" ]; then
+    plutil -insert SUPublicEDKey -string "$MARS_SPARKLE_PUBLIC_KEY" "$app/Contents/Info.plist"
+fi
+sparkle_flags=""
+if [ -n "${MARS_SPARKLE_FRAMEWORK:-}" ] && [ -d "${MARS_SPARKLE_FRAMEWORK}/Sparkle.framework" ]; then
+    mkdir -p "$app/Contents/Frameworks"
+    cp -RX "${MARS_SPARKLE_FRAMEWORK}/Sparkle.framework" "$app/Contents/Frameworks/"
+    sparkle_flags="-F ${MARS_SPARKLE_FRAMEWORK} -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks"
+fi
+# shellcheck disable=SC2086
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O $sparkle_flags macos/mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
 mars_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 source_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 build_number=$(git rev-list --count HEAD 2>/dev/null || echo 300)
 build_channel=${MARS_BUILD_CHANNEL:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo development)}
+feed_url=${MARS_UPDATE_FEED_URL:-https://marsbykrtvysingh.web.app/appcast.xml}
 sed -i '' \
   -e "s|__MARS_VERSION__|$mars_version|" \
   -e "s|__MARS_BUILD_NUMBER__|$build_number|" \
   -e "s|__MARS_SOURCE_COMMIT__|$source_commit|" \
   -e "s|__MARS_BUILD_CHANNEL__|$build_channel|" \
+  -e "s|__MARS_FEED_URL__|$feed_url|" \
   "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 identity=${MARS_SIGN_IDENTITY:--}
@@ -119,6 +132,9 @@ target/release/runner-check --offline
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
     macos/Features/terminal.swift tests/terminalcheck.swift -o target/release/terminal-check
 target/release/terminal-check
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
+    -D MARS_UPDATER_TEST macos/Features/*.swift tests/updatercheck.swift -o target/release/updater-check
+python3 tests/updater_check.py target/release/updater-check
 python3 tests/runner_check.py target/release/runner-check
 
 # Only hosted ephemeral runners exercise the real Keychain. Local builds use
