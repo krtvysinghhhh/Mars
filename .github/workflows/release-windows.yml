@@ -62,7 +62,11 @@ jobs:
             $found = $candidates | Where-Object { Test-Path (Join-Path $_ "include\openssl\ssl.h") } | Select-Object -First 1
           }
           if (-not $found) { throw "OpenSSL headers not found on Windows runner" }
+          $libFile = Get-ChildItem -Path $found -Recurse -Filter "libcrypto.lib" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $libFile) { throw "libcrypto.lib not found under $found" }
           "OPENSSL_DIR=$found" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OPENSSL_INCLUDE_DIR=$(Join-Path $found 'include')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OPENSSL_LIB_DIR=$($libFile.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "OPENSSL_NO_VENDOR=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Run Windows tests and package x64 artifact
