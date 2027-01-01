@@ -212,7 +212,7 @@ fn layout(version: i64) -> [(i64, &'static str, &'static str, &'static str); 19]
 
 fn validate(db: &Connection) -> Result<i64> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if !(1..=8).contains(&version) {
+    if !(1..=9).contains(&version) {
         return Err("unsupported schema".into());
     }
     // Reject future or foreign tables rather than silently omit user data.
@@ -228,6 +228,10 @@ fn validate(db: &Connection) -> Result<i64> {
                 if version >= 5 => {}
             "project_root" | "session_focus" if version >= 8 => (),
             "automation_rule" | "automation_run" if version >= 7 => (),
+            "host_environment" | "host_client" | "host_operation" | "host_event"
+            | "session_group" | "session_meta" | "workflow_run" | "webhook_delivery"
+            | "effective_setting" | "device_lease"
+                if version >= 9 => {}
             _ => return Err("unknown table".into()),
         }
     }
@@ -508,10 +512,10 @@ impl Store {
     fn open_once(path: &Path, key: &Key) -> Result<Self> {
         let db = connect(path, Some(key), true)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if (1..8).contains(&version) {
+        if (1..9).contains(&version) {
             validate(&db)?;
             Self::migrate(&db)?;
-        } else if version != 8 {
+        } else if version != 9 {
             return Err("invalid vault version".into());
         }
         Ok(Self(db))
