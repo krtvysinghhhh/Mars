@@ -35,6 +35,7 @@ EXTERNAL = (
 
 
 from physical_metrics import Darwin, Tree, memory
+from physical_metrics import Usage as Usage
 
 
 class Record:
