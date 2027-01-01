@@ -142,16 +142,69 @@ enum AccountService {
     @Published var status = ""
     private var browser: ASWebAuthenticationSession?
     private var attempt: UUID?
+    @Published private(set) var firebaseLogin: FirebaseIdentity.Login?
+    @Published private(set) var githubUserCode = ""
+    private var githubTask: Task<Void, Never>?
     private var restored = false
     private let signedOutKey = "mars.identity.explicitlySignedOut.v1"
-    var configured: Bool { AccountService.configured != nil }
+    var configured: Bool { FirebaseIdentity.current != nil || AccountService.configured != nil }
+    var isSignedIn: Bool { firebaseLogin != nil || token != nil }
+    var activeDisplayName: String {
+        if let name = firebaseLogin?.displayName, !name.isEmpty { return name }
+        if let email = firebaseLogin?.email, !email.isEmpty { return email }
+        if let p = firebaseLogin?.providerId { return p == "github.com" ? "GitHub Account" : "Google Account" }
+        if let p = session?.provider { return p == "github" ? "GitHub Account" : "Google Account" }
+        return ""
+    }
+    var activeEmail: String { firebaseLogin?.email ?? "" }
+    var activeProviderLabel: String {
+        if let p = firebaseLogin?.providerId { return p == "github.com" ? "GitHub" : "Google" }
+        if let p = session?.provider { return p == "github" ? "GitHub" : "Google" }
+        return "Local"
+    }
     var token: String? {
+        if let id = firebaseLogin?.id, !id.isEmpty { return id }
         guard let base = AccountService.configured, let session, session.valid(for: base) else { return nil }
         return session.token
     }
     func restore() {
         guard !restored else { return }
         restored = true
+        if let fb = FirebaseIdentity.current {
+            available = Set(AccountService.providers)
+            guard !UserDefaults.standard.bool(forKey: signedOutKey),
+                  let saved = AccountService.readSession(FirebaseIdentity.base) else { return }
+            checking = true
+            Task {
+                defer { checking = false }
+                do {
+                    let renewed = try await fb.renew(
+                        saved.token,
+                        fallbackProvider: saved.provider == "github" ? "github.com" : "google.com"
+                    )
+                    firebaseLogin = renewed
+                    let updated = AccountService.Session(
+                        origin: FirebaseIdentity.base.absoluteString,
+                        token: renewed.refresh,
+                        provider: renewed.providerId == "github.com" ? "github" : "google",
+                        expires: Date().timeIntervalSince1970 + 89 * 86400
+                    )
+                    _ = AccountService.writeSession(updated, base: FirebaseIdentity.base)
+                    CloudSyncCoordinator.shared.resetForAccountChange(newUID: renewed.uid)
+                    status = ""
+                } catch FirebaseIdentity.Problem.offline {
+                    // Never sign the user out due to temporary offline startup.
+                    status = "Offline. Continuing with local workspace."
+                } catch FirebaseIdentity.Problem.expired {
+                    firebaseLogin = nil
+                    CloudSyncCoordinator.shared.resetForAccountChange(newUID: nil)
+                    status = "Session expired. Sign in again."
+                } catch {
+                    status = "Could not restore cloud session right now. Local workspace is active."
+                }
+            }
+            return
+        }
         refresh()
     }
     private func activate(_ value: AccountService.Session) {
@@ -197,6 +250,10 @@ enum AccountService {
         NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor()
     }
     func signIn(_ provider: String) {
+        if let fb = FirebaseIdentity.current {
+            signInFirebase(provider, fb: fb)
+            return
+        }
         guard !busy, !checking, available.contains(provider), token == nil, let base = AccountService.configured,
               AccountService.providers.contains(provider),
               let state = AccountService.random(), let verifier = AccountService.random(),
@@ -237,19 +294,98 @@ enum AccountService {
         browser = web
         if !web.start() { browser = nil; finish(id, "Could not open secure browser sign-in.") }
     }
+    private func signInFirebase(_ provider: String, fb: FirebaseIdentity) {
+        guard !busy, !checking, AccountService.providers.contains(provider) else { return }
+        let id = UUID()
+        attempt = id; busy = true; status = ""; githubUserCode = ""
+        if provider == "github" {
+            githubTask?.cancel()
+            githubTask = Task { [weak self] in
+                do {
+                    let login = try await fb.githubLogin { code in
+                        self?.githubUserCode = code
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(code, forType: .string)
+                        if let url = URL(string: "https://github.com/login/device") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    guard let self, self.attempt == id else { return }
+                    self.completeFirebaseLogin(login, id: id)
+                } catch is CancellationError {
+                    self?.finish(id, "GitHub sign-in cancelled.")
+                } catch FirebaseIdentity.Problem.expired {
+                    self?.finish(id, "GitHub device code expired. Try again.")
+                } catch {
+                    self?.finish(id, "GitHub sign-in did not complete.")
+                }
+            }
+            return
+        }
+        guard let state = AccountService.random(), let verifier = AccountService.random(),
+              let start = fb.googleStart(state: state, verifier: verifier) else {
+            finish(id, "Could not start Google sign-in.")
+            return
+        }
+        let web = ASWebAuthenticationSession(url: start, callbackURLScheme: fb.scheme) { [weak self] callback, error in
+            Task { @MainActor in
+                guard let self, self.attempt == id else { return }
+                self.browser = nil
+                guard error == nil, let callback, let code = try? fb.googleCode(callback, state: state) else {
+                    self.finish(id, "Google sign-in was cancelled.")
+                    return
+                }
+                do {
+                    let login = try await fb.google(code: code, verifier: verifier)
+                    guard self.attempt == id else { return }
+                    self.completeFirebaseLogin(login, id: id)
+                } catch {
+                    self.finish(id, "Google sign-in could not be verified. Try again.")
+                }
+            }
+        }
+        web.presentationContextProvider = self
+        browser = web
+        if !web.start() { browser = nil; finish(id, "Could not open system browser for Google sign-in.") }
+    }
+
+    private func completeFirebaseLogin(_ login: FirebaseIdentity.Login, id: UUID) {
+        let saved = AccountService.Session(
+            origin: FirebaseIdentity.base.absoluteString,
+            token: login.refresh,
+            provider: login.providerId == "github.com" ? "github" : "google",
+            expires: Date().timeIntervalSince1970 + 89 * 86400
+        )
+        _ = AccountService.writeSession(saved, base: FirebaseIdentity.base)
+        UserDefaults.standard.set(false, forKey: signedOutKey)
+        firebaseLogin = login
+        githubUserCode = ""
+        CloudSyncCoordinator.shared.resetForAccountChange(newUID: login.uid)
+        finish(id, "")
+    }
+
     private func finish(_ id: UUID, _ message: String) {
         guard attempt == id else { return }
         attempt = nil; busy = false; status = message
     }
     func cancel() {
-        attempt = nil; browser?.cancel(); browser = nil; busy = false
+        attempt = nil; browser?.cancel(); browser = nil; githubTask?.cancel(); githubTask = nil; githubUserCode = ""; busy = false
     }
     func signOut() {
         guard !busy else { return }
         expiryTask?.cancel()
+        githubTask?.cancel()
+        githubUserCode = ""
+        UserDefaults.standard.set(true, forKey: signedOutKey)
+        CloudSyncCoordinator.shared.resetForAccountChange(newUID: nil)
+        if firebaseLogin != nil {
+            _ = AccountService.writeSession(nil, base: FirebaseIdentity.base)
+            firebaseLogin = nil
+            status = "Signed out on this Mac. Local conversations and keys remain intact."
+            return
+        }
         let prior = token
         guard let base = AccountService.configured else { session = nil; return }
-        UserDefaults.standard.set(true, forKey: signedOutKey)
         let cleared = AccountService.writeSession(nil, base: base)
         session = nil
         status = cleared ? "Signed out on this Mac." : "Signed out locally; Keychain could not be updated."
@@ -313,19 +449,81 @@ struct AccountSignIn: View {
 
 struct AccountSettings: View {
     @ObservedObject var account = MarsAccount.shared
+    @ObservedObject var sync = CloudSyncCoordinator.shared
+    @ViewState private var passphrase = ""
+    @ViewState private var showTechnical = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Cloud Sign-In").font(.headline)
-            if let session = account.session, account.token != nil {
-                Label("Signed in with " + (session.provider == "github" ? "GitHub" : "Google"),
-                      systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundColor(DesignTokens.success)
-                Text("This identity session is separate from your local vault and model provider API keys.")
-                    .font(.callout).foregroundColor(DesignTokens.secondaryText)
-                Button("Sign out", role: .destructive) { account.signOut() }.disabled(account.busy)
+        VStack(alignment: .leading, spacing: 16) {
+            if account.isSignedIn {
+                // Unified authenticated identity header (no duplicate Local-only badge).
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(DesignTokens.accent.opacity(0.18))
+                        .frame(width: 40, height: 40)
+                        .overlay(
+                            Text(String(account.activeDisplayName.prefix(1)).uppercased())
+                                .font(.headline)
+                                .foregroundColor(DesignTokens.accent)
+                        )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.activeDisplayName).font(.headline)
+                        if !account.activeEmail.isEmpty {
+                            Text(account.activeEmail).font(.callout).foregroundColor(DesignTokens.secondaryText)
+                        }
+                        Text("Signed in with \(account.activeProviderLabel)")
+                            .font(.caption).foregroundColor(DesignTokens.secondaryText)
+                    }
+                    Spacer()
+                    Button("Sign out", role: .destructive) { account.signOut() }.disabled(account.busy)
+                }
+
+                Divider()
+
+                // Client-side encrypted Cloud Sync controls (replaces text-size-only controls).
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Cloud Sync").font(.headline)
+                    Toggle("Automatically synchronize encrypted conversations, memories, projects, and preferences", isOn: $sync.enabled)
+                        .onChange(of: sync.enabled) { _ in sync.refreshStatus() }
+                    LabeledContent("Status", value: sync.status.rawValue)
+                    if let last = sync.lastSyncedAt {
+                        LabeledContent("Last synced", value: last.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    if sync.pendingCount > 0 {
+                        LabeledContent("Pending changes", value: String(sync.pendingCount))
+                    }
+                    if !sync.hasRecoveryKey {
+                        HStack(spacing: 8) {
+                            SecureField("Recovery passphrase (8+ characters)", text: $passphrase)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(maxWidth: 280)
+                            Button("Unlock E2EE Sync") {
+                                if let uid = account.firebaseLogin?.uid,
+                                   sync.unlockEncryption(passphrase: passphrase, uid: uid) {
+                                    passphrase = ""
+                                }
+                            }.disabled(passphrase.count < 8)
+                        }
+                        Text("Conversations and memories are encrypted on this Mac with AES-256-GCM before upload. API keys, Keychain items, and local paths never sync.")
+                            .font(.caption).foregroundColor(DesignTokens.secondaryText)
+                    } else if let login = account.firebaseLogin {
+                        Button("Sync now") { Task { await sync.syncNow(login: login) } }
+                            .disabled(!sync.enabled || sync.status == .synchronizing)
+                    }
+                    if !sync.detailMessage.isEmpty {
+                        Text(sync.detailMessage).font(.caption).foregroundColor(DesignTokens.secondaryText)
+                    }
+                }
+
+                DisclosureGroup("Technical details", isExpanded: $showTechnical) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        LabeledContent("Provider", value: account.activeProviderLabel)
+                        LabeledContent("Synced records", value: String(sync.syncedRecordCount))
+                        LabeledContent("Firebase project", value: FirebaseIdentity.current != nil ? "marsbykrtvysingh (Spark)" : "Custom origin")
+                    }.font(.caption).padding(.top, 4)
+                }
             } else {
-                Text("Optional Google or GitHub sign-in for Mars identity features. Conversations, backups, and provider keys work independently on this Mac.")
+                Text("Sign in to Mars").font(.headline)
+                Text("Sign in with Google or GitHub to enable client-side encrypted synchronization across Macs. Local chats, backups, and model keys remain available without an account.")
                     .font(.callout).foregroundColor(DesignTokens.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
@@ -344,13 +542,22 @@ struct AccountSettings: View {
                         Button("Refresh options") { account.refresh() }
                     }
                 }
+                if !account.githubUserCode.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("GitHub code: \(account.githubUserCode)").font(DesignTokens.mono).textSelection(.enabled)
+                        Button("Copy code") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(account.githubUserCode, forType: .string)
+                        }
+                    }
+                }
                 if account.checking {
                     ProgressView("Checking sign-in options…").controlSize(.small)
                 } else if account.busy {
                     ProgressView().controlSize(.small)
                 }
                 if !account.configured {
-                    Label("Cloud sign-in is disabled in this build because no MarsAccountOrigin HTTPS identity endpoint is configured. Your local profile above is active and complete.",
+                    Label("Cloud sign-in is unavailable because Firebase configuration is not bundled in this development build.",
                           systemImage: "info.circle")
                         .font(.caption).foregroundColor(DesignTokens.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)

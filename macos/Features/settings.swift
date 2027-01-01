@@ -298,7 +298,11 @@ struct SettingsView: View {
                 LabeledContent("Logical processors", value: String(ProcessInfo.processInfo.activeProcessorCount))
                 LabeledContent("Architecture", value: Self.architecture)
                 Divider()
+                LabeledContent("Vault Keychain state", value: VaultKey.authState.rawValue)
                 LabeledContent("Keychain secret reads this session", value: String(KeyServices.secretReadCount))
+                LabeledContent("Keychain cache hits", value: String(KeyServices.cacheHitCount))
+                LabeledContent("Single-flight joined requests", value: String(KeyServices.joinedRequestCount))
+                LabeledContent("Last Keychain status", value: KeyServices.failureKind(KeyServices.lastStatus))
                 if let first = runner.lastSendTiming.firstTokenMs {
                     LabeledContent("Last send: first token", value: String(format: "%.0f ms", first))
                 }
@@ -324,6 +328,8 @@ struct SettingsView: View {
                 LabeledContent("Source commit", value: Bundle.main.object(forInfoDictionaryKey: "MarsSourceCommit") as? String ?? "unknown")
                     .textSelection(.enabled)
                 LabeledContent("Build channel", value: Bundle.main.object(forInfoDictionaryKey: "MarsBuildChannel") as? String ?? "development")
+                LabeledContent("Application path", value: Bundle.main.bundlePath).textSelection(.enabled)
+                LabeledContent("Firebase config", value: FirebaseIdentity.current != nil ? "Bundled (marsbykrtvysingh)" : "Not bundled")
                 LabeledContent("Architecture", value: Self.architecture)
                 LabeledContent("macOS", value: ProcessInfo.processInfo.operatingSystemVersionString)
                 Divider()
