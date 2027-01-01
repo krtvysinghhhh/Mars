@@ -55,13 +55,13 @@ struct RunnerCheck {
         let code = String(repeating: "a", count: 32)
         let state = String(repeating: "b", count: 43)
         let firebase = FirebaseIdentity(key: "test", client: "demo.apps.googleusercontent.com", scheme: "com.googleusercontent.apps.demo")
-        let callback = firebase.redirect + "?code=abcd&state=" + state
-        precondition((try? firebase.googleCode(URL(string: callback)!, state: state)) == "abcd")
-        for bad in [callback + "&state=evil", callback + "&code=b", callback + "#fragment", callback + "&error=denied",
-                    callback.replacingOccurrences(of: "oauthredirect", with: "other")] {
+        let firebaseCallback = firebase.redirect + "?code=abcd&state=" + state
+        precondition((try? firebase.googleCode(URL(string: firebaseCallback)!, state: state)) == "abcd")
+        for bad in [firebaseCallback + "&state=evil", firebaseCallback + "&code=b", firebaseCallback + "#fragment", firebaseCallback + "&error=denied",
+                    firebaseCallback.replacingOccurrences(of: "oauthredirect", with: "other")] {
             precondition((try? firebase.googleCode(URL(string: bad)!, state: state)) == nil)
         }
-        precondition((try? firebase.googleCode(URL(string: callback)!, state: "wrong")) == nil)
+        precondition((try? firebase.googleCode(URL(string: firebaseCallback)!, state: "wrong")) == nil)
         precondition(FirebaseIdentity.form(["code":"a+b&c=d"]) == "code=a%2Bb%26c%3Dd")
         let startURL = firebase.googleStart(state: state, verifier: state)!
         precondition(startURL.host == "accounts.google.com" && startURL.absoluteString.contains("code_challenge_method=S256"))
