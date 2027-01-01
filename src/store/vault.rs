@@ -547,29 +547,35 @@ fn live_journal_is_private_and_uncommitted_writes_roll_back() {
     let marker = "sensitive-journal-record";
     store.create("p", "s", "test").unwrap();
     store.append("p", "s", "user", marker).unwrap();
+    let drop_v9 = "DROP TABLE host_environment; DROP TABLE host_client; DROP TABLE host_operation;
+         DROP TABLE host_event; DROP TABLE session_group; DROP TABLE session_meta;
+         DROP TABLE workflow_run; DROP TABLE webhook_delivery; DROP TABLE effective_setting;
+         DROP TABLE device_lease;";
     // Reproduce a v6 vault and verify that an existing interval survives.
     store
         .0
-        .execute_batch(
-            "DROP TABLE project_root; DROP TABLE session_focus; DROP TABLE automation_run;
+        .execute_batch(&format!(
+            "{drop_v9}
+         DROP TABLE project_root; DROP TABLE session_focus; DROP TABLE automation_run;
          DROP TABLE automation_rule;
          DROP INDEX task_owner;
          DROP INDEX automation_ready;
          ALTER TABLE agent_run DROP COLUMN guard;
          INSERT INTO automation(id,project_id,name,prompt,interval_seconds,next_due,enabled)
            VALUES('old','p','old','review',60,100,1);
-         PRAGMA user_version=6;",
-        )
+         PRAGMA user_version=6;"
+        ))
         .unwrap();
     drop(store);
     let store = Store::unlock(&path, &key).unwrap();
-    assert_eq!(validate(&store.0).unwrap(), 8);
+    assert_eq!(validate(&store.0).unwrap(), 9);
     assert_eq!(store.automation_due("p", 100).unwrap().len(), 1);
     // Reproduce a v5 vault before first unlock by the new client.
     store
         .0
-        .execute_batch(
-            "DROP TABLE project_root; DROP TABLE session_focus; DROP TABLE automation_run;
+        .execute_batch(&format!(
+            "{drop_v9}
+        DROP TABLE project_root; DROP TABLE session_focus; DROP TABLE automation_run;
         DROP TABLE automation_rule;
         DROP INDEX task_owner;
         DROP INDEX automation_ready;
@@ -579,19 +585,20 @@ fn live_journal_is_private_and_uncommitted_writes_roll_back() {
         ALTER TABLE agent_run DROP COLUMN compacted;
         ALTER TABLE agent_run DROP COLUMN estimated;
         ALTER TABLE agent_run DROP COLUMN instructions;
-        PRAGMA user_version=5;",
-        )
+        PRAGMA user_version=5;"
+        ))
         .unwrap();
     drop(store);
     let store = Store::unlock(&path, &key).unwrap();
-    assert_eq!(validate(&store.0).unwrap(), 8);
+    assert_eq!(validate(&store.0).unwrap(), 9);
     assert_eq!(store.message("p", 1).unwrap(), marker);
     // Older encrypted development vaults (before agent tables) were
     // validated by backup/restore but rejected by ordinary unlock.
     store
         .0
-        .execute_batch(
-            "DROP TABLE project_root; DROP TABLE session_focus; DROP TABLE automation_run;
+        .execute_batch(&format!(
+            "{drop_v9}
+         DROP TABLE project_root; DROP TABLE session_focus; DROP TABLE automation_run;
          DROP TABLE automation_rule;
          DROP INDEX task_owner;
          DROP TABLE agent_call;
@@ -600,12 +607,12 @@ fn live_journal_is_private_and_uncommitted_writes_roll_back() {
          DROP TABLE policy;
          DROP TABLE automation;
          DROP TABLE mcp_server;
-         PRAGMA user_version=4;",
-        )
+         PRAGMA user_version=4;"
+        ))
         .unwrap();
     drop(store);
     let mut store = Store::unlock(&path, &key).unwrap();
-    assert_eq!(validate(&store.0).unwrap(), 8);
+    assert_eq!(validate(&store.0).unwrap(), 9);
     assert_eq!(store.message("p", 1).unwrap(), marker);
     {
         let tx = store.0.transaction().unwrap();
