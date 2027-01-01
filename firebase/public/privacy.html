@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Privacy Policy — Mars</title>
+<style>
+  :root { --bg:#0e0f12; --surface:#16181d; --border:#272a33; --fg:#f2f3f5; --muted:#9aa0ad; --accent:#e86a42; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f8f9fb; --surface:#ffffff; --border:#dfe3eb; --fg:#14161a; --muted:#5c6370; --accent:#d1532d; }
+  }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif; background:var(--bg); color:var(--fg); line-height:1.65; }
+  main { max-width:740px; margin:0 auto; padding:48px 24px; }
+  a { color:var(--accent); text-decoration:none; }
+  h1 { font-size:30px; margin:0 0 8px; letter-spacing:-0.02em; }
+  h2 { font-size:18px; margin:28px 0 8px; }
+  p, li { color:var(--muted); font-size:15px; }
+  .meta { font-size:13px; color:var(--muted); margin-bottom:28px; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Back to Mars</a></p>
+  <h1>Privacy Policy</h1>
+  <p class="meta">Effective date: January 1, 2027 · Application: Mars for macOS (<code>dev.mars.workspace</code>)</p>
+
+  <h2>1. Local-First Design</h2>
+  <p>Mars is designed to run locally on your Mac. By default, your conversations, memories, workspace files, and local models are stored only on your device inside an encrypted SQLCipher database.</p>
+
+  <h2>2. Credentials and Secrets</h2>
+  <p>Model provider API keys, OAuth tokens, and vault keys are stored exclusively in the macOS Keychain on your device. Mars never uploads provider API keys, Keychain items, vault encryption keys, SSH keys, or local filesystem paths to Firebase or any third-party analytics service.</p>
+
+  <h2>3. Optional Account Sign-In (Google &amp; GitHub)</h2>
+  <p>Account sign-in is optional. If you choose to sign in with Google or GitHub through Firebase Authentication, Mars receives your basic identity profile (user ID, display name, email address if authorized, and profile photo URL) solely to identify your account inside the application and isolate your cloud sync data.</p>
+
+  <h2>4. Optional Encrypted Cloud Synchronization</h2>
+  <p>If you explicitly enable Cloud Sync and configure a recovery passphrase, eligible conversations, memories, projects, and preferences are encrypted on your Mac using client-side AES-256-GCM before being stored in Google Cloud Firestore under your authenticated user ID. Firestore security rules enforce strict owner-only access.</p>
+
+  <h2>5. Third-Party AI Providers</h2>
+  <p>When you send a prompt to a cloud AI provider you configured (such as OpenAI, Anthropic, Google Gemini, or others), your prompt is transmitted directly from your Mac to that provider using your own credentials, subject to that provider's privacy policy. Local GGUF and MLX inference stays entirely on your Mac.</p>
+
+  <h2>6. No Advertising or Tracking</h2>
+  <p>Mars does not serve advertisements, sell personal data, or run third-party behavioral tracking. Diagnostic telemetry is strictly opt-in and excludes message bodies and secrets.</p>
+
+  <h2>7. Data Control and Deletion</h2>
+  <p>You may export your local vault, sign out at any time without losing local data, or delete synchronized cloud records from Account Settings. For privacy questions, open an issue or contact the maintainer via <a href="https://github.com/krtvysinghhhh/Mars">github.com/krtvysinghhhh/Mars</a>.</p>
+</main>
+</body>
+</html>
