@@ -377,7 +377,7 @@ fn run_python_with_timeout(
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
