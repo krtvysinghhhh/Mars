@@ -1,0 +1,26 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="mars-e-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#161618"/>
+      <stop offset="100%" stop-color="#0C0C0D"/>
+    </linearGradient>
+    <radialGradient id="mars-e-sheen" cx="50%" cy="22%" r="65%">
+      <stop offset="0%" stop-color="rgba(242,242,244,0.045)"/>
+      <stop offset="100%" stop-color="rgba(242,242,244,0)"/>
+    </radialGradient>
+    <linearGradient id="mars-e-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="rgba(242,242,244,0.18)"/>
+      <stop offset="45%" stop-color="rgba(242,242,244,0.03)"/>
+      <stop offset="100%" stop-color="rgba(242,242,244,0.08)"/>
+    </linearGradient>
+  </defs>
+
+  <!-- macOS 824x824 continuous superellipse foundation -->
+  <path d="M 512 100 C 740 100 830 100 877 147 C 924 194 924 284 924 512 C 924 740 924 830 877 877 C 830 924 740 924 512 924 C 284 924 194 924 147 877 C 100 830 100 740 100 512 C 100 284 100 194 147 147 C 194 100 284 100 512 100 Z" fill="url(#mars-e-bg)"/>
+  <path d="M 512 100 C 740 100 830 100 877 147 C 924 194 924 284 924 512 C 924 740 924 830 877 877 C 830 924 740 924 512 924 C 284 924 194 924 147 877 C 100 830 100 740 100 512 C 100 284 100 194 147 147 C 194 100 284 100 512 100 Z" fill="url(#mars-e-sheen)"/>
+  <path d="M 512 100 C 740 100 830 100 877 147 C 924 194 924 284 924 512 C 924 740 924 830 877 877 C 830 924 740 924 512 924 C 284 924 194 924 147 877 C 100 830 100 740 100 512 C 100 284 100 194 147 147 C 194 100 284 100 512 100 Z" fill="none" stroke="url(#mars-e-rim)" stroke-width="4"/>
+
+  <!-- Direction E (Refined): Negative-Space Identity -->
+  <path d="M 296 296 L 680 296 L 494 482 L 388 482 L 296 574 Z" fill="#F2F2F4"/>
+  <path d="M 728 728 L 344 728 L 530 542 L 636 542 L 728 450 Z" fill="#C8C8CC"/>
+</svg>

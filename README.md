@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/mars-logo-master.png" alt="Mars app icon" width="112" height="112">
+  <img src="assets/brand/mars-logo.svg" alt="Mars app icon" width="112" height="112">
 </p>
 
 <h1 align="center">Mars</h1>

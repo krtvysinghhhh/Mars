@@ -34,7 +34,7 @@ MARS logo without template tinting.
 
 ## Cross-cutting spec items
 
-- Logo: supplied full-colour MARS logo at 16/24/30/48/104 pt — implemented.
+- Logo: Mars artwork from `assets/brand/mars-logo.svg`, with PNG renditions for Settings and the macOS icon.
 - Shortcuts from spec §7: ⌘N ✓, ⇧⌘N ✓ (new window), ⌘K ✓, ⇧⌘M ✓, ⌘/ ✓, ⌘\\ ✓,
   ⌘, ✓, ⌘. ✓ abort, ⌘↵ ✓ send, ⌥↑/↓ conversation traversal ✓ (beyond spec),
   ⇧⌘O attach ✓. All are listed in the in-app Shortcuts tab and wired to actions.
