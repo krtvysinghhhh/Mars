@@ -341,16 +341,14 @@ def observe(source, record, args, command):
                     buffer, last_signal = _drain_child_events(
                         child, buffer, now, elapsed, last_signal, record
                     )
+                    if done and (
+                        child.returncode
+                        or buffer
+                        or not record.events
+                        or record.events[-1]["event"] != "finished"
+                    ):
+                        raise RuntimeError("Incomplete run or unexpected process exit")
                     if done:
-                        if (
-                            child.returncode
-                            or buffer
-                            or not record.events
-                            or record.events[-1]["event"] != "finished"
-                        ):
-                            raise RuntimeError(
-                                "Incomplete run or unexpected process exit"
-                            )
                         break
                     if now - last_signal > 30 or elapsed > args.seconds + 300:
                         raise RuntimeError(
