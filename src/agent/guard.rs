@@ -165,7 +165,7 @@ mod tests {
     fn read_needs_user_approval_bound_to_the_same_account_and_folder() {
         let root = std::env::temp_dir().join(new_run_id());
         fs::create_dir(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = crate::workspace::canonical_root(root.to_str().unwrap()).unwrap();
         let mut store = Store::open(":memory:").unwrap();
         let contract = r#"{"steps":2,"calls":1,"readOnly":true,"reviewReads":false}"#;
         let run = create_run(&store, &root, Some(contract));

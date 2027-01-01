@@ -60,7 +60,7 @@ fn detects_root_from_subdirectory_nested_repo_and_worktree() {
     assert!(!meta.is_worktree);
 
     // Nested inner Git repository resolves to inner root rather than outer root.
-    let nested_repo = repo_a.join("packages/inner-repo");
+    let nested_repo = repo_a.join("packages").join("inner-repo");
     std::fs::create_dir_all(nested_repo.join("lib")).unwrap();
     init_git_repo(&nested_repo, "feature/inner");
     let inner_meta = inspect_repository(nested_repo.join("lib").to_str().unwrap()).unwrap();
