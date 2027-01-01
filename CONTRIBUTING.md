@@ -4,10 +4,10 @@ Mars is an early-stage project under active development.
 
 ## Before changing code
 
-- Read the [README](README.md), [DEVELOPMENT.md](DEVELOPMENT.md), and [HANDOFF.md](HANDOFF.md).
-- Base desktop changes on `release/mars-desktop-integration`. Use `dev/headless-core` for the earlier standalone core.
-- Keep changes small and verifiable. Do not include secrets, credentials, or personal data.
-- Preserve existing local work and avoid destructive git operations.
+- Read [AGENTS.md](AGENTS.md), [README.md](README.md), [DEVELOPMENT.md](DEVELOPMENT.md), and [HANDOFF.md](HANDOFF.md).
+- Base all new work on `main` (the canonical default branch). Use scoped branch prefixes: `feat/*`, `fix/*`, `platform/*`, `release/*`, or `integration/*`.
+- Keep commits atomic and verifiable at logical engineering boundaries. Do not include secrets, credentials, or personal data.
+- Preserve existing local work and commit history; prefer normal merge commits or fast-forward integration into `main` rather than squash merges or history rewrites.
 
 ## Verification
 

@@ -44,7 +44,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Archive the checked development app
-        if: runner.os == 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/dev/headless-core' || startsWith(github.ref, 'refs/heads/release/mars-'))
+        if: runner.os == 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev/headless-core' || startsWith(github.ref, 'refs/heads/release/mars-'))
         run: |
           test "$(uname -m)" = arm64
           for name in Mars mars-core mars-extract; do
@@ -57,7 +57,7 @@ jobs:
           shasum -a 256 Mars-development.zip > Mars-development.zip.sha256
           shasum -a 256 -c Mars-development.zip.sha256
       - name: Keep the ad hoc build for acceptance testing
-        if: runner.os == 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/dev/headless-core' || startsWith(github.ref, 'refs/heads/release/mars-'))
+        if: runner.os == 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev/headless-core' || startsWith(github.ref, 'refs/heads/release/mars-'))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Mars-development-${{ github.sha }}
