@@ -364,6 +364,38 @@ fn exact(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>, String> {
         .map_err(|_| "File exceeds the workspace limit or is not a regular file.".to_string())
 }
 
+#[cfg(not(unix))]
+fn allowed(root: &Path, relative: &str) -> io::Result<File> {
+    let target = crate::platform::fs::ensure_within_workspace(root, Path::new(relative))
+        .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+    crate::platform::fs::open_readonly_nofollow(&target)
+}
+
+#[cfg(not(unix))]
+fn exact(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let file = allowed(root, relative).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            "File not found.".to_string()
+        } else {
+            "Path is not permitted.".to_string()
+        }
+    })?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "File is not readable.".to_string())?;
+    if !meta.is_file() || meta.len() > limit as u64 {
+        return Err("File exceeds the workspace limit or is not a regular file.".to_string());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "File is not readable.".to_string())?;
+    if bytes.len() > limit {
+        return Err("File exceeds the workspace limit or is not a regular file.".to_string());
+    }
+    Ok(bytes)
+}
+
 /// Read a bounded UTF-8 file inside the workspace root.
 pub fn read_file(root: &Path, relative: &str) -> Result<String, String> {
     let bytes = exact(root, relative, MAX_READ_BYTES)?;
@@ -380,6 +412,7 @@ pub fn read_file(root: &Path, relative: &str) -> Result<String, String> {
 // Only accept a standard linked worktree whose administrative directory
 // points back to this exact checkout. A .git file alone cannot authorize
 // reading another repository's branch, index or object database.
+#[cfg(unix)]
 fn git_layout(root: &Path) -> Option<(File, File)> {
     use std::path::Component;
     const FILE: i32 = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
@@ -433,6 +466,7 @@ fn git_layout(root: &Path) -> Option<(File, File)> {
 }
 
 /// Read a local branch label or detached HEAD without running hooks or loading config.
+#[cfg(unix)]
 pub fn git_head(root: &Path) -> Option<String> {
     let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let (git, _objects) = git_layout(root)?;
@@ -447,6 +481,27 @@ pub fn git_head(root: &Path) -> Option<String> {
             return None;
         }
         return Some(format!("Git branch: {branch}"));
+    }
+    (matches!(head.len(), 40 | 64) && head.bytes().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("Git HEAD: {head}"))
+}
+
+#[cfg(not(unix))]
+pub fn git_head(root: &Path) -> Option<String> {
+    let head_path = root.join(".git").join("HEAD");
+    if crate::platform::fs::is_reparse_or_symlink(&head_path) {
+        return None;
+    }
+    let raw = std::fs::read_to_string(head_path).ok()?;
+    let head = raw.trim();
+    if let Some(branch) = head.strip_prefix("ref: refs/heads/") {
+        if !branch.is_empty()
+            && branch
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
+        {
+            return Some(format!("Git branch: {branch}"));
+        }
     }
     (matches!(head.len(), 40 | 64) && head.bytes().all(|c| c.is_ascii_hexdigit()))
         .then(|| format!("Git HEAD: {head}"))
@@ -599,7 +654,7 @@ fn search_bounded(
     }
     #[cfg(not(unix))]
     {
-        let _ = (root, relative, query, max_results);
+        let _ = (root, relative, query, max_results, glob);
         Err("Unsupported platform.".into())
     }
 }

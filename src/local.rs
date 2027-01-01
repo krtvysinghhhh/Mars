@@ -270,6 +270,23 @@ pub fn chat(
     Ok(reply)
 }
 
+#[cfg(not(unix))]
+pub fn chat(
+    binary: &Path,
+    model: &Path,
+    _memory: u64,
+    _prompt: &str,
+    _history: &[(String, String)],
+    _cancel: &std::sync::atomic::AtomicBool,
+) -> io::Result<String> {
+    if !binary.is_absolute() || !model.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Err(io::Error::other(
+        "Direct CLI local inference uses persistent llama-server on Windows.",
+    ))
+}
+
 #[cfg(unix)]
 fn chat_attempt(
     command: &mut Command,

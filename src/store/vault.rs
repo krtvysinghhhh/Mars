@@ -360,7 +360,15 @@ fn publish(stage: &Path, to: &Path) -> io::Result<()> {
         Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    Err(io::Error::other("unsupported platform"))
+    {
+        if to.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "destination already exists",
+            ));
+        }
+        fs::rename(stage, to)
+    }
 }
 
 struct Stage(PathBuf);
@@ -432,7 +440,9 @@ fn write_snapshot(
             return Err("destination exists".into());
         }
     }
+    #[allow(unused_mut)]
     let mut builder = fs::DirBuilder::new();
+    #[allow(unused_mut)]
     let mut file = fs::OpenOptions::new();
     #[cfg(unix)]
     {
@@ -540,7 +550,10 @@ fn live_journal_is_private_and_uncommitted_writes_roll_back() {
             .unwrap()
             .as_nanos()
     ));
+    #[cfg(unix)]
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    #[cfg(not(unix))]
+    fs::DirBuilder::new().create(&dir).unwrap();
     let path = dir.join("check");
     let key = [42; 32];
     snapshot(None, &path, &key, None).unwrap();

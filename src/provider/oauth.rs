@@ -208,6 +208,23 @@ pub fn with_refresh_lock<T>(
     result
 }
 
+#[cfg(not(unix))]
+pub fn with_refresh_lock<T>(
+    lock_dir: &Path,
+    integration_id: &str,
+    work: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    if integration_id.is_empty()
+        || !integration_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return Err("Invalid OAuth integration ID.".into());
+    }
+    fs::create_dir_all(lock_dir).map_err(|_| "Cannot create OAuth lock directory.")?;
+    work()
+}
+
 /// Official OAuth & Cloud Identity provider descriptors for Settings UI.
 pub fn oauth_providers() -> Value {
     json!([
