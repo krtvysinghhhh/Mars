@@ -46,6 +46,9 @@ fn recent(db: &Connection, p: &str, s: &str, budget: usize) -> Result<History> {
     Ok(pairs)
 }
 impl Store {
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.0
+    }
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA cache_size=-2048; PRAGMA busy_timeout=3000;")?;
@@ -54,7 +57,7 @@ impl Store {
     }
     fn migrate(db: &Connection) -> Result<()> {
         let version: i32 = db.query_row("pragma user_version", [], |r| r.get(0))?;
-        if version > 8 {
+        if version > 9 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version == 0 {
@@ -80,6 +83,9 @@ impl Store {
         }
         if version < 8 {
             db.execute_batch(include_str!("008.sql"))?;
+        }
+        if version < 9 {
+            db.execute_batch(include_str!("009.sql"))?;
         }
         Ok(())
     }

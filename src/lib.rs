@@ -34,6 +34,7 @@ pub mod gateway;
 pub mod gateway_daemon;
 pub mod git_actions;
 pub mod harness;
+pub mod host;
 pub mod hub;
 pub mod local;
 pub mod lsp;
