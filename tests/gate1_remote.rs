@@ -85,6 +85,7 @@ fn gate1_segmented_http_host_grants_approval_cancel_restart_and_isolation() {
         .unwrap()
         .join(format!("mars-gate1-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    #[allow(unused_mut)]
     let mut db_dir = std::fs::DirBuilder::new();
     #[cfg(unix)]
     db_dir.mode(0o700);
@@ -397,6 +398,7 @@ fn gate1_real_smollm2_two_turn_history_and_encrypted_vault() {
         .unwrap()
         .join(format!("mars-gate1-smol-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    #[allow(unused_mut)]
     let mut db_dir = std::fs::DirBuilder::new();
     #[cfg(unix)]
     db_dir.mode(0o700);
