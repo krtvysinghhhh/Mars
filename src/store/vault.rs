@@ -491,7 +491,11 @@ fn write_snapshot(
         }
     }
     drop(check);
-    fs::File::open(&tmp)?.sync_all()?;
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&tmp)?
+        .sync_all()?;
     publish(&tmp, &to)?;
     #[cfg(unix)]
     fs::File::open(parent)?.sync_all()?;

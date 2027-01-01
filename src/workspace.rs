@@ -45,6 +45,19 @@ pub fn canonical_root(input: &str) -> io::Result<PathBuf> {
         return Err(deny());
     }
     let canonical = path.canonicalize()?;
+    #[cfg(windows)]
+    let canonical = {
+        let s = canonical.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            if !stripped.to_ascii_uppercase().starts_with(r"UNC\") {
+                PathBuf::from(stripped)
+            } else {
+                canonical
+            }
+        } else {
+            canonical
+        }
+    };
     if canonical == Path::new("/") {
         return Err(deny());
     }
@@ -394,11 +407,13 @@ fn is_gitignored_portable(root: &Path, relative: &str) -> bool {
 
 #[cfg(not(unix))]
 fn allowed(root: &Path, relative: &str) -> io::Result<File> {
-    if relative.is_empty()
-        || relative.split('/').any(sensitive)
-        || is_gitignored_portable(root, relative)
-    {
+    let _ = parts(relative, false)?;
+    if is_gitignored_portable(root, relative) {
         return Err(deny());
+    }
+    let joined = root.join(relative);
+    if !joined.exists() {
+        return Err(io::Error::from(io::ErrorKind::NotFound));
     }
     let target = crate::platform::fs::ensure_within_workspace(root, Path::new(relative))
         .map_err(|_| deny())?;
