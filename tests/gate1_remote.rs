@@ -15,6 +15,7 @@ use mars_core::store::Store;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpStream;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,7 +85,10 @@ fn gate1_segmented_http_host_grants_approval_cancel_restart_and_isolation() {
         .unwrap()
         .join(format!("mars-gate1-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let mut db_dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    db_dir.mode(0o700);
+    db_dir.create(&dir).unwrap();
     let vault_path = dir.join("gate1.mars");
     let key = [77u8; 32];
 
@@ -393,7 +397,10 @@ fn gate1_real_smollm2_two_turn_history_and_encrypted_vault() {
         .unwrap()
         .join(format!("mars-gate1-smol-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let mut db_dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    db_dir.mode(0o700);
+    db_dir.create(&dir).unwrap();
     let vault_path = dir.join("smol.mars");
     let key = [91u8; 32];
     snapshot(None, &vault_path, &key, None).unwrap();
