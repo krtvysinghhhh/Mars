@@ -1,15 +1,77 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function validCategory(cat) {
+      return cat in [
+        'account',
+        'preferences',
+        'conversation',
+        'message',
+        'memory',
+        'project',
+        'prompt',
+        'workflow',
+        'task',
+        'models'
+      ];
+    }
+
+    // Client-side AES-256-GCM encrypted synchronization envelopes.
+    // Raw plaintext conversations, memories, and credentials are never accepted here.
+    match /users/{uid}/sync/{recordId} {
+      allow get, list: if isOwner(uid);
+      allow delete: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly([
+          'ciphertext', 'nonce', 'tag', 'category', 'schemaVersion',
+          'revision', 'deleted', 'deviceId', 'salt', 'updatedAt'
+        ])
+        && request.resource.data.ciphertext is string
+        && request.resource.data.ciphertext.size() <= 524288
+        && request.resource.data.nonce is string
+        && request.resource.data.nonce.size() >= 12 && request.resource.data.nonce.size() <= 64
+        && request.resource.data.tag is string
+        && request.resource.data.tag.size() >= 16 && request.resource.data.tag.size() <= 64
+        && validCategory(request.resource.data.category)
+        && request.resource.data.schemaVersion is int
+        && request.resource.data.schemaVersion >= 1 && request.resource.data.schemaVersion <= 10
+        && request.resource.data.revision is int
+        && request.resource.data.revision >= 1
+        && request.resource.data.deleted is bool
+        && request.resource.data.deviceId is string
+        && request.resource.data.deviceId.size() >= 4 && request.resource.data.deviceId.size() <= 128
+        && request.resource.data.salt is string
+        && request.resource.data.salt.size() >= 16 && request.resource.data.salt.size() <= 128
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    // Non-secret device registry metadata for multi-Mac sync diagnostics.
+    match /users/{uid}/devices/{deviceId} {
+      allow get, list, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['name', 'platform', 'appVersion', 'lastSeenAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 128
+        && request.resource.data.platform is string && request.resource.data.platform.size() <= 32
+        && request.resource.data.appVersion is string && request.resource.data.appVersion.size() <= 32
+        && request.resource.data.lastSeenAt == request.time;
+    }
+
+    // Legacy 0.3.1 appearance document retained for safe upgrade compatibility.
     match /users/{uid}/preferences/appearance {
-      function owner() {
-        return request.auth != null && request.auth.uid == uid;
-      }
-      allow get, delete: if owner();
-      allow create, update: if owner()
+      allow get, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid)
         && request.resource.data.keys().hasOnly(['textSize', 'updatedAt'])
         && request.resource.data.textSize in ['Small', 'Medium', 'Large', 'Extra Large']
         && request.resource.data.updatedAt == request.time;
+    }
+
+    // Deny-by-default fallback for all other paths.
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

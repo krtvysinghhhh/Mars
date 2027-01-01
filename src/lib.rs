@@ -51,6 +51,7 @@ pub mod security_hook;
 pub mod settings_policy;
 pub mod skills;
 pub mod subagent;
+pub mod sync;
 pub mod threads;
 pub mod usage_stats;
 pub mod web_tools;
