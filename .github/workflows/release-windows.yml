@@ -1,0 +1,69 @@
+name: Release Mars (Windows)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    name: Build, Sign & Package Mars Windows (x64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate version and signing prerequisites
+        id: meta
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 || '' }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD || '' }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME.TrimStart('v')
+          $cargo = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($tag -ne $cargo) { throw "Tag $tag does not match Cargo.toml $cargo" }
+          $isStable = -not ($tag -match '-')
+          "version=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_stable=$($isStable.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          if ($isStable -and [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_CERT_BASE64)) {
+            throw "Stable Windows production release blocked: WINDOWS_SIGN_CERT_BASE64 Authenticode certificate secret is required."
+          }
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt,clippy
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run Windows tests and package x64 artifact
+        shell: pwsh
+        run: |
+          .\scripts\windows-test.ps1 -Configuration Release
+          .\scripts\windows-package.ps1 -Arch x64
+
+      - name: Upload Windows release artifact to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $zip = "target\windows-dist\Mars-$ver-win-x64.zip"
+          $sums = "target\windows-dist\SHA256SUMS-win-x64.txt"
+          gh release upload $env:GITHUB_REF_NAME $zip $sums --clobber

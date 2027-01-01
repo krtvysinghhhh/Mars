@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: Mars.Mars
+PackageVersion: 0.3.0
+PackageLocale: en-US
+Publisher: Mars
+PublisherUrl: https://marsbykrtvysingh.web.app/
+PackageName: Mars
+PackageUrl: https://github.com/krtvysinghhhh/Mars
+License: MIT
+ShortDescription: Native local and cloud AI workspace with encrypted storage.
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: Mars.App.exe
+    PortableCommandAlias: mars
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/krtvysinghhhh/Mars/releases/download/v0.3.0/Mars-0.3.0-win-x64.zip
+    InstallerSha256: "0000000000000000000000000000000000000000000000000000000000000000"
+ManifestType: singleton
+ManifestVersion: 1.6.0

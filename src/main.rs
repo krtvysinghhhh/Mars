@@ -222,16 +222,21 @@ pub(crate) fn framed_prompt(image_count: usize) -> Result<(String, Vec<ImageInpu
 // release child process groups and record the interrupted provider turn.
 pub(crate) fn agent_cancel_flag(native: bool) -> Result<&'static AtomicBool, String> {
     static STOP: AtomicBool = AtomicBool::new(false);
-    extern "C" fn stop(_: libc::c_int) {
-        STOP.store(true, std::sync::atomic::Ordering::Release);
-    }
-    // SAFETY: the handler has C signal ABI and only performs a lock-free store.
-    if native
-        && unsafe { libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t) }
-            == libc::SIG_ERR
+    #[cfg(unix)]
     {
-        return Err("Cannot configure agent cancellation.".into());
+        extern "C" fn stop(_: libc::c_int) {
+            STOP.store(true, std::sync::atomic::Ordering::Release);
+        }
+        // SAFETY: the handler has C signal ABI and only performs a lock-free store.
+        if native
+            && unsafe { libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t) }
+                == libc::SIG_ERR
+        {
+            return Err("Cannot configure agent cancellation.".into());
+        }
     }
+    #[cfg(not(unix))]
+    let _ = native;
     Ok(&STOP)
 }
 

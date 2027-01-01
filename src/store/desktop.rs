@@ -2,8 +2,6 @@
 use super::Store;
 use rusqlite::{params, Result};
 
-use std::os::unix::fs::MetadataExt;
-
 fn identity(path: &str) -> Option<String> {
     let root = crate::workspace::canonical_root(path).ok()?;
     if root.to_str()? != path {
@@ -13,7 +11,8 @@ fn identity(path: &str) -> Option<String> {
     if !meta.is_dir() {
         return None;
     }
-    Some(format!("{}:{}", meta.dev(), meta.ino()))
+    let (dev, ino) = crate::platform::fs::metadata_id(&meta);
+    Some(format!("{dev}:{ino}"))
 }
 
 impl Store {

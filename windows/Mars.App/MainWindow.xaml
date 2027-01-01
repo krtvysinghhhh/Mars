@@ -1,0 +1,107 @@
+<Window
+    x:Class="Mars.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Mars">
+    <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <NavigationView
+            x:Name="NavView"
+            IsBackButtonVisible="Collapsed"
+            IsSettingsVisible="True"
+            PaneDisplayMode="Left"
+            OpenPaneLength="260"
+            CompactPaneLength="52"
+            SelectionChanged="NavView_SelectionChanged">
+            <NavigationView.MenuItems>
+                <NavigationViewItem Content="New Chat" Tag="Chat" Icon="Add" />
+                <NavigationViewItem Content="Marsian" Tag="Marsian" Icon="Globe" />
+                <NavigationViewItemHeader Content="Library" />
+                <NavigationViewItem Content="Memory" Tag="Memory" Icon="Library" />
+                <NavigationViewItem Content="Files" Tag="Files" Icon="Document" />
+                <NavigationViewItem Content="Projects" Tag="Projects" Icon="Folder" />
+                <NavigationViewItem Content="Plugins" Tag="Plugins" Icon="AllApps" />
+                <NavigationViewItem Content="Models" Tag="Models" Icon="Manage" />
+                <NavigationViewItem Content="Terminal" Tag="Terminal" Icon="CommandPrompt" />
+            </NavigationView.MenuItems>
+
+            <NavigationView.PaneFooter>
+                <StackPanel Spacing="6" Padding="8,4">
+                    <Button
+                        x:Name="SidebarUpdateButton"
+                        Visibility="Collapsed"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Left"
+                        ToolTipService.ToolTip="Software update available">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE896;" FontSize="14" />
+                            <TextBlock x:Name="SidebarUpdateLabel" Text="Update available" FontSize="12" />
+                        </StackPanel>
+                        <Button.Flyout>
+                            <Flyout x:Name="UpdateFlyout">
+                                <StackPanel Width="320" Spacing="10">
+                                    <TextBlock Text="Mars Software Update" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                    <TextBlock x:Name="UpdateVersionText" Text="Checking for updates..." Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="UpdateNotesText" TextWrapping="Wrap" MaxHeight="140" />
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                        <Button Content="Later" Click="DismissUpdate_Click" />
+                                        <Button x:Name="UpdateActionButton" Content="Update now" Style="{StaticResource AccentButtonStyle}" Click="CheckUpdates_Click" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+                </StackPanel>
+            </NavigationView.PaneFooter>
+
+            <Grid Padding="24">
+                <!-- Welcome & Chat Workspace -->
+                <Grid x:Name="ChatPanel" RowDefinitions="*,Auto" RowSpacing="16">
+                    <StackPanel x:Name="WelcomePanel" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="20" MaxWidth="680">
+                        <TextBlock x:Name="GreetingText" Text="How can I help?" FontSize="28" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                    </StackPanel>
+
+                    <ScrollViewer x:Name="TranscriptScroll" Visibility="Collapsed">
+                        <TextBlock x:Name="TranscriptText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    </ScrollViewer>
+
+                    <Border Grid.Row="1" MaxWidth="760" HorizontalAlignment="Stretch" Padding="12" CornerRadius="10"
+                            BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                        <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
+                            <TextBox
+                                x:Name="ComposerInput"
+                                PlaceholderText="Message Mars..."
+                                AcceptsReturn="True"
+                                TextWrapping="Wrap"
+                                BorderThickness="0"
+                                KeyDown="ComposerInput_KeyDown" />
+                            <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
+                                <TextBlock x:Name="BackendStatusText" VerticalAlignment="Center" FontSize="12"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="StopButton" Content="Stop" Visibility="Collapsed" Click="StopGeneration_Click" />
+                                    <Button x:Name="SendButton" Content="Send" Style="{StaticResource AccentButtonStyle}" Click="SendMessage_Click" />
+                                </StackPanel>
+                            </Grid>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- Dynamic Section Output (Providers, Models, Terminal Shells, Settings, About) -->
+                <ScrollViewer x:Name="SectionPanel" Visibility="Collapsed">
+                    <StackPanel Spacing="12" MaxWidth="760" HorizontalAlignment="Left">
+                        <TextBlock x:Name="SectionTitle" Style="{StaticResource TitleTextBlockStyle}" />
+                        <TextBlock x:Name="SectionBody" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <StackPanel x:Name="SettingsControlsPanel" Visibility="Collapsed" Spacing="10">
+                            <TextBlock Text="Software Updates" Style="{StaticResource SubtitleTextBlockStyle}" />
+                            <ToggleSwitch x:Name="AutoCheckToggle" Header="Automatically check for updates" IsOn="True" />
+                            <Button Content="Check for updates now" Click="CheckUpdates_Click" />
+                            <TextBlock x:Name="SettingsUpdateStatus" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </NavigationView>
+    </Grid>
+</Window>

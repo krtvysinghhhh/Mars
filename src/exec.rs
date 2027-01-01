@@ -2,9 +2,10 @@
 //! sanitized environment, workspace cwd, bounded output and an owned process
 //! group that is terminated on cancellation, timeout or overflow.
 pub mod guard;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::{
     io::{Read, Write},
-    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
     sync::{
@@ -100,11 +101,7 @@ pub fn prepare(
 /// approved command cannot be redirected by replacing the binary afterwards.
 pub fn program_digest(program: &str) -> Result<String, String> {
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(program)
+    let mut file = crate::platform::fs::open_readonly_nofollow(Path::new(program))
         .map_err(|_| invalid("Program not found."))?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err(invalid("Program must be a regular file."));
@@ -134,9 +131,16 @@ struct GroupGuard {
 }
 impl GroupGuard {
     fn kill(&self) {
+        #[cfg(unix)]
         // SAFETY: negative PID targets the process group created for this child.
         unsafe {
             libc::kill(-(self.pid as i32), libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &self.pid.to_string()])
+                .status();
         }
     }
     fn disarm(&mut self) {
@@ -180,38 +184,46 @@ fn read_bounded(
 /// Apply per-child hard limits before running the sandbox launcher. Only
 /// tighten inherited limits. Never run the target when setup fails.
 pub(crate) fn restrict_child(command: &mut Command, seconds: u64) -> Result<(), String> {
-    let mut limits = Vec::new();
-    for (kind, cap) in [
-        (libc::RLIMIT_CPU, seconds),
-        (libc::RLIMIT_CORE, 0),
-        (libc::RLIMIT_NOFILE, 128),
-    ] {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: writable rlimit for a known resource, in the parent.
-        if unsafe { libc::getrlimit(kind, &mut limit) } != 0 {
-            return Err("Could not inspect sandbox limits.".into());
-        }
-        limit.rlim_cur = limit.rlim_cur.min(cap);
-        limit.rlim_max = limit.rlim_cur;
-        limits.push((kind, limit));
-    }
-    // SAFETY: process group and limits use only fixed parent-owned data and
-    // system calls in the child. No allocator, logging, environment or locks.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::setpgid(0, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
+    #[cfg(unix)]
+    {
+        let mut limits = Vec::new();
+        for (kind, cap) in [
+            (libc::RLIMIT_CPU, seconds),
+            (libc::RLIMIT_CORE, 0),
+            (libc::RLIMIT_NOFILE, 128),
+        ] {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: writable rlimit for a known resource, in the parent.
+            if unsafe { libc::getrlimit(kind, &mut limit) } != 0 {
+                return Err("Could not inspect sandbox limits.".into());
             }
-            for (kind, limit) in &limits {
-                if libc::setrlimit(*kind, limit) != 0 {
+            limit.rlim_cur = limit.rlim_cur.min(cap);
+            limit.rlim_max = limit.rlim_cur;
+            limits.push((kind, limit));
+        }
+        // SAFETY: process group and limits use only fixed parent-owned data and
+        // system calls in the child. No allocator, logging, environment or locks.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::setpgid(0, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
-            }
-            Ok(())
-        });
+                for (kind, limit) in &limits {
+                    if libc::setrlimit(*kind, limit) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = seconds;
+        crate::platform::process::isolate_process_group(command);
     }
     Ok(())
 }

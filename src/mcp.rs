@@ -83,13 +83,7 @@ impl Drop for StdioClient<'_> {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let pid = self.child.id() as i32;
-        // SAFETY: the child was started in its own process group.
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        crate::platform::process::terminate_process_tree(&mut self.child);
     }
 }
 

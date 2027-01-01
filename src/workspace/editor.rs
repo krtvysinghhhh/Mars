@@ -2,7 +2,6 @@
 //! reviewed in the current project. Agent permissions are never granted here.
 use super::*;
 use serde_json::{json, Value};
-use std::os::unix::fs::MetadataExt;
 
 pub fn edit(
     root: &Path,
@@ -14,7 +13,8 @@ pub fn edit(
     proposed: Option<&str>,
 ) -> Result<Value, String> {
     let meta = root.symlink_metadata().map_err(|_| "Folder unavailable.")?;
-    let scope = json!([project, session, root, meta.dev(), meta.ino(), path]);
+    let (dev, ino) = crate::platform::fs::metadata_id(&meta);
+    let scope = json!([project, session, root, dev, ino, path]);
     let stamp = |state: &str| {
         crate::policy::hex(&Sha256::digest(
             json!([scope, state]).to_string().as_bytes(),

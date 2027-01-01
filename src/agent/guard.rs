@@ -2,7 +2,6 @@
 //! The credential itself never leaves the provider request path.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::os::unix::fs::MetadataExt;
 
 pub(super) struct Guard {
     pub steps: i64,
@@ -17,7 +16,8 @@ fn identity(root: &Path) -> Result<Value, String> {
     if !meta.is_dir() || meta.is_symlink() {
         return Err("Workspace changed.".into());
     }
-    Ok(json!([meta.dev(), meta.ino()]))
+    let (dev, ino) = crate::platform::fs::metadata_id(&meta);
+    Ok(json!([dev, ino]))
 }
 
 fn binding(run: &str, slot: &str, key: &str) -> String {

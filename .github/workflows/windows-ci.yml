@@ -1,0 +1,96 @@
+name: Windows CI
+
+on:
+  push:
+    branches:
+      - "platform/windows-*"
+      - "main"
+  pull_request:
+    branches:
+      - "main"
+      - "integration/*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-windows-x64:
+    name: Rust Core (Windows x64 MSVC)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt,clippy
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Rust formatting
+        run: cargo fmt --check
+
+      - name: Rust Clippy (Windows x64)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Rust unit & integration tests (Windows x64)
+        run: cargo test --locked --lib
+
+      - name: Build release mars-core.exe (Windows x64)
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Smoke test mars-core.exe providers
+        shell: pwsh
+        run: |
+          $exe = "target\x86_64-pc-windows-msvc\release\mars-core.exe"
+          Test-Path $exe
+          $out = & $exe providers
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Write-Host "mars-core.exe providers bytes: $($out.Length)"
+
+      - name: Upload mars-core.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mars-core-win-x64
+          path: target/x86_64-pc-windows-msvc/release/mars-core.exe
+          retention-days: 7
+
+  dotnet-windows-frontend:
+    name: Windows C# Core, Protocol & WinUI 3 Build
+    runs-on: windows-latest
+    needs: rust-windows-x64
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Download mars-core.exe
+        uses: actions/download-artifact@v4
+        with:
+          name: mars-core-win-x64
+          path: windows/Mars.App/Assets/Bin
+
+      - name: Restore & test Mars.Core + protocol integration tests
+        shell: pwsh
+        run: |
+          dotnet test windows/Mars.App.Tests/Mars.App.Tests.csproj -c Release --verbosity normal
+
+      - name: Build WinUI 3 desktop app (x64)
+        shell: pwsh
+        run: |
+          dotnet build windows/Mars.App/Mars.App.csproj -c Release -p:Platform=x64

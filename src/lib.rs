@@ -42,6 +42,7 @@ pub mod local;
 pub mod lsp;
 pub mod memory_engine;
 pub mod memory_files;
+pub mod platform;
 pub mod plugins;
 pub mod rag;
 pub mod remote;

@@ -24,7 +24,6 @@ pub(crate) fn run_db(
     let result = match (op, rest) {
         ("desktop-filter",[session,folder,program,relative,approval]) if private.is_some() => {
             use sha2::{Digest,Sha256};
-            use std::os::unix::fs::MetadataExt;
             let stop=agent_cancel_flag(native)?;
             if !db.context_scope(p,session).unwrap_or(false)
                 || !matches!(*program,"/usr/bin/head"|"/usr/bin/tail"|"/usr/bin/wc"|"/bin/cat")
@@ -33,9 +32,10 @@ pub(crate) fn run_db(
             let root=mars_core::workspace::canonical_root(folder).map_err(|_|"Choose the project folder again.")?;
             if root.to_str()!=Some(*folder){return Err("Choose a canonical project folder.".into());}
             let meta=std::fs::symlink_metadata(&root).map_err(|_|"Folder unavailable.")?;
+            let (dev, ino) = mars_core::platform::fs::metadata_id(&meta);
             let args=vec![relative.to_string()];
             let (review,digest)=mars_core::exec::preview(&root,program,&args,10)?;
-            let scope=json!([p,session,folder,meta.dev(),meta.ino(),digest]);
+            let scope=json!([p,session,folder,dev,ino,digest]);
             let pin=mars_core::policy::hex(&Sha256::digest(scope.to_string().as_bytes()));
             if *approval=="preview" {
                 Ok(json!({"review":review,"pin":pin}))

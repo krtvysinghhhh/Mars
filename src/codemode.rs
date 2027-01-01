@@ -9,6 +9,7 @@ use crate::workspace::canonical_root;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -90,9 +91,16 @@ struct GroupGuard {
 }
 impl GroupGuard {
     fn kill(&self) {
+        #[cfg(unix)]
         // SAFETY: negative PID targets the owned process group created via setpgid(0, 0).
         unsafe {
             libc::kill(-(self.pid as i32), libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &self.pid.to_string()])
+                .status();
         }
     }
     fn disarm(&mut self) {
@@ -252,7 +260,9 @@ fn run_python_with_timeout(
             .unwrap_or(0)
     ));
     let mut builder = fs::DirBuilder::new();
-    builder.recursive(false).mode(0o700);
+    builder.recursive(false);
+    #[cfg(unix)]
+    builder.mode(0o700);
     builder
         .create(&raw_stage)
         .map_err(|_| "Cannot create Code Mode staging directory.")?;
@@ -263,10 +273,11 @@ fn run_python_with_timeout(
     let stage_str = stage.to_str().ok_or("Invalid staging path.")?;
 
     let write_private = |path: &Path, body: &str| -> Result<(), String> {
-        let mut f = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut f = opts
             .open(path)
             .map_err(|_| "Cannot create Code Mode staging file.")?;
         f.write_all(body.as_bytes())

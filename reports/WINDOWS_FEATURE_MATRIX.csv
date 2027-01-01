@@ -1,0 +1,20 @@
+feature_id,category,feature,macos_source,windows_strategy,priority,implementation_status,verification_status
+WIN-01,Core,Cross-platform Rust core (mars-core),src/lib.rs;src/main.rs,Shared Rust binary compiled for x86_64-pc-windows-msvc & aarch64-pc-windows-msvc,P0,In progress,Pending Windows CI
+WIN-02,Core,Platform abstraction layer (fs/process/paths/credentials),src/platform/mod.rs,src/platform/{mod,fs,process,paths}.rs with #[cfg(windows)] & #[cfg(unix)],P0,In progress,Pending Windows CI
+WIN-03,Storage,Encrypted SQLCipher vault & migrations,src/store.rs;src/store/vault.rs,Shared rusqlite bundled-sqlcipher + Windows DPAPI/CredMan vault key,P0,Implemented (shared),Pending Windows CI
+WIN-04,Security,Workspace containment (junctions/reparse/UNC/reserved names),src/policy.rs;src/workspace/,src/platform/fs.rs Windows path & reparse-point guards,P0,In progress,Pending Windows CI
+WIN-05,Security,Windows DPAPI + Credential Manager secure storage,macos/Features/providers.swift,windows/Mars.App/Services/WindowsCredentialStore.cs (DPAPI + CredMan),P0,In progress,Pending Windows CI
+WIN-06,IPC,Frontend-backend JSON/CLI protocol client,macos/Features/runner.swift,windows/Mars.App/Services/MarsBackendClient.cs (stdio/JSON streaming + cancellation),P0,In progress,Pending Windows CI
+WIN-07,UI,Native WinUI 3 shell & navigation sidebar,macos/Features/workspace.swift,windows/Mars.App/MainWindow.xaml + NavigationView (expanded/collapsed),P0,In progress,Pending physical Windows
+WIN-08,Chat,Welcome screen & composer (Enter/Shift+Enter/attachments/repo),macos/Features/composer.swift,windows/Mars.App/Views/ChatView.xaml + ComposerControl,P0,In progress,Pending physical Windows
+WIN-09,Chat,Streaming conversation rendering & Markdown/code blocks,macos/Features/workspace.swift,windows/Mars.App/Views/ChatView.xaml + virtualized ListView,P0,In progress,Pending physical Windows
+WIN-10,Providers,Cloud provider catalog & OAuth/API key routing,src/provider/*.rs,Shared Rust provider engine + windows/Mars.App/Views/ProvidersView.xaml,P0,Implemented (shared),Pending Windows CI
+WIN-11,Accounts,Firebase Auth (Google/GitHub/Local) & AES-256-GCM Cloud Sync,src/sync.rs;macos/Features/cloudsync.swift,Shared Rust outbox + windows/Mars.App/Services/FirebaseAuthService.cs & CloudSyncService.cs,P0,In progress,Pending physical Windows
+WIN-12,Agent,Marsian agent runtime & tool approvals,src/agent/*.rs;src/subagent.rs,Shared Rust runtime + windows/Mars.App/Views/MarsianView.xaml,P0,In progress,Pending Windows CI
+WIN-13,Workspace,Projects, Git status/diff/worktrees & LSP,src/git_actions.rs;src/lsp.rs;src/workspace/*.rs,Shared Rust Git/LSP + windows/Mars.App/Views/ProjectsView.xaml,P0,In progress,Pending Windows CI
+WIN-14,Terminal,Native Windows ConPTY interactive terminal,macos/Features/terminal.swift,windows/Mars.App/Services/ConPtyTerminalService.cs + TerminalView.xaml,P0,In progress,Pending physical Windows
+WIN-15,Inference,Local GGUF inference & GPU/CPU hardware detection,src/local/*.rs,Shared Rust local engine + Windows CPU/CUDA/Vulkan hardware detection,P1,In progress,Pending Windows hardware
+WIN-16,Library,Memory, Files, PDF/OCR & MCP/Plugins,src/memory_engine.rs;src/mcp/*.rs;src/plugins.rs,Shared Rust + Windows.Media.Ocr/Windows.Data.Pdf + Library views,P1,In progress,Pending Windows CI
+WIN-17,Settings,Complete Settings & Fluent monochromatic design system,macos/Features/settings.swift,windows/Mars.App/Views/SettingsView.xaml + ThemeDictionaries,P1,In progress,Pending physical Windows
+WIN-18,Updates,Native Windows update engine & sidebar indicator,macos/Features/updater.swift,windows/Mars.App/Services/WindowsUpdateService.cs + UpdatePopover + WinGet detection,P0,In progress,Pending Windows CI
+WIN-19,Packaging,Windows MSIX/Installer, WinGet manifest & release CI,.github/workflows/release.yml,scripts/windows-*.ps1 + .github/workflows/windows-ci.yml + packaging/winget/,P0,In progress,Pending Windows signing cert

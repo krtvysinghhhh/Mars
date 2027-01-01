@@ -1,0 +1,11 @@
+{
+  "version": "0.3.0",
+  "buildNumber": 300,
+  "architecture": "x64",
+  "minimumWindowsVersion": "10.0.19041.0",
+  "downloadUrl": "https://github.com/krtvysinghhhh/Mars/releases/download/v0.3.0/Mars-0.3.0-win-x64.zip",
+  "lengthBytes": 0,
+  "sha256": "",
+  "releaseNotes": "Mars Windows initial foundation release metadata.",
+  "channel": "development"
+}

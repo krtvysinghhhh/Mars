@@ -530,6 +530,7 @@ impl Store {
 
 #[test]
 fn live_journal_is_private_and_uncommitted_writes_roll_back() {
+    #[cfg(unix)]
     use std::os::unix::fs::DirBuilderExt;
     let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
         "mars-check-{}-{}",
