@@ -1,0 +1,12 @@
+{
+  "os": "Linux",
+  "arch": "x86_64",
+  "rows": 100000,
+  "transcript_bytes": 26566874,
+  "peak_rss_bytes": {
+    "migration_search": 5210112,
+    "search": 5283840,
+    "page": 4235264,
+    "export": 6193152
+  }
+}

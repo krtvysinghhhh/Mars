@@ -1,0 +1,4 @@
+BEGIN IMMEDIATE;
+ALTER TABLE draft ADD COLUMN turn_id INTEGER;
+PRAGMA user_version=4;
+COMMIT;

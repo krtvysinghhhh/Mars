@@ -1,0 +1,46 @@
+{
+  "os": "Linux",
+  "arch": "x86_64",
+  "messages": 100000,
+  "vault_bytes": 34365440,
+  "results": {
+    "migration": {
+      "runs": 1,
+      "peak_rss_bytes": 14327808,
+      "median_ms": 10803.638,
+      "maximum_ms": 10803.638
+    },
+    "search": {
+      "runs": 30,
+      "peak_rss_bytes": 8577024,
+      "median_ms": 20.953,
+      "maximum_ms": 32.318,
+      "p95_ms": 24.185
+    },
+    "history": {
+      "runs": 30,
+      "peak_rss_bytes": 7524352,
+      "median_ms": 9.83,
+      "maximum_ms": 14.921,
+      "p95_ms": 14.202
+    },
+    "backup": {
+      "runs": 1,
+      "peak_rss_bytes": 14266368,
+      "median_ms": 11622.61,
+      "maximum_ms": 11622.61
+    },
+    "restore": {
+      "runs": 1,
+      "peak_rss_bytes": 14217216,
+      "median_ms": 10983.45,
+      "maximum_ms": 10983.45
+    },
+    "verify": {
+      "runs": 1,
+      "peak_rss_bytes": 9543680,
+      "median_ms": 723.081,
+      "maximum_ms": 723.081
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "platform": "x86_64",
+  "model_sha256": "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d",
+  "model_bytes": 1185376,
+  "runs": [
+    {
+      "wall_ms": 611.23,
+      "client_bytes": 2260992,
+      "worker_bytes": 36810752,
+      "combined_bytes": 39071744,
+      "timing": [
+        "llama_perf_context_print:        load time =     159.29 ms",
+        "llama_perf_context_print: prompt eval time =       0.82 ms /     5 tokens (    0.16 ms per token,  6090.13 tokens per second)",
+        "llama_perf_context_print:        eval time =     309.73 ms /   255 runs   (    1.21 ms per token,   823.31 tokens per second)"
+      ]
+    },
+    {
+      "wall_ms": 1228.97,
+      "client_bytes": 2232320,
+      "worker_bytes": 36896768,
+      "combined_bytes": 39129088,
+      "timing": [
+        "llama_perf_context_print:        load time =     111.79 ms",
+        "llama_perf_context_print: prompt eval time =       5.18 ms /     5 tokens (    1.04 ms per token,   965.44 tokens per second)",
+        "llama_perf_context_print:        eval time =     896.83 ms /   255 runs   (    3.52 ms per token,   284.33 tokens per second)"
+      ]
+    },
+    {
+      "wall_ms": 515.46,
+      "client_bytes": 2236416,
+      "worker_bytes": 36958208,
+      "combined_bytes": 39194624,
+      "timing": [
+        "llama_perf_context_print:        load time =     181.58 ms",
+        "llama_perf_context_print: prompt eval time =       0.64 ms /     5 tokens (    0.13 ms per token,  7763.98 tokens per second)",
+        "llama_perf_context_print:        eval time =     160.84 ms /   255 runs   (    0.63 ms per token,  1585.40 tokens per second)"
+      ]
+    }
+  ]
+}

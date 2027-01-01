@@ -1,0 +1,57 @@
+{
+  "os": "Linux",
+  "architecture": "x86_64",
+  "backend_requested": "cpu",
+  "physical_bytes": 10451402752,
+  "model_sha256": "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d",
+  "model_bytes": 1185376,
+  "plan": {
+    "architecture": "llama",
+    "context": 2048,
+    "estimate": 539367008,
+    "file_type": null,
+    "kv_bytes": 1310720
+  },
+  "runs": [
+    {
+      "first_output_ms": 115.023,
+      "wall_ms": 206.049,
+      "prompt_tokens": 5,
+      "prompt_tps": 3172.59,
+      "decode_steps": 255,
+      "decode_tps": 3448.18
+    },
+    {
+      "first_output_ms": 103.017,
+      "wall_ms": 190.026,
+      "prompt_tokens": 5,
+      "prompt_tps": 6134.97,
+      "decode_steps": 255,
+      "decode_tps": 3594.99
+    },
+    {
+      "first_output_ms": 35.49,
+      "wall_ms": 128.85,
+      "prompt_tokens": 5,
+      "prompt_tps": 3465.0,
+      "decode_steps": 255,
+      "decode_tps": 3356.32
+    },
+    {
+      "first_output_ms": 30.948,
+      "wall_ms": 111.208,
+      "prompt_tokens": 5,
+      "prompt_tps": 6887.05,
+      "decode_steps": 255,
+      "decode_tps": 3890.69
+    },
+    {
+      "first_output_ms": 42.928,
+      "wall_ms": 125.82,
+      "prompt_tokens": 5,
+      "prompt_tps": 4201.68,
+      "decode_steps": 255,
+      "decode_tps": 3692.17
+    }
+  ]
+}
