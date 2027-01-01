@@ -281,24 +281,6 @@ struct EmbeddedBrowserSheet: View {
     }
 }
 
-/// Interactive macOS region SnapShot (`screencapture -i -c`) -> PNG data.
-enum ScreenSnapShotHelper {
-    @MainActor
-    static func captureRegionToClipboard() -> Data? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        proc.arguments = ["-i", "-c"]
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else { return nil }
-            return ComposerQueueStore.clipboardImagePNG()
-        } catch {
-            return nil
-        }
-    }
-}
-
 /// Frozen-Snapshot SOUL.md / MEMORY.md / USER.md Editor + Code Mode + Web Fetch + Independent /review.
 struct MemoryAndCodeModeSheet: View {
     @ObservedObject var runner: Runner
@@ -311,6 +293,7 @@ struct MemoryAndCodeModeSheet: View {
     @ViewState private var script = "import mars_tools\nprint(mars_tools.list_dir())"
     @ViewState private var fetchURL = "https://"
     @ViewState private var notice = ""
+    @ViewState private var pendingSaveKind: String? = nil
 
     private var memRoot: String {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -341,38 +324,62 @@ struct MemoryAndCodeModeSheet: View {
                         Text("USER.md").tag("user")
                         Text("SOUL.md").tag("soul")
                     }.pickerStyle(.segmented)
-                    Button("Load Snapshot") { runner.run(["memory-snapshot", memRoot]) }.disabled(runner.active)
+                    Button("Load Snapshot") {
+                        pendingSaveKind = nil
+                        notice = ""
+                        runner.run(["memory-snapshot", memRoot])
+                    }.disabled(runner.active)
                 }
                 TextEditor(text: $memBody).font(.system(.caption, design: .monospaced)).frame(height: 110)
                 HStack {
                     Button("Save File") {
+                        pendingSaveKind = memKind
+                        notice = "Saving \(memKind.uppercased()).md…"
                         runner.run(["memory-save", memRoot, memKind], input: memBody)
-                        notice = "Saved \(memKind).md"
                     }.buttonStyle(.borderedProminent).disabled(runner.active)
                     Button("Curate Stale Skills") {
+                        pendingSaveKind = nil
+                        notice = ""
                         let skillsDir = memRoot.replacingOccurrences(of: "/memories", with: "/skills")
                         runner.run(["skills-curate", skillsDir])
                     }.disabled(runner.active)
                 }
             } else if tab == 1 {
-                Text("Run a bounded Python 3 script with `mars_tools` confined to your workspace (30s timeout, 50 KiB cap).")
+                Text("Run a sandboxed, read-only Python 3 script confined to your selected project workspace (no network, 30s timeout, 50 KiB cap).")
                     .font(.caption).foregroundColor(.secondary)
+                HStack(spacing: 6) {
+                    Image(systemName: workspace.isEmpty ? "exclamationmark.triangle" : "folder")
+                        .foregroundColor(workspace.isEmpty ? DesignTokens.warning : DesignTokens.secondaryText)
+                    Text(workspace.isEmpty ? "No project workspace selected. Choose a project folder in Chat or Marsian first." : workspace)
+                        .font(.caption)
+                        .foregroundColor(workspace.isEmpty ? DesignTokens.warning : DesignTokens.secondaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 TextEditor(text: $script).font(.system(.caption, design: .monospaced)).frame(height: 120)
                 Button("Run Code Mode Script") {
-                    runner.run(["codemode", workspace.isEmpty ? NSHomeDirectory() : workspace], input: script)
-                }.buttonStyle(.borderedProminent).disabled(script.isEmpty || runner.active)
+                    pendingSaveKind = nil
+                    notice = ""
+                    runner.run(["codemode", workspace], input: script)
+                }.buttonStyle(.borderedProminent).disabled(workspace.isEmpty || script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || runner.active)
             } else {
                 Text("Fetch a public HTTPS URL through Mars's SSRF-safe PublicDns client and strip HTML to plain text.")
                     .font(.caption).foregroundColor(.secondary)
                 HStack {
                     TextField("https://example.com/docs", text: $fetchURL).textFieldStyle(.roundedBorder)
                     Button("Fetch") {
+                        pendingSaveKind = nil
+                        notice = ""
                         runner.run(["web-fetch", fetchURL])
                     }.buttonStyle(.borderedProminent).disabled(fetchURL.count < 9 || runner.active)
                 }
             }
 
-            if !notice.isEmpty { Text(notice).font(.caption).foregroundColor(.secondary) }
+            if !runner.errorText.isEmpty {
+                Text(runner.errorText).font(.caption).foregroundColor(DesignTokens.error)
+            } else if !notice.isEmpty {
+                Text(notice).font(.caption).foregroundColor(.secondary)
+            }
             if !runner.output.isEmpty {
                 ScrollView {
                     Text(verbatim: runner.output).font(.system(.caption, design: .monospaced))
@@ -388,5 +395,14 @@ struct MemoryAndCodeModeSheet: View {
         }
         .padding(20)
         .frame(width: 600)
+        .onChange(of: runner.runSerial) { _ in
+            guard !runner.active, let savedKind = pendingSaveKind else { return }
+            pendingSaveKind = nil
+            if runner.errorText.isEmpty {
+                notice = "Saved \(savedKind.uppercased()).md."
+            } else {
+                notice = ""
+            }
+        }
     }
 }
