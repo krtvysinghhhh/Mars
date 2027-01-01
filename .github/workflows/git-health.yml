@@ -1,0 +1,30 @@
+name: Git health audit
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository metadata
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch remote branch refs
+        run: |
+          git config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
+          git fetch --no-tags --prune origin
+          git remote set-head origin -a || true
+      - name: Run read-only Git health audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/git_health.py --ci --strict
