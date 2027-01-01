@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<link rel="manifest" href="/manifest.json" />
+<title>Mars Companion</title>
+<style>
+  :root { --bg:#0e0f12; --surface:#16181d; --border:#272a33; --fg:#f2f3f5; --muted:#9aa0ad; --accent:#e86a42; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f8f9fb; --surface:#ffffff; --border:#dfe3eb; --fg:#14161a; --muted:#5c6370; --accent:#d1532d; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:12px 16px; border-bottom:1px solid var(--border); background:var(--surface); }
+  header h1 { margin:0; font-size:15px; font-weight:600; letter-spacing:-0.01em; }
+  .pill { font-size:12px; color:var(--muted); border:1px solid var(--border); border-radius:999px; padding:3px 10px; }
+  main { max-width:860px; margin:0 auto; padding:16px; display:grid; gap:14px; }
+  .panel { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px; }
+  label { display:block; font-size:12px; color:var(--muted); margin-bottom:6px; }
+  input, textarea, select { width:100%; padding:10px 12px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--fg); font:inherit; }
+  button { padding:9px 14px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--fg); font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button:disabled { opacity:0.5; cursor:not-allowed; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  #events { min-height:200px; max-height:420px; overflow:auto; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; white-space:pre-wrap; padding:10px; border-radius:8px; background:var(--bg); border:1px solid var(--border); }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mars Companion</h1>
+  <span id="status-pill" class="pill">Unpaired</span>
+</header>
+<main>
+  <section id="pair-panel" class="panel" aria-label="Pair with Mars host">
+    <label for="pair-code">One-time pairing code (XXXX-XXXX)</label>
+    <div class="row">
+      <input id="pair-code" placeholder="ABCD-EFGH" autocomplete="one-time-code" style="flex:1" />
+      <select id="pair-role" style="width:140px"><option value="operator">Operator</option><option value="guest">Guest (read-only)</option></select>
+      <button id="pair-btn" class="primary">Pair</button>
+    </div>
+    <p id="pair-err" style="color:#e5534b;font-size:12px;margin:8px 0 0"></p>
+  </section>
+
+  <section id="work-panel" class="panel hidden" aria-label="Marsian remote workspace">
+    <div class="row" style="margin-bottom:10px">
+      <input id="project-id" value="default" aria-label="Project ID" style="flex:1" />
+      <input id="session-id" value="remote-1" aria-label="Thread ID" style="flex:1" />
+      <button id="reconnect-btn">Reconnect</button>
+      <button id="cancel-btn">Stop</button>
+    </div>
+    <div id="events" role="log" aria-live="polite"></div>
+    <div id="approval-bar" class="row hidden" style="margin-top:10px">
+      <span id="approval-text" style="flex:1;font-size:13px"></span>
+      <button id="approve-btn" class="primary">Approve</button>
+      <button id="deny-btn">Decline</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <textarea id="prompt" rows="2" placeholder="Message Marsian (Cmd/Ctrl+Enter to send)" style="flex:1"></textarea>
+      <button id="send-btn" class="primary">Send</button>
+    </div>
+  </section>
+</main>
+<script>
+const state = { token: null, role: 'operator', seq: 0, requestId: null, pendingCall: null };
+const $ = (id) => document.getElementById(id);
+
+async function api(path, method = 'GET', body = null) {
+  const headers = { 'Content-Type': 'application/json', 'X-Mars-Protocol': '1' };
+  if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : null });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+$('pair-btn').onclick = async () => {
+  $('pair-err').textContent = '';
+  try {
+    const data = await api('/pair', 'POST', {
+      code: $('pair-code').value,
+      role: $('pair-role').value,
+      thumbprint: 'web-' + navigator.platform,
+      jti: 'pair-' + Date.now()
+    });
+    state.token = data.token;
+    state.role = data.role || 'operator';
+    $('status-pill').textContent = state.role === 'guest' ? 'Connected (Guest · Read-only)' : 'Connected';
+    $('pair-panel').classList.add('hidden');
+    $('work-panel').classList.remove('hidden');
+    if (state.role === 'guest') {
+      $('send-btn').disabled = true;
+      $('cancel-btn').disabled = true;
+    }
+    await pollEvents();
+  } catch (e) {
+    $('pair-err').textContent = e.message;
+  }
+};
+
+async function pollEvents() {
+  if (!state.token) return;
+  const p = encodeURIComponent($('project-id').value);
+  const s = encodeURIComponent($('session-id').value);
+  const res = await api(`/v1/host/events?project=${p}&session=${s}&since=${state.seq}`);
+  for (const ev of (res.events || [])) {
+    state.seq = Math.max(state.seq, ev.seq);
+    $('events').textContent += `[#${ev.seq} ${ev.kind}] ${JSON.stringify(ev.payload)}\n`;
+    if (ev.kind === 'approval_requested' && state.role !== 'guest') {
+      state.pendingCall = ev.payload.call_id;
+      $('approval-text').textContent = `Approval requested: ${ev.payload.call_id}`;
+      $('approval-bar').classList.remove('hidden');
+    }
+  }
+}
+
+$('send-btn').onclick = async () => {
+  const text = $('prompt').value.trim();
+  if (!text) return;
+  state.requestId = 'web-' + Date.now();
+  await api('/v1/host/runs', 'POST', {
+    request_id: state.requestId,
+    project_id: $('project-id').value,
+    session_id: $('session-id').value,
+    prompt: text
+  });
+  $('prompt').value = '';
+  await pollEvents();
+};
+
+$('cancel-btn').onclick = async () => {
+  if (!state.requestId) return;
+  await api('/v1/host/cancel', 'POST', { request_id: state.requestId });
+  await pollEvents();
+};
+
+$('approve-btn').onclick = async () => {
+  if (!state.pendingCall || !state.requestId) return;
+  await api('/v1/host/approvals', 'POST', { request_id: state.requestId, call_id: state.pendingCall, allow: true });
+  $('approval-bar').classList.add('hidden');
+  await pollEvents();
+};
+
+$('deny-btn').onclick = async () => {
+  if (!state.pendingCall || !state.requestId) return;
+  await api('/v1/host/approvals', 'POST', { request_id: state.requestId, call_id: state.pendingCall, allow: false });
+  $('approval-bar').classList.add('hidden');
+  await pollEvents();
+};
+
+$('reconnect-btn').onclick = pollEvents;
+$('prompt').addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') $('send-btn').click();
+});
+</script>
+</body>
+</html>

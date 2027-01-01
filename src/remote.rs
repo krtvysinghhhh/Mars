@@ -45,8 +45,7 @@ pub fn dpop_replay_key(thumbprint: &str, jti: &str) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Build a Tailscale Serve or Cloudflare Quick Tunnel command plan for exposing
-/// a local Mars API/companion port safely without manual router port forwarding.
+/// Build a Tailscale Serve, Cloudflare Quick Tunnel, SSH, or Relay command plan.
 pub fn tunnel_plan(provider: &str, port: u16) -> Result<Value, String> {
     if port < 1024 {
         return Err("Tunnel target port must be >= 1024.".into());
@@ -65,8 +64,74 @@ pub fn tunnel_plan(provider: &str, port: u16) -> Result<Value, String> {
             "args": ["tunnel", "--no-autoupdate", "--url", &format!("http://127.0.0.1:{port}")],
             "note": "Creates an ephemeral HTTPS tunnel; require DPoP/pairing auth before sharing.",
         })),
-        _ => Err("Unsupported tunnel provider. Choose 'tailscale' or 'cloudflare'.".into()),
+        "ssh" => Ok(json!({
+            "provider": "ssh",
+            "binary": "ssh",
+            "args": ["-N", "-L", &format!("{port}:127.0.0.1:{port}"), "<user>@<host>"],
+            "note": "Forwards the remote Mars host port locally over SSH without public exposure.",
+        })),
+        "relay" => Ok(json!({
+            "provider": "relay",
+            "binary": "mars-core",
+            "args": ["remote-serve", &port.to_string(), "<pairing-code>"],
+            "note": "Self-hosted relay bridge using authenticated bearer + DPoP replay checks.",
+        })),
+        _ => Err(
+            "Unsupported tunnel provider. Choose 'tailscale', 'cloudflare', 'ssh', or 'relay'."
+                .into(),
+        ),
     }
+}
+
+/// Generate an expiring LAN/QR pairing URI with bounded TTL (60–900 seconds).
+pub fn expiring_pair_link(
+    host_url: &str,
+    code: &str,
+    ttl_secs: u64,
+    now_secs: u64,
+) -> Result<Value, String> {
+    let norm = normalize_pairing_code(code).ok_or("Invalid 8-character pairing code.")?;
+    if !host_url.starts_with("http://") && !host_url.starts_with("https://") {
+        return Err("Host URL must use http:// or https://.".into());
+    }
+    let clamped_ttl = ttl_secs.clamp(60, 900);
+    let expires_at = now_secs.saturating_add(clamped_ttl);
+    Ok(json!({
+        "uri": format!("mars://pair?host={host_url}&code={norm}&exp={expires_at}"),
+        "code": norm,
+        "expires_at": expires_at,
+        "ttl_seconds": clamped_ttl,
+    }))
+}
+
+/// Preview which workspace files and state can safely move during conversation handoff
+/// between hosts, excluding secrets, private keys, and build artifacts.
+pub fn preview_handoff(source_env: &str, target_env: &str, files: &[&str]) -> Value {
+    let mut movable = Vec::new();
+    let mut excluded = Vec::new();
+    for f in files {
+        let lower = f.to_ascii_lowercase();
+        if lower.contains(".env")
+            || lower.ends_with(".pem")
+            || lower.ends_with(".key")
+            || lower.contains("id_rsa")
+            || lower.contains("target/")
+            || lower.contains("node_modules/")
+            || lower.contains(".git/")
+        {
+            excluded.push(*f);
+        } else {
+            movable.push(*f);
+        }
+    }
+    json!({
+        "source_env": source_env,
+        "target_env": target_env,
+        "movable_files": movable,
+        "excluded_files": excluded,
+        "preserves_transcript": true,
+        "preserves_secrets": false,
+    })
 }
 
 #[cfg(test)]

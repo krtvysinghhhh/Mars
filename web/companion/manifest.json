@@ -1,0 +1,9 @@
+{
+  "name": "Mars Companion",
+  "short_name": "Mars",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0e0f12",
+  "theme_color": "#0e0f12",
+  "description": "Original Mars companion web client for paired Mac hosts."
+}
