@@ -36,6 +36,20 @@ jobs:
       - name: Cache Cargo registry & target
         uses: Swatinem/rust-cache@v2
 
+      - name: Configure OpenSSL for SQLCipher (Windows x64)
+        shell: pwsh
+        run: |
+          $candidates = @("C:\Program Files\OpenSSL", "C:\Program Files\OpenSSL-Win64", "C:\OpenSSL-Win64")
+          $found = $candidates | Where-Object { Test-Path (Join-Path $_ "include\openssl\ssl.h") } | Select-Object -First 1
+          if (-not $found) {
+            choco install openssl --no-progress -y
+            $found = $candidates | Where-Object { Test-Path (Join-Path $_ "include\openssl\ssl.h") } | Select-Object -First 1
+          }
+          if (-not $found) { throw "OpenSSL headers not found on Windows runner" }
+          "OPENSSL_DIR=$found" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OPENSSL_NO_VENDOR=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Configured OPENSSL_DIR=$found"
+
       - name: Rust formatting
         run: cargo fmt --check
 
