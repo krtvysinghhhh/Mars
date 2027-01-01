@@ -61,8 +61,15 @@ final class ThreadSnoozeStore: ObservableObject {
         }
     }
 
+    @Published var presetsHours: [Double] = [1, 4, 24]
+
     func snooze(_ sessionId: String, hours: Double) {
         snoozedUntil[sessionId] = Date().addingTimeInterval(hours * 3600)
+        persist()
+    }
+
+    func snoozeIndefinitely(_ sessionId: String) {
+        snoozedUntil[sessionId] = Date.distantFuture
         persist()
     }
 
@@ -73,7 +80,7 @@ final class ThreadSnoozeStore: ObservableObject {
 
     func isSnoozed(_ sessionId: String) -> Bool {
         guard let until = snoozedUntil[sessionId] else { return false }
-        if until <= Date() {
+        if until != Date.distantFuture && until <= Date() {
             snoozedUntil.removeValue(forKey: sessionId)
             persist()
             return false
@@ -83,6 +90,66 @@ final class ThreadSnoozeStore: ObservableObject {
 
     private func persist() {
         if let data = try? JSONEncoder().encode(snoozedUntil) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}
+
+/// Persists named sidebar groups, manual thread ordering, and durable per-thread goals.
+@MainActor
+final class ThreadOrganizationStore: ObservableObject {
+    static let shared = ThreadOrganizationStore()
+    @Published private(set) var groups: [String] = ["Working"]
+    @Published private(set) var threadGroup: [String: String] = [:]
+    @Published private(set) var threadGoal: [String: String] = [:]
+    @Published private(set) var manualOrder: [String] = []
+    private let key = "mars.threads.org.v1"
+
+    private struct Snapshot: Codable {
+        var groups: [String]
+        var threadGroup: [String: String]
+        var threadGoal: [String: String]
+        var manualOrder: [String]
+    }
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: key),
+           let snap = try? JSONDecoder().decode(Snapshot.self, from: data) {
+            groups = snap.groups.isEmpty ? ["Working"] : snap.groups
+            threadGroup = snap.threadGroup
+            threadGoal = snap.threadGoal
+            manualOrder = snap.manualOrder
+        }
+    }
+
+    func addGroup(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !groups.contains(trimmed) else { return }
+        groups.append(trimmed)
+        save()
+    }
+
+    func assign(_ sessionId: String, to group: String) {
+        if group.isEmpty { threadGroup.removeValue(forKey: sessionId) }
+        else { threadGroup[sessionId] = group }
+        save()
+    }
+
+    func setGoal(_ sessionId: String, goal: String) {
+        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { threadGoal.removeValue(forKey: sessionId) }
+        else { threadGoal[sessionId] = trimmed }
+        save()
+    }
+
+    func setOrder(_ ids: [String]) {
+        manualOrder = ids
+        save()
+    }
+
+    private func save() {
+        let snap = Snapshot(groups: groups, threadGroup: threadGroup, threadGoal: threadGoal, manualOrder: manualOrder)
+        if let data = try? JSONEncoder().encode(snap) {
             UserDefaults.standard.set(data, forKey: key)
         }
     }

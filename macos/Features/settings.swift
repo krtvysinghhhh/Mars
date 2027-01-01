@@ -23,6 +23,8 @@ struct AdvancedPreferences: View {
     @AppStorage("mars.context.margin") var margin = 5
     @AppStorage("mars.context.output") var output = 2048
     @AppStorage("mars.context.excerpts") var excerpts = false
+    @AppStorage("mars.otel.enabled") var otelEnabled = false
+    @AppStorage("mars.settings.scope") var activeScope = "host"
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Context & token budgets").font(.headline)
@@ -31,6 +33,48 @@ struct AdvancedPreferences: View {
             Toggle("Include a short relevant excerpt if shared history is shortened", isOn: $excerpts)
             Text("Applies to models with advertised context limits. Original messages stay in your encrypted vault.")
                 .font(.caption).foregroundColor(DesignTokens.secondaryText)
+            Divider()
+            Text("Inherited settings & telemetry").font(.headline)
+            Picker("Default override scope", selection: $activeScope) {
+                Text("Host").tag("host")
+                Text("Project").tag("project")
+                Text("Thread").tag("thread")
+            }.pickerStyle(.segmented).frame(maxWidth: 280)
+            Text("Precedence: Managed Policy > Thread > Project > Host. Managed policies are enforced by the host.")
+                .font(.caption).foregroundColor(DesignTokens.secondaryText)
+            Toggle("Opt-in OpenTelemetry trace export (metadata only, never prompts or secrets)", isOn: $otelEnabled)
+        }
+    }
+}
+
+struct RemoteHostConnectionsSection: View {
+    @ObservedObject var runner: Runner
+    @ViewState private var transport = "tailscale"
+    @ViewState private var port = "18420"
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Remote companion & external ACP runtimes").font(.headline)
+            Text("Pair the original Mars Web Companion or remote hosts over loopback, Tailscale, SSH, or self-hosted relay.")
+                .font(.callout).foregroundColor(DesignTokens.secondaryText)
+            HStack(spacing: 8) {
+                Picker("Route", selection: $transport) {
+                    Text("Tailscale").tag("tailscale")
+                    Text("SSH").tag("ssh")
+                    Text("Relay").tag("relay")
+                }.frame(width: 150)
+                TextField("Port", text: $port).textFieldStyle(.roundedBorder).frame(width: 80)
+                Button("New pairing code") { runner.run(["remote-pair"]) }.disabled(runner.active)
+                Button("Show route plan") { runner.run(["remote-tunnel", transport, port]) }.disabled(runner.active)
+                Button("Detect ACP runtimes") { runner.run(["harness-detect"]) }.disabled(runner.active)
+            }
+            if !runner.output.isEmpty {
+                Text(verbatim: runner.output)
+                    .font(DesignTokens.mono)
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .obsidianPanel(DesignTokens.well)
+            }
         }
     }
 }
@@ -124,7 +168,12 @@ struct SettingsView: View {
                 Divider()
                 AccountSettings()
             }
-        case "Connections": ProviderEditor(runner: runner, provider: $settingsProvider)
+        case "Connections":
+            VStack(alignment: .leading, spacing: 20) {
+                ProviderEditor(runner: runner, provider: $settingsProvider)
+                Divider()
+                RemoteHostConnectionsSection(runner: runner)
+            }
         case "Models":
             VStack(alignment: .leading, spacing: 20) {
                 ChatModelSettings(home: home)

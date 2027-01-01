@@ -98,6 +98,8 @@ struct GitActionsSheet: View {
             HStack(spacing: 8) {
                 Button("Status") { runner.run(["git-status", workspace]) }.disabled(workspace.isEmpty || runner.active)
                 Button("Diff HEAD") { runner.run(["git-diff", workspace]) }.disabled(workspace.isEmpty || runner.active)
+                Button("Worktrees") { runner.run(["worktree-cleanup-preview", workspace]) }.disabled(workspace.isEmpty || runner.active)
+                Button("Multi-repo") { runner.run(["multi-repo-inspect", workspace]) }.disabled(workspace.isEmpty || runner.active)
                 Button("Split Diff…") { showSplitDiff = true }
                     .disabled(parsedDiffText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Spacer()
