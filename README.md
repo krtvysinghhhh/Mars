@@ -1,81 +1,100 @@
 <p align="center">
-  <img src="assets/brand/mars-logo-master.png" alt="Mars app icon" width="112" height="112">
+  <img src="assets/brand/mars-logo.svg" width="124" height="124" alt="Mars">
 </p>
 
 <h1 align="center">Mars</h1>
 
 <p align="center">
-  A native macOS workspace for local models, cloud chat and coding on Apple silicon.
+  <a href="https://github.com/krtvysinghhhh/Mars/tree/v0.3.1"><img src="assets/brand/version.svg" height="32" alt="Mars v0.3.1 source"></a>&nbsp;
+  <a href="#install"><img src="assets/brand/platform.svg" height="32" alt="Requires macOS 13 or later on Apple silicon"></a>
 </p>
 
-Mars keeps conversations, files and reusable instructions together by project.
-Run a model on your Mac or choose a cloud provider for a conversation. When
-working on code, you can attach selected context, inspect a proposed change
-and review the diff before it reaches your project.
+<p align="center">
+  A native Mac app for chatting with AI and working on code.
+  <br>
+  Run models on your Mac or connect a cloud provider.
+</p>
 
-## Install from source
+<p align="center">
+  <a href="#install">Install</a> &nbsp;·&nbsp;
+  <a href="#connect-a-model">Connect a model</a> &nbsp;·&nbsp;
+  <a href="#code-with-marsian">Marsian</a> &nbsp;·&nbsp;
+  <a href="#privacy-and-backups">Privacy</a> &nbsp;·&nbsp;
+  <a href="#development">Development</a>
+</p>
 
-On Apple silicon with macOS 13 or later, install Xcode, Rust with Cargo,
-and Python 3 with SQLite FTS5. From the root of this checkout run
+## Install
+
+Mars runs on **Apple silicon Macs with macOS 13 Ventura or later**. Check
+[GitHub Releases](https://github.com/krtvysinghhhh/Mars/releases) for packaged
+builds and release notes.
+
+### Build from source
+
+Install Xcode and its command line tools, Rust with Cargo, and Python 3.11+
+with SQLite FTS5 support. To build the current development version, run
 
 ```sh
+git clone https://github.com/krtvysinghhhh/Mars.git
+cd Mars
 sh scripts/mac.sh
 open target/Mars.app
 ```
 
-The build uses Sparkle and may download dependencies. To install under
-`~/Applications`, quit Mars and run `bash scripts/install.sh`. See the
-[release guide](docs/releasing.md) for packaged builds.
+The first build downloads dependencies, including Sparkle. To install the app
+in `~/Applications`, quit Mars and run `bash scripts/install.sh`. The installer
+keeps a backup of your previous installation.
 
-## First conversation
+## Connect a model
 
-| To use | Start here |
+| Model source | Getting started |
 | --- | --- |
-| A local server | Start your model in Ollama, LM Studio or a compatible local server. Open Chat, select the matching connection and choose a loaded model. |
-| A GGUF file | Open **Models → Discover**, search for a model and inspect its variants. Confirm the file size and license before downloading. Select the file in **Installed** and configure a compatible local runtime. |
-| A cloud model | Open the model picker in Chat, choose a provider, save its API key and select a model. Provider charges may apply. |
+| Local server | Start a model in Ollama or LM Studio. In Chat, open the model picker and select the matching connection and model. |
+| GGUF file | Open **Models → Discover**, compare memory estimates and download a compatible variant. Select it in **Installed** and configure a local runtime. |
+| Cloud provider | Open the provider settings, choose a provider and select **Test and save** after entering your credentials. Choose a model in Chat. Provider charges may apply. |
 
-Try a short prompt such as *Explain how a Swift actor protects mutable state.*
-Press **Return** to send or **Shift–Return** for a new line. Use **Stop** to
-interrupt a response. A model appearing in the catalog only confirms discovery.
-A successful reply verifies the connection.
+Press **Return** to send a message, **Shift–Return** to add a line, or **Stop**
+to interrupt a response. Keep related conversations, files and instructions
+together in a project.
 
-## Coding with Marsian
+[Local model compatibility](docs/models.md) · [Provider setup](docs/providers.md)
 
-A typical workflow on the desktop branch starts with a question about a
-trusted folder and ends with a reviewed change.
+## Code with Marsian
 
-1. Open **Marsian**, choose a project folder and select a model with tool support.
-2. Start in **Plan** to investigate the project. Use `/files` or `/find` to locate relevant code.
-3. Put `@file:src/main.rs` on its own line to preview that file before including it.
-4. Switch to **Build** when ready to make changes. Review tool requests and inspect file diffs before approving.
-5. Use `/changes` to inspect staged and working changes. Run your tests in **Terminal**.
+Open a trusted project folder in **Marsian** and choose a model that supports
+tools. For a first task, try tracing how a message moves through Mars.
 
-Press **⌘K** in Marsian for the command palette. Use `/sessions` to find a
-conversation, `/library` to reuse a prompt or assistant, and `/compact` to
-prepare an editable summary of the loaded messages.
+1. In **Plan**, enter `@file:src/main.rs` on its own line and review the preview.
+2. Ask *Where does the app handle a cancelled request? Show me the relevant functions and suggest a regression test.*
+3. Switch to **Build** to make the change. Review tool requests and inspect the diff before approving edits.
+4. Run the test in **Terminal**. Shells run with your account permissions and remain under your control.
 
-The Git inspector is read-only. Swift inspection uses local SourceKit on one
-editor buffer. Interactive terminals run with your account permissions.
-Agent tools cannot type into those shells.
+See the [workspace guide](docs/workspace.md) for project access, file previews
+and recovery.
 
 ## Privacy and backups
 
-- Mars stores private history in a SQLCipher vault and uses macOS Keychain for credentials. Keep the corresponding vault key available when planning recovery.
-- Local inference can work offline once the model and runtime are installed. Catalog searches, downloads, cloud inference and configured remote tools use the network.
-- Review attachments, previous messages and project instructions before sending them to a cloud provider.
-- **Account exports can contain unencrypted conversation text.** Protect exported files separately. A checksum detects changes but does not encrypt the contents.
+Mars stores private conversation history in a SQLCipher vault and credentials
+in macOS Keychain. Keep the vault key available when moving to another Mac.
 
-Read the [storage guide](docs/storage.md), [backup format](docs/backup.md)
-and [security policy](SECURITY.md) before moving data between Macs.
+Local inference can run offline after setup. Model downloads, catalog searches,
+cloud requests and remote tools use the network. Review attached files and
+conversation context before sending them to a cloud provider.
+
+**Account exports can contain unencrypted conversation text.** Protect exported
+files separately from the app.
+
+[Storage](docs/storage.md) · [Backup format](docs/backup.md) · [Security policy](SECURITY.md)
 
 ## Development
 
-The [SwiftUI app](macos) calls the [Rust core](src). Run `sh scripts/verify.sh`
-for core and integration checks. Start with [development](docs/development.md),
-[architecture](docs/architecture.md) and [contributing](CONTRIBUTING.md).
+The [SwiftUI and AppKit interface](macos) launches a [Rust helper](src) for
+model requests, storage and workspace operations. Run `sh scripts/verify.sh`
+from the repository root to check the core and integration tests.
+
+[Architecture](docs/architecture.md) · [Development setup](docs/development.md) · [Contributing](CONTRIBUTING.md) · [Release guide](docs/releasing.md)
 
 ## License
 
 Mars is available under the [MIT License](LICENSE). Third-party dependencies
-and model weights remain subject to their respective licenses.
+and model weights retain their own licenses.

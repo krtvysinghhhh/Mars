@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="32" viewBox="0 0 108 32" role="img" aria-label="Mars v0.3.1">
+  <rect x=".5" y=".5" width="107" height="31" rx="15.5" fill="#202124" stroke="#424347"/>
+  <g transform="translate(15 9)" fill="none" stroke="#ff997b" stroke-width="1.5" stroke-linejoin="round">
+    <path d="M1 1h6l6 6a1 1 0 0 1 0 1.4L8.4 13A1 1 0 0 1 7 13L1 7Z"/>
+    <circle cx="4.5" cy="4.5" r=".85" fill="#ff997b" stroke="none"/>
+  </g>
+  <text x="65" y="21" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" text-anchor="middle">v0.3.1</text>
+</svg>
