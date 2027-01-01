@@ -263,18 +263,142 @@ struct ParsedEnvelope {
     image_count: usize,
 }
 
+fn validate_native_operation(
+    args: &[String],
+    image_count: usize,
+    has_limits: bool,
+    has_fallback: bool,
+) -> Result<(), String> {
+    let private = args.first().is_some_and(|s| s == "--vault");
+    let operation = args
+        .iter()
+        .find(|s| !s.starts_with("--"))
+        .map(String::as_str);
+    if image_count > 0 && !matches!(operation, Some("chat" | "ask")) {
+        return Err("Images are only supported for chat and ask".into());
+    }
+    if has_limits && !matches!(operation, Some("chat" | "ask" | "agent")) {
+        return Err("Limits are only supported for chat, ask and agent".into());
+    }
+    if has_fallback && !matches!(operation, Some("chat" | "ask")) {
+        return Err("Fallback models are only supported for chat and ask".into());
+    }
+    match operation {
+        Some("db" | "chat" | "agent" | "init" | "backup" | "restore" | "verify" | "migrate")
+            if private =>
+        {
+            Ok(())
+        }
+        Some(
+            "models" | "ask" | "download" | "preview" | "attachments" | "attachment" | "image"
+            | "document" | "gguf-select" | "local-catalog" | "gguf-plan" | "providers"
+            | "catalog-sync" | "model-registry" | "local-server-plan" | "local-server-probe"
+            | "exec-assess" | "edit-apply" | "patch-apply" | "checkpoint-capture"
+            | "checkpoint-list" | "checkpoint-diff" | "checkpoint-restore" | "worktree-list"
+            | "worktree-create" | "worktree-remove" | "skills-list" | "skills-view"
+            | "skills-create" | "rag-index" | "rag-search" | "rag-list" | "rag-delete"
+            | "api-serve" | "git-status" | "git-stage" | "git-unstage" | "git-branch-create"
+            | "git-commit" | "git-push" | "git-diff" | "repo-inspect" | "doctor" | "harness-detect"
+            | "harness-plan" | "remote-pair" | "remote-tunnel" | "gateway-manifest"
+            | "gateway-envelope" | "memory-snapshot" | "memory-save" | "skills-curate"
+            | "review-prompt" | "web-fetch" | "web-backends" | "oauth-providers" | "mcp-serve"
+            | "codemode" | "remote-serve" | "gateway-send" | "lsp-servers" | "lsp-symbols"
+            | "subagent-plan" | "hub-search" | "hub-model" | "hub-compat" | "plugin-validate"
+            | "plugin-test" | "plugin-install" | "plugin-list" | "plugin-run" | "plugin-set"
+            | "plugin-remove" | "plugin-rollback",
+        ) if !private => Ok(()),
+        _ => Err("Unsupported native operation".into()),
+    }
+}
+
+struct V2Options {
+    effort: Option<String>,
+    limits: Option<Limits>,
+    samplers: Option<mars_core::provider::registry::SamplerParams>,
+    fallback_raw: Option<String>,
+    key_count: usize,
+    image_count: usize,
+}
+
+fn parse_v2_options(args: &mut Vec<String>) -> Result<V2Options, String> {
+    let mut opts = V2Options {
+        effort: None,
+        limits: None,
+        samplers: None,
+        fallback_raw: None,
+        key_count: 1,
+        image_count: 0,
+    };
+    let mut keys_seen = false;
+    let mut images_seen = false;
+    while let Some(flag) = args.get(2).cloned() {
+        if let Some(value) = flag.strip_prefix("--effort=") {
+            if opts.effort.replace(value.to_owned()).is_some() {
+                return Err("Duplicate option".into());
+            }
+            args.remove(2);
+        } else if let Some(value) = flag.strip_prefix("--limits=") {
+            if opts.limits.is_some() {
+                return Err("Duplicate option".into());
+            }
+            opts.limits =
+                Some(Limits::parse(value).map_err(|_| "Invalid model limits".to_string())?);
+            args.remove(2);
+        } else if let Some(value) = flag.strip_prefix("--samplers=") {
+            if opts.samplers.is_some() {
+                return Err("Duplicate option".into());
+            }
+            opts.samplers = Some(
+                mars_core::provider::registry::SamplerParams::parse(value)
+                    .map_err(|_| "Invalid sampling parameters".to_string())?,
+            );
+            args.remove(2);
+        } else if let Some(value) = flag.strip_prefix("--fallback=") {
+            if opts.fallback_raw.replace(value.to_owned()).is_some() {
+                return Err("Duplicate option".into());
+            }
+            args.remove(2);
+        } else if let Some(value) = flag.strip_prefix("--keys=") {
+            if keys_seen {
+                return Err("Duplicate option".into());
+            }
+            keys_seen = true;
+            opts.key_count = value.parse().map_err(|_| "Invalid key count".to_string())?;
+            if !(1..=mars_core::provider::failover::MAX_KEY_RING).contains(&opts.key_count) {
+                return Err("Invalid key count".into());
+            }
+            args.remove(2);
+        } else if let Some(value) = flag.strip_prefix("--images=") {
+            if images_seen {
+                return Err("Duplicate option".into());
+            }
+            images_seen = true;
+            opts.image_count = value
+                .parse()
+                .map_err(|_| "Invalid image count".to_string())?;
+            if opts.image_count > 4 {
+                return Err("Too many images".into());
+            }
+            args.remove(2);
+        } else {
+            break;
+        }
+    }
+    Ok(opts)
+}
+
 fn parse_native_envelope() -> Result<ParsedEnvelope, String> {
     let mut versioned = false;
     let mut args: Vec<String> = env::args().skip(1).collect();
     let native = args == ["--native"];
-    let mut effort: Option<String> = None;
-    let mut limits: Option<Limits> = None;
-    let mut samplers: Option<mars_core::provider::registry::SamplerParams> = None;
-    let mut fallback_raw: Option<String> = None;
-    let mut key_count = 1usize;
-    let mut keys_seen = false;
-    let mut image_count = 0usize;
-    let mut images_seen = false;
+    let mut opts = V2Options {
+        effort: None,
+        limits: None,
+        samplers: None,
+        fallback_raw: None,
+        key_count: 1,
+        image_count: 0,
+    };
     let mut framed = false;
     if native {
         let n = u32::from_be_bytes(*secret::<4>()?) as usize;
@@ -291,65 +415,11 @@ fn parse_native_envelope() -> Result<ParsedEnvelope, String> {
         if args.first().is_some_and(|s| s.starts_with("mars.")) {
             let version = args[0].clone();
             if version == "mars.v2" {
-                // Contiguous options precede flags and the operation.
-                while let Some(flag) = args.get(2).cloned() {
-                    if let Some(value) = flag.strip_prefix("--effort=") {
-                        if effort.replace(value.to_owned()).is_some() {
-                            return Err("Duplicate option".into());
-                        }
-                        args.remove(2);
-                    } else if let Some(value) = flag.strip_prefix("--limits=") {
-                        if limits.is_some() {
-                            return Err("Duplicate option".into());
-                        }
-                        limits = Some(
-                            Limits::parse(value).map_err(|_| "Invalid model limits".to_string())?,
-                        );
-                        args.remove(2);
-                    } else if let Some(value) = flag.strip_prefix("--samplers=") {
-                        if samplers.is_some() {
-                            return Err("Duplicate option".into());
-                        }
-                        samplers = Some(
-                            mars_core::provider::registry::SamplerParams::parse(value)
-                                .map_err(|_| "Invalid sampling parameters".to_string())?,
-                        );
-                        args.remove(2);
-                    } else if let Some(value) = flag.strip_prefix("--fallback=") {
-                        if fallback_raw.replace(value.to_owned()).is_some() {
-                            return Err("Duplicate option".into());
-                        }
-                        args.remove(2);
-                    } else if let Some(value) = flag.strip_prefix("--keys=") {
-                        if keys_seen {
-                            return Err("Duplicate option".into());
-                        }
-                        keys_seen = true;
-                        key_count = value.parse().map_err(|_| "Invalid key count".to_string())?;
-                        if !(1..=mars_core::provider::failover::MAX_KEY_RING).contains(&key_count) {
-                            return Err("Invalid key count".into());
-                        }
-                        args.remove(2);
-                    } else if let Some(value) = flag.strip_prefix("--images=") {
-                        if images_seen {
-                            return Err("Duplicate option".into());
-                        }
-                        images_seen = true;
-                        image_count = value
-                            .parse()
-                            .map_err(|_| "Invalid image count".to_string())?;
-                        if image_count > 4 {
-                            return Err("Too many images".into());
-                        }
-                        args.remove(2);
-                    } else {
-                        break;
-                    }
-                }
+                opts = parse_v2_options(&mut args)?;
                 framed = true;
             } else if version == "mars.v1" {
                 if let Some(value) = args.get(2).and_then(|s| s.strip_prefix("--effort=")) {
-                    effort = Some(value.to_owned());
+                    opts.effort = Some(value.to_owned());
                     args.remove(2);
                 }
             } else {
@@ -364,7 +434,7 @@ fn parse_native_envelope() -> Result<ParsedEnvelope, String> {
                 rest
             };
             if rest.first().is_some_and(|s| s == "--token") {
-                if effort.is_some() && rest.get(1).is_some_and(|s| s == "models") {
+                if opts.effort.is_some() && rest.get(1).is_some_and(|s| s == "models") {
                     return Err("Unsupported reasoning option".into());
                 }
                 let route = match rest.get(1).map(String::as_str) {
@@ -376,9 +446,9 @@ fn parse_native_envelope() -> Result<ParsedEnvelope, String> {
                 if destination.is_empty() || route != Some(destination) {
                     return Err("Credential destination mismatch".into());
                 }
-            } else if !destination.is_empty() || key_count > 1 {
+            } else if !destination.is_empty() || opts.key_count > 1 {
                 return Err("Missing route credential".into());
-            } else if effort.is_some()
+            } else if opts.effort.is_some()
                 && !matches!(
                     rest.first().map(String::as_str),
                     Some("chat" | "ask" | "agent")
@@ -389,58 +459,24 @@ fn parse_native_envelope() -> Result<ParsedEnvelope, String> {
             versioned = true;
             args.drain(..2);
         }
-        let private = args.first().is_some_and(|s| s == "--vault");
-        let operation = args
-            .iter()
-            .find(|s| !s.starts_with("--"))
-            .map(String::as_str);
-        if image_count > 0 && !matches!(operation, Some("chat" | "ask")) {
-            return Err("Images are only supported for chat and ask".into());
-        }
-        if (limits.is_some() || samplers.is_some())
-            && !matches!(operation, Some("chat" | "ask" | "agent"))
-        {
-            return Err("Limits are only supported for chat, ask and agent".into());
-        }
-        if fallback_raw.is_some() && !matches!(operation, Some("chat" | "ask")) {
-            return Err("Fallback models are only supported for chat and ask".into());
-        }
-        match operation {
-            Some(
-                "db" | "chat" | "agent" | "init" | "backup" | "restore" | "verify" | "migrate",
-            ) if private => {}
-            Some(
-                "models" | "ask" | "download" | "preview" | "attachments" | "attachment" | "image"
-                | "document" | "gguf-select" | "local-catalog" | "gguf-plan" | "providers"
-                | "catalog-sync" | "model-registry" | "local-server-plan" | "local-server-probe"
-                | "exec-assess" | "edit-apply" | "patch-apply" | "checkpoint-capture"
-                | "checkpoint-list" | "checkpoint-diff" | "checkpoint-restore" | "worktree-list"
-                | "worktree-create" | "worktree-remove" | "skills-list" | "skills-view"
-                | "skills-create" | "rag-index" | "rag-search" | "rag-list" | "rag-delete"
-                | "api-serve" | "git-status" | "git-stage" | "git-unstage" | "git-branch-create"
-                | "git-commit" | "git-push" | "git-diff" | "repo-inspect" | "doctor"
-                | "harness-detect" | "harness-plan" | "remote-pair" | "remote-tunnel"
-                | "gateway-manifest" | "gateway-envelope" | "memory-snapshot" | "memory-save"
-                | "skills-curate" | "review-prompt" | "web-fetch" | "web-backends"
-                | "oauth-providers" | "mcp-serve" | "codemode" | "remote-serve" | "gateway-send"
-                | "lsp-servers" | "lsp-symbols" | "subagent-plan" | "hub-search" | "hub-model"
-                | "hub-compat" | "plugin-validate" | "plugin-test" | "plugin-install"
-                | "plugin-list" | "plugin-run" | "plugin-set" | "plugin-remove" | "plugin-rollback",
-            ) if !private => {}
-            _ => return Err("Unsupported native operation".into()),
-        }
+        validate_native_operation(
+            &args,
+            opts.image_count,
+            opts.limits.is_some() || opts.samplers.is_some(),
+            opts.fallback_raw.is_some(),
+        )?;
     }
     Ok(ParsedEnvelope {
         args,
         native,
         versioned,
         framed,
-        effort,
-        limits,
-        samplers,
-        fallback_raw,
-        key_count,
-        image_count,
+        effort: opts.effort,
+        limits: opts.limits,
+        samplers: opts.samplers,
+        fallback_raw: opts.fallback_raw,
+        key_count: opts.key_count,
+        image_count: opts.image_count,
     })
 }
 
@@ -498,6 +534,35 @@ pub(crate) fn format_failure(
     }
 }
 
+fn try_run_vault(args: &[&str], k: &Key) -> Option<Result<(), String>> {
+    let result = match args {
+        ["init", dest] => Some(vault::snapshot(None, dest.as_ref(), k, None)),
+        [op @ ("migrate" | "backup" | "restore"), src, dest] => Some(vault::snapshot(
+            Some((src.as_ref(), *op != "migrate")),
+            dest.as_ref(),
+            k,
+            None,
+        )),
+        ["verify", src] => Some(Store::verify(src.as_ref(), k).map(|_| 0)),
+        ["db", src, p, "remove-session", s, dest] => {
+            Some(vault::remove_session(src.as_ref(), k, p, s, dest.as_ref()))
+        }
+        ["db", src, p, "export", s, dest] => Some(vault::snapshot(
+            Some((src.as_ref(), true)),
+            dest.as_ref(),
+            k,
+            Some((p, s)),
+        )),
+        ["db" | "chat" | "agent", ..] => None,
+        _ => return Some(Err("Unknown private operation".into())),
+    };
+    result.map(|res| {
+        let count = res.map_err(|_| VAULT_FAILURE.to_string())?;
+        println!("{count}");
+        Ok(())
+    })
+}
+
 fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
     let env_cfg = parse_native_envelope()?;
     let all_args = env_cfg.args;
@@ -518,31 +583,8 @@ fn run(report: &mut Option<serde_json::Value>) -> Result<(), String> {
         args = &args[1..];
     }
     if let Some(k) = private {
-        let result = match args {
-            ["init", dest] => Some(vault::snapshot(None, dest.as_ref(), k, None)),
-            [op @ ("migrate" | "backup" | "restore"), src, dest] => Some(vault::snapshot(
-                Some((src.as_ref(), *op != "migrate")),
-                dest.as_ref(),
-                k,
-                None,
-            )),
-            ["verify", src] => Some(Store::verify(src.as_ref(), k).map(|_| 0)),
-            ["db", src, p, "remove-session", s, dest] => {
-                Some(vault::remove_session(src.as_ref(), k, p, s, dest.as_ref()))
-            }
-            ["db", src, p, "export", s, dest] => Some(vault::snapshot(
-                Some((src.as_ref(), true)),
-                dest.as_ref(),
-                k,
-                Some((p, s)),
-            )),
-            ["db" | "chat" | "agent", ..] => None,
-            _ => return Err("Unknown private operation".into()),
-        };
-        if let Some(result) = result {
-            let count = result.map_err(|_| VAULT_FAILURE)?;
-            println!("{count}");
-            return Ok(());
+        if let Some(done) = try_run_vault(args, k) {
+            return done;
         }
     }
     if let Some(result) = cli_tools::try_dispatch(args, &mut || input()) {
