@@ -2,7 +2,7 @@
 
 ## Overview
 
-Mars implements a unified, native Rust provider engine (`src/provider.rs` and `src/provider/*`) paired with a native SwiftUI/AppKit frontend (`macos/Features/providers.swift`, `providereditor.swift`, `runner.swift`, `workspace.swift`).
+Mars implements a unified, native Rust provider engine (`src/provider.rs` and `src/provider/*`) paired with a native SwiftUI/AppKit frontend (`macos/features/providers.swift`, `providereditor.swift`, `runner.swift`, `workspace.swift`).
 
 ## Core Rust Modules
 

@@ -8,7 +8,7 @@ let package = Package(
         .library(name: "MarsCompanionCore", targets: ["MarsCompanionCore"]),
     ],
     targets: [
-        .target(name: "MarsCompanionCore", path: "Sources"),
-        .testTarget(name: "MarsCompanionCoreTests", dependencies: ["MarsCompanionCore"], path: "Tests"),
+        .target(name: "MarsCompanionCore", path: "sources"),
+        .testTarget(name: "MarsCompanionCoreTests", dependencies: ["MarsCompanionCore"], path: "tests"),
     ]
 )

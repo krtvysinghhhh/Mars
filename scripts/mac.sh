@@ -78,7 +78,7 @@ mkdir -p "$app/Contents/Frameworks"
 cp -RX "$sparkle_dir/Sparkle.framework" "$app/Contents/Frameworks/"
 sparkle_flags="-F $sparkle_dir -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks"
 # shellcheck disable=SC2086
-xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O $sparkle_flags macos/mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O $sparkle_flags macos/mars.swift macos/features/*.swift -o "$app/Contents/MacOS/Mars"
 otool -L "$app/Contents/MacOS/Mars" | grep -q "Sparkle.framework"
 mars_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 source_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -154,14 +154,14 @@ fi
 cp "$logo" target/release/BrandMark.png
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
     -F "$sparkle_dir" -framework Sparkle -Xlinker -rpath -Xlinker "$sparkle_dir" \
-    -D MARS_RUNNER_TEST macos/mars.swift macos/Features/*.swift tests/runnercheck.swift -o target/release/runner-check
+    -D MARS_RUNNER_TEST macos/mars.swift macos/features/*.swift tests/runnercheck.swift -o target/release/runner-check
 target/release/runner-check --offline
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
-    macos/Features/terminal.swift tests/terminalcheck.swift -o target/release/terminal-check
+    macos/features/terminal.swift tests/terminalcheck.swift -o target/release/terminal-check
 target/release/terminal-check
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
     -F "$sparkle_dir" -framework Sparkle -Xlinker -rpath -Xlinker "$sparkle_dir" \
-    -D MARS_UPDATER_TEST macos/Features/*.swift tests/updatercheck.swift -o target/release/updater-check
+    -D MARS_UPDATER_TEST macos/features/*.swift tests/updatercheck.swift -o target/release/updater-check
 python3 tests/updater_check.py target/release/updater-check
 python3 tests/runner_check.py target/release/runner-check
 
@@ -169,7 +169,7 @@ python3 tests/runner_check.py target/release/runner-check
 # the injected key above and never create test secrets in the user's account.
 if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
     xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
-        -D MARS_KEYCHAIN_TEST macos/mars.swift macos/Features/*.swift tests/keychaincheck.swift -o target/release/keychain-check
+        -D MARS_KEYCHAIN_TEST macos/mars.swift macos/features/*.swift tests/keychaincheck.swift -o target/release/keychain-check
     python3 tests/keychain_check.py target/release/keychain-check
 fi
 

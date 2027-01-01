@@ -10,5 +10,5 @@ cp assets/brand/mars-logo-master.png target/physical/BrandMark.png
 target/physical/mars-core providers > target/physical/Providers.json
 xcrun swiftc -swift-version 5 -target arm64-apple-macosx13.0 -O macos/extract.swift -o target/physical/mars-extract
 xcrun swiftc -swift-version 5 -target arm64-apple-macosx13.0 -parse-as-library -O \
-  -D MARS_RUNNER_TEST -D MARS_PHYSICAL macos/mars.swift macos/Features/*.swift tests/runnercheck.swift tests/physical.swift \
+  -D MARS_RUNNER_TEST -D MARS_PHYSICAL macos/mars.swift macos/features/*.swift tests/runnercheck.swift tests/physical.swift \
   -o target/physical/mars-physical
