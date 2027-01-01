@@ -20,9 +20,14 @@ def load_manifest(core_bin: Path):
     return manifest
 
 
+def _read_rows(path):
+    with path.open(newline="") as source:
+        return list(csv.DictReader(source))
+
+
 def check_consistency(manifest):
     inv_path = ROOT / "reports" / "cloud-provider-inventory.csv"
-    inv_rows = list(csv.DictReader(inv_path.open()))
+    inv_rows = _read_rows(inv_path)
     inv_by_id = {r["canonical_provider_id"]: r for r in inv_rows}
     if len(inv_by_id) != len(inv_rows):
         raise SystemExit("Duplicate provider IDs in inventory")
@@ -57,9 +62,7 @@ def check_consistency(manifest):
     if len(evidence) != len(manifest) or {r["provider_id"] for r in evidence} != manifest_ids:
         raise SystemExit("Review live evidence for changed provider IDs")
 
-    parity_rows = list(
-        csv.DictReader((ROOT / "reports" / "cloud-provider-parity.csv").open())
-    )
+    parity_rows = _read_rows(ROOT / "reports" / "cloud-provider-parity.csv")
     if len(parity_rows) != len(inv_rows):
         raise SystemExit(
             f"Parity CSV row count mismatch: {len(parity_rows)} != {len(inv_rows)}"
@@ -164,7 +167,7 @@ def _write_capabilities(manifest, now):
 def generate(manifest):
     now = datetime.now(timezone.utc).isoformat()
     inv_path = ROOT / "reports" / "cloud-provider-inventory.csv"
-    inv_rows = list(csv.DictReader(inv_path.open()))
+    inv_rows = _read_rows(inv_path)
     _sync_inventory_rows(manifest, inv_rows)
     _write_csv_reports(inv_path, inv_rows)
     _write_capabilities(manifest, now)
