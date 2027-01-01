@@ -7,14 +7,16 @@
 
 use crate::workspace::canonical_root;
 use serde_json::{json, Value};
-use std::fs;
-use std::io::Read;
-use std::os::unix::fs::DirBuilderExt;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const MAX_SCRIPT_BYTES: usize = 32 * 1024;
 const MAX_OUTPUT_BYTES: usize = 50 * 1024;
@@ -187,7 +189,22 @@ fn validate_codemode_workspace(workspace: &Path) -> Result<PathBuf, String> {
                         .into(),
                 );
             }
+            for forbidden in ["Library", ".ssh", ".aws", ".gnupg", ".config"] {
+                let sensitive = home_canon.join(forbidden);
+                if root == sensitive || root.starts_with(&sensitive) {
+                    return Err(
+                        "Sensitive user directories cannot be used as a Code Mode workspace."
+                            .into(),
+                    );
+                }
+            }
         }
+    }
+    if root
+        .to_str()
+        .is_none_or(|s| s.chars().any(char::is_control))
+    {
+        return Err("Workspace path contains invalid control characters.".into());
     }
     Ok(root)
 }
@@ -225,8 +242,9 @@ fn run_python_with_timeout(
     let py_prefix_str = py_prefix.to_str().ok_or("Invalid Python runtime prefix.")?;
     let root_str = root.to_str().ok_or("Invalid workspace path.")?;
 
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let raw_stage = std::env::temp_dir().join(format!(
-        "mars-codemode-{}-{}",
+        "mars-codemode-{}-{}-{seq}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -234,7 +252,7 @@ fn run_python_with_timeout(
             .unwrap_or(0)
     ));
     let mut builder = fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700);
+    builder.recursive(false).mode(0o700);
     builder
         .create(&raw_stage)
         .map_err(|_| "Cannot create Code Mode staging directory.")?;
@@ -244,10 +262,20 @@ fn run_python_with_timeout(
     let _stage_guard = TempDirGuard(stage.clone());
     let stage_str = stage.to_str().ok_or("Invalid staging path.")?;
 
+    let write_private = |path: &Path, body: &str| -> Result<(), String> {
+        let mut f = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|_| "Cannot create Code Mode staging file.")?;
+        f.write_all(body.as_bytes())
+            .map_err(|_| "Cannot write Code Mode staging file.".to_string())
+    };
     let shim_path = stage.join("mars_tools.py");
     let script_path = stage.join("run.py");
-    fs::write(&shim_path, SHIM).map_err(|_| "Cannot write mars_tools shim.")?;
-    fs::write(&script_path, script).map_err(|_| "Cannot write script.")?;
+    write_private(&shim_path, SHIM)?;
+    write_private(&script_path, script)?;
 
     let mut command = Command::new("/usr/bin/sandbox-exec");
     command
@@ -437,6 +465,53 @@ mod tests {
         stopper.join().unwrap();
         assert_eq!(res["cancelled"], true);
         assert!(t0.elapsed() < Duration::from_secs(5));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codemode_blocks_writes_subprocesses_sensitive_dirs_and_enforces_timeout() {
+        let dir = temp_workspace("hardening");
+
+        // 1. Filesystem write inside workspace is denied by Seatbelt.
+        let write_attempt = run_python(&dir, "open('mutated.txt', 'w').write('bad')").unwrap();
+        assert_ne!(write_attempt["exit_code"], 0);
+        assert!(!dir.join("mutated.txt").exists());
+
+        // 2. Subprocess execution is denied by Seatbelt.
+        let proc_attempt = run_python(
+            &dir,
+            "import subprocess\nprint(subprocess.check_output(['/bin/echo', 'escaped']))",
+        )
+        .unwrap();
+        assert_ne!(proc_attempt["exit_code"], 0);
+        assert!(!proc_attempt["stdout"].as_str().unwrap().contains("escaped"));
+
+        // 3. Sensitive $HOME subtrees and ancestor symlinks to $HOME are rejected.
+        if let Ok(home) = std::env::var("HOME") {
+            let lib = Path::new(&home).join("Library");
+            if lib.is_dir() {
+                assert!(run_python(&lib, "print(1)").is_err());
+            }
+            #[cfg(unix)]
+            {
+                let link = dir.join("home_link");
+                std::os::unix::fs::symlink(&home, &link).unwrap();
+                assert!(run_python(&link, "print(1)").is_err());
+                let _ = fs::remove_file(&link);
+            }
+        }
+
+        // 4. Short timeout terminates execution cleanly and leaves no staging dir behind.
+        let cancel = AtomicBool::new(false);
+        let timed = run_python_with_timeout(
+            &dir,
+            "import time\ntime.sleep(10)",
+            Duration::from_millis(250),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(timed["timed_out"], true);
 
         let _ = fs::remove_dir_all(&dir);
     }

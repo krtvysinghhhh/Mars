@@ -7,8 +7,33 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Reject symlinks at any user-controlled component of `path`, allowing only
+/// macOS's depth-1 system root aliases (`/var`, `/tmp`, `/etc` -> `/private/...`).
+fn reject_symlinks_in_path(path: &Path) -> Result<(), String> {
+    let mut current = PathBuf::new();
+    let mut depth = 0usize;
+    for comp in path.components() {
+        current.push(comp);
+        if matches!(comp, Component::Normal(_)) {
+            depth += 1;
+            if depth == 1 && matches!(current.to_str(), Some("/var" | "/tmp" | "/etc")) {
+                continue;
+            }
+            if let Ok(meta) = fs::symlink_metadata(&current) {
+                if meta.file_type().is_symlink() {
+                    return Err("Memory path cannot traverse symlinks.".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 const MAX_MEMORY_BYTES: usize = 8192;
 const MAX_USER_BYTES: usize = 4096;
@@ -47,6 +72,14 @@ impl Drop for TempFileGuard {
 /// Mid-session edits go directly to disk without mutating this snapshot so
 /// Anthropic/OpenAI prompt/KV caches stay warm for the entire session.
 pub fn load_frozen_snapshot(root: &Path) -> Value {
+    if reject_symlinks_in_path(root).is_err() {
+        return json!({
+            "soul": "",
+            "memory": "",
+            "user": "",
+            "warnings": ["Refused symlinked memory directory."],
+        });
+    }
     let read_capped = |name: &str, max: usize| -> (String, Vec<String>) {
         let path = root.join(name);
         if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -89,6 +122,7 @@ pub fn save_memory_file(root: &Path, kind: &str, content: &str) -> Result<Value,
     if root.as_os_str().is_empty() {
         return Err("Memory directory path cannot be empty.".into());
     }
+    reject_symlinks_in_path(root)?;
     if content.len() > limit {
         return Err(format!("{filename} exceeds {limit}-byte limit."));
     }
@@ -119,7 +153,11 @@ pub fn save_memory_file(root: &Path, kind: &str, content: &str) -> Result<Value,
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp_path = root.join(format!(".tmp-{filename}-{}-{nanos}", std::process::id()));
+    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = root.join(format!(
+        ".tmp-{filename}-{}-{nanos}-{seq}",
+        std::process::id()
+    ));
     let mut guard = TempFileGuard {
         path: tmp_path.clone(),
         armed: true,
@@ -139,6 +177,9 @@ pub fn save_memory_file(root: &Path, kind: &str, content: &str) -> Result<Value,
 
     fs::rename(&tmp_path, &dest).map_err(|_| "Cannot atomically replace memory file.")?;
     guard.armed = false;
+    if let Ok(dir) = fs::File::open(root) {
+        let _ = dir.sync_all();
+    }
 
     let warnings = scan_threats(content);
     Ok(json!({"file": filename, "bytes": content.len(), "warnings": warnings}))
@@ -263,5 +304,68 @@ mod tests {
         let review = build_review_prompt("User: fix bug\nAssistant: done");
         assert!(review.contains("independent technical reviewer"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memory_files_reject_ancestor_symlinks_and_survive_concurrent_writes() {
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("mars-memhard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real_dir = base.join("real");
+        fs::create_dir_all(&real_dir).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let link_parent = base.join("link_parent");
+            std::os::unix::fs::symlink(&real_dir, &link_parent).unwrap();
+            let nested_via_link = link_parent.join("sub");
+            // Both write and snapshot read must reject ancestor symlinks.
+            assert!(save_memory_file(&nested_via_link, "memory", "escape").is_err());
+            let snap = load_frozen_snapshot(&nested_via_link);
+            assert!(!snap["warnings"].as_array().unwrap().is_empty());
+
+            // Permissions check on newly created directory and file.
+            let target = base.join("private_mem");
+            save_memory_file(&target, "memory", "secret note").unwrap();
+            let dir_mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            let file_mode = fs::metadata(target.join("MEMORY.md"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
+
+        // Concurrent writers must never collide or leave temp files or partial content.
+        let conc_dir = base.join("concurrent");
+        save_memory_file(&conc_dir, "memory", "init").unwrap();
+        let handles: Vec<_> = (0..4)
+            .map(|tid| {
+                let d = conc_dir.clone();
+                std::thread::spawn(move || {
+                    for i in 0..8 {
+                        let body = format!("thread-{tid}-iter-{i}");
+                        save_memory_file(&d, "memory", &body).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let final_body = fs::read_to_string(conc_dir.join("MEMORY.md")).unwrap();
+        assert!(final_body.starts_with("thread-"));
+        let leftovers: Vec<_> = fs::read_dir(&conc_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
