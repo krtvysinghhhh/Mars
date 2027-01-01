@@ -1,5 +1,6 @@
-use std::io::{self, Read};
-use std::path::{Component, Path};
+use std::{io, path::Path};
+#[cfg(unix)]
+use std::{io::Read, path::Component};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
     LocalOnly,

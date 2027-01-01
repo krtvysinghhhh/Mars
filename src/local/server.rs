@@ -6,6 +6,7 @@
 
 use serde_json::{json, Value};
 use std::io;
+#[cfg(unix)]
 use std::path::Path;
 use std::time::Duration;
 

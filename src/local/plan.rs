@@ -11,6 +11,7 @@ pub struct Plan {
     pub kv_bytes: u64,
     pub estimate: u64,
     pub file_type: Option<u64>,
+    #[allow(dead_code)]
     pub(super) shape: [u64; 6],
 }
 

@@ -1,10 +1,8 @@
 //! Bounded local image staging. Files are validated by content, never by
 //! extension alone, and are never reopened by the sending operation.
-use std::{
-    fs::File,
-    io::{self, Read},
-    path::Path,
-};
+#[cfg(unix)]
+use std::{fs::File, io::Read};
+use std::{io, path::Path};
 
 pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_IMAGE_TOTAL: usize = 16 * 1024 * 1024;

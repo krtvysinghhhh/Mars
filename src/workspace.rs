@@ -9,9 +9,11 @@ pub mod multiproject;
 pub mod patch;
 pub mod repo;
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::io::Write;
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -21,6 +23,7 @@ pub const MAX_DIFF_BYTES: usize = 262144;
 pub const MAX_LIST_ENTRIES: usize = 200;
 pub const MAX_SEARCH_FILES: usize = 500;
 pub const MAX_SEARCH_DEPTH: usize = 8;
+#[cfg(unix)]
 const MAX_SEARCH_FILE_BYTES: u64 = 65536;
 
 fn deny() -> io::Error {
