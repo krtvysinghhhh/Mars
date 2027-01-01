@@ -1,5 +1,7 @@
 # Verification record
 
+> Historical evidence applies to the revisions and environments described below. Recheck open issues against the target build.
+
 ## Obsidian Precision · 25 December 2026
 
 Base 88aac6b passed both Ubuntu and macOS jobs on push 51796491208 and PR 51796494051 after queue retries. Initial layout b999a3c passed Ubuntu on push 51802113609 and PR 51802121304. With unchanged Rust binaries, local Linux reruns passed storage 5, CLI 11, vault 18, attachment 3 and client RSS accounting 3, plus Python protocol replay. These are backend regressions only.
@@ -24,7 +26,7 @@ At c2effff the verification script passed formatting, locked Clippy across all t
 
 Run sh scripts/verify.sh. The fault fixture drops the HTTP stream before its terminator. It verifies that a partial draft remains separate. Four independent claimants produced one claim. A link test covers hard and symbolic links. A parser test varies input fragmentation across 19 buffer sizes. Other checks include migration, expiration, project isolation, stale completion, priority, dependency, cancellation, checksum mismatch and HTTP range resume.
 
-Synthetic HTTP, placeholder worker and seeded recovery checks do not establish live provider compatibility or power-loss durability. See PERFORMANCE_REPORT.md for separate real inference. No physical Mac, long soak, leak analysis, signing, network billing or interactive VoiceOver validation has been performed.
+Synthetic HTTP, placeholder worker and seeded recovery checks do not establish live provider compatibility or power-loss durability. See docs/performance.md for separate real inference. No physical Mac, long soak, leak analysis, signing, network billing or interactive VoiceOver validation has been performed.
 
 Additional release check at c2effff ran python3 scripts/bench_cli.py through all four schema versions with 100,000 records and an integrity check. GitHub run 51115195964 passed Ubuntu at that commit. Pending Mac checks must be read from Actions before accepting a candidate.
 
@@ -85,7 +87,7 @@ The repaired Linux release protocol replay and all ten release CLI tests passed.
 
 All 15 vault cases passed in debug and release on Linux. Before the fix four of six linked sidecar cases permitted appending. After the fix all six were refused. A second test runs twelve concurrent appends followed by four competing backups to one new path. It checks unique IDs, complete source and copy contents, one successful publication, integrity and no leftover staging folders. This case also passed four consecutive extra runs. The full Linux run passed 63 distinct tests and 25 release repeats plus the protocol check.
 
-The original Mac failure also reproduced at f9f928d in push job 158646450959. Linux verification of 66bce42 passed both hosted Ubuntu jobs, the full local suite and the exact native output checks. Run the separate opt-in profile described in PERFORMANCE_REPORT.md to reproduce the two successful SQLCipher timing runs.
+The original Mac failure also reproduced at f9f928d in push job 158646450959. Linux verification of 66bce42 passed both hosted Ubuntu jobs, the full local suite and the exact native output checks. Run the separate opt-in profile described in docs/performance.md to reproduce the two successful SQLCipher timing runs.
 
 ## Credential boundary
 
@@ -107,7 +109,7 @@ A bounded `timeline` store operation now returns the newest page of full message
 
 ## Encrypted search profile path and M2 evidence
 
-The opt-in 100,000-row SQLCipher profile initially failed on this macOS host because it assumed the test executable lived exactly two directories below the release directory. Cargo placed this package's test executable under `target/release/build/.../out`, so the computed helper path did not exist. The profile now searches its executable's ancestors for the built `mars-core` binary. After the change, the release profile passed on Apple M2/macOS 27.2.1 with 30 queries and an end-to-end helper check for every query. Raw measurements are in `reports/encrypted-search-macos.json`; detailed limits are in `PERFORMANCE_REPORT.md`. This opt-in test is not included in the headless suite count above.
+The opt-in 100,000-row SQLCipher profile initially failed on this macOS host because it assumed the test executable lived exactly two directories below the release directory. Cargo placed this package's test executable under `target/release/build/.../out`, so the computed helper path did not exist. The profile now searches its executable's ancestors for the built `mars-core` binary. After the change, the release profile passed on Apple M2/macOS 27.2.1 with 30 queries and an end-to-end helper check for every query. Raw measurements are in `reports/encrypted-search-macos.json`; detailed limits are in `docs/performance.md`. This opt-in test is not included in the headless suite count above.
 
 ## CI recovery from 936f6a2
 
@@ -150,4 +152,63 @@ checkpoint. New regression coverage: conversation `rename` (scoped, normalized,
 blank-refused) in Rust and RunnerCheck; dead-loopback provider failure surfaces
 `errorText`; the dropped timeline-load race is covered by the queued
 `pendingTimeline` drain (code-verified, physical recheck reserved). The
-single-instance 60-minute soak is NOT complete (see PHYSICAL_ACCEPTANCE_REPORT.md).
+single-instance 60-minute soak is NOT complete (see reports/macos.md).
+
+## Native profiling
+
+    sh scripts/mac.sh                 # app build + RunnerCheck + hosted-only KeychainCheck gate
+    sh scripts/profile_macos.sh       # footprint, descendant RSS, Instruments guidance
+    python3 scripts/client_rss.py <Mars PID> --seconds 60   # idle / chat / streaming scenarios
+
+Then record in reports/macos.md: cold/warm startup, idle 5/30 min footprint and
+CPU, repeated navigation retained growth, long-conversation (1k/10k/100k messages via the
+bounded `timeline` operation), window close/reopen leaving no helpers, sleep/wake, and a
+VoiceOver/keyboard-only pass (docs/accessibility.md gates).
+
+## Native verification
+
+### Operating notes
+
+- The native media picker stages up to four originals with an 8 MiB per-file limit and 12 MiB total. Claude PDF input needs explicit PDF capability, an input or context limit, and an unencrypted document of up to eight pages. The budget reserves 32,768 tokens per PDF, 4,096 per Claude image and 8,192 per other image. These are planning allowances. Use Attach to review extracted text locally when original input is unsupported. Direct image and PDF staging is separate from Vision OCR.
+- In Marsian, opt in to the review queue while the app is open. A separate worker checks every 30 seconds and receives wake notifications. One-time, fixed interval and wake rules store absolute times with a display zone. Intervals do not track daylight-saving wall-clock shifts. Skip or coalesce missed runs. A transaction prevents duplicate enqueueing across windows. Review leases expire after five minutes. Retry explicitly up to the configured ceiling of three. A review does not start a model, command, MCP tool or background daemon. Removing a schedule preserves history. Verify existing effects before retrying. Back up the encrypted vault before opening with schema 7. Older builds may refuse a migrated vault.
+- Build in a clean, unsynced checkout. Finder metadata in a synced Documents tree can invalidate a freshly signed bundle. From the repo root use `git archive HEAD` extracted to a private temporary directory and run `sh scripts/verify.sh`, then `sh scripts/mac.sh` there. Check `codesign --verify --strict --deep target/Mars.app` and `python3 tests/install.py` on disposable copies. The runner test requires loopback. The ad hoc archive is for local development. No live installation or replacement was performed.
+- Resume with a network-enabled checkout. Fetch and compare the remote branch, reconcile any divergence without force-pushing, and push the reviewed development commits. Repeat hosted checks, disposable Keychain tests and the physical protocol workload. Production signing, notarization and publication remain separate decisions.
+
+---
+
+
+### Reproduction
+
+Run `sh scripts/verify.sh` and `sh scripts/mac.sh` on a Mac. The latter builds target/Mars.app and the isolated runner. Use the provider editor in Settings or the model popover. Choose a destination explicitly if the key is ambiguous. Connect tries only that destination. Offline saving is separate. A catalog can be public and never establishes billing or inference access. OpenRouter additionally checks /api/v1/key. Each slot's snapshot is stored under the provider Keychain service, capped at 512 KiB and bound to the credential. A rejected cache write leaves discovery session-only. Legacy keys are Primary. No remote revocation is attempted.
+
+The native request is a length-prefixed JSON array beginning with mars.v1 or mars.v2 and a destination (empty for no credential). In v2 contiguous validated options (`--effort=`, `--limits=`, `--images=`) come first. After the header, binary secrets are followed by a 4-byte length-prefixed prompt and, in v2, up to four `[type][4-byte length][bytes]` image frames. Legacy v1 callers append raw prompt bytes and remain supported. Direct llama-cli retains its separate raw-prompt channel. Local loopback rejects credentials.
+
+**Mandatory physical Bonsai gate**. Verify the existing patched server's loaded model first. On that Mac run `target/release/runner-check --bonsai "$BONSAI_PORT" bonsai-9b` using its actual numeric port and served ID. This submits a short haiku request through the Workspace composer to that loopback server with a disposable encrypted vault, then reads back both turns using another helper. Confirm the identity of the server and model independently. The fixture suite never satisfies this gate. No OpenCode changes or missing-shard downloads.
+
+### Unfinished work
+
+- Recheck the head's hosted push and PR checks. Keep native integration, cross-process Keychain tests and failure cases green. Run real authorized provider tests only with explicit account and charge approval. Verify hot switching, cancel, history and relaunch on hardware.
+- Live tool-capable provider acceptance, broader authentication, image-aware token accounting, semantic context summarization and live multimodal verification remain open. Do not infer support from raw catalog flags.
+- Physical access is required for the fresh Bonsai run, the bounded five-minute soak replacement, VoiceOver, sidebar and multi-window interactions, Instruments and aggregate non-inference footprint below 100 MB. Report client, helper and model measurements separately. Qwen 35B is incomplete. Do not fetch another shard without approval.
+
+### Earlier measurements
+
+4. **MCP and schedules** · The same commits connect `src/mcp/protocol.rs`, `src/store/automation.rs`, `src/store/vault.rs` and native controls. Configure a trusted server per project using a public HTTPS URL, loopback HTTP or an absolute macOS stdio executable and JSON argument array. Never put secrets in the URL or arguments. Discovery supports the 2026-07-28 metadata path and negotiated legacy sessions. Requests have a 15-second deadline and 2 MiB response ceiling. Resources and prompts require a separate preview and are untrusted text. The caller never opens a server-supplied file URI. External calls require approval and a recheck of configuration and policy. No MCP OAuth or full third-party compatibility claim. Only use trusted local executables. A configuration digest cannot guarantee immutable server behavior.
+
+Model Hub (`src/hub.rs`) searches Hugging Face with real published metadata (unknown fields stay unknown), shows size/SHA-256/parameter estimates from `?blobs=true`, computes hardware compatibility in Rust (weights + KV heuristic + 1.2GB reserve vs. physical RAM and free disk), and downloads through the existing checksum-pinned resumable downloader, now following at most three revalidated redirects to `*.huggingface.co`/`*.hf.co` hosts. Verified end-to-end on 27 Dec: discovered `bartowski/SmolLM2-135M-Instruct-GGUF`, downloaded the 88,202,080-byte Q2_K file (checksum verified), resumed a seeded 20MB `.partial` to completion, planned it (`gguf-plan`: llama, ctx 2048, estimate 672,258,912 bytes), and streamed genuine inference through Mars's `gguf-stdin` after updating its flags for llama.cpp 1.1.1 (`--single-turn`, symlinked `llama-cli` accepted). The verified file is registered in the app's Models folder for immediate Use. Pause is stop-and-resume-from-partial; cancel deletes the partial only after confirmation.
+
+**Still unverified:** physical GUI interaction (sidebar drag feel, VoiceOver, popover presentation), Marsian conversation against a credentialed provider, model-drafted plugin generation, gated-model downloads, aggregate 100MB active footprint, and CI for this head at last check. The pre-existing incomplete GGUF in the Hugging Face cache was left untouched.
+
+**Still unverified:** Gemini and all other authenticated cloud discovery/inference (no provider credentials were present); OpenRouter browser sign-in completion; physical UI, VoiceOver, interactive resizing and soak; aggregate 100 MB active-app footprint; GitHub Actions for `07954b6` were still queued/in progress at last check (prototype `test` already SUCCESS). Compilation and fixtures are not provider acceptance.
+
+No `dev.mars.provider` accounts were visible to Security.framework (status -25300). Gemini and other authenticated discovery, selection, switching and streaming remain unverified. Public catalogs and loopback are not substitutes. With `293ba04` the installed helper streamed the cached Qwen3.5-2B MLX 4-bit model offline: first chunk at 2,861 ms, SIGTERM to exit 39 ms; next request succeeded (six pipe chunks, first at 2,699 ms, exit 210 ms later). This is not a GUI latency measurement.
+
+The empty conversation now has the personalized heading, original mark and bottom composer. Refined hit areas, send contrast and tooltips. An offscreen SwiftUI test process (no inference or helpers) sampled 34,603,920 bytes physical footprint idle and 41,812,904 / 44,073,896 / 44,843,944 bytes with 1,000 synthetic messages at light 920×620, dark 1280×840, then light 920×620. These are samples, not peaks. No visible window was opened. Physical appearance, interactive resizing, accessibility, soak and aggregate 100 MB acceptance remain open.
+
+`6cd72d6` adds keyless OpenRouter browsing, not inference authorization. The opt-in Swift probe received 461 public IDs, with no account or capability metadata attached. A ~10 ms `proc_pid_rusage` sample during that request peaked at 14,189,480 bytes combined physical footprint for the headless runner and helper. This does **not** verify the 100 MB aggregate active-app target. No authenticated inference, user vault, or third-party MCP server was used.
+
+**Real inference:** on the M2, a local cached Qwen3.5-2B-MLX-4bit snapshot returned `Mars` for a short prompt via the installed uv mlx-lm environment. One debug-helper exec sample (`/usr/bin/time -l`) took 4.48 s and reached 1,635,731,280 bytes peak physical footprint for the inference process. A separate release sample measured 3,088.6 ms to first visible output, 144.9 ms for the following nine pipe chunks, and 39.1 ms from SIGTERM to wait returning -15. Chunks are not tokenizer tokens. No 100 MB client claim. No app launch, Bonsai retest, paid provider call or live third-party MCP server.
+
+- Started at `a91f4517e4dea4680e6559c7bed24afc0ee56d53`. Push 51814768741 and PR 51814775673 passed on Ubuntu and macOS. Preserve the genuine Bonsai UI conversation documented in reports/macos.md. Its historical 44 MB post-session footprint is not a peak.
+
+- The current working revision adds `mars.v2` for chat and ask. The header carries optional verified model limits (`--limits=`, explicit context/output and capability booleans) and an image count (`--images=`), followed by a length-prefixed UTF-8 prompt and up to four length-prefixed images. `src/context.rs` plans history against an explicit advertised context window using a labelled UTF-8 byte/4 estimate, keeps the newest complete pairs only and fails with a context error rather than truncating the current prompt. Provider usage stays separate from the local estimate. `src/image.rs` stages one explicitly selected PNG, JPEG, WebP or GIF by content sniffing up to 8 MiB; Swift sends nothing until the selected model explicitly advertises `image: true`, and both client and helper reject unknown or absent support. `chat` and `ask` payloads build matching image parts for Chat Completions, Claude, Gemini and Responses. The explicit-image composer button is separate from local OCR/PDF attachment. Verified by Rust tests, `scripts/verify.sh`, `scripts/mac.sh`, the runner check and loopback protocol replay; no live cloud or hardware vision inference was performed.

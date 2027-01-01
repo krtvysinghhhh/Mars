@@ -1,10 +1,85 @@
-# Mars review acceptance — 28 December 2026
+# Audit report — Mars at `d437fea` (2026-12-25)
 
-## Checkpoint
+> Historical evidence applies to the revisions and environments described below. Recheck open issues against the target build.
+
+This audit covered build health, security-sensitive paths, tests, performance
+measurements and documentation at `d437fea`. Checks ran on an M2 Mac. UI
+observations came from 24 December and did not cover the later changes.
+
+## Repository state
+
+- Branch `dev/headless-core` advanced from `88aac6b` to `d437fea` by fast-forward.
+  The working tree was clean and the stash was empty.
+- PR #1 remains a draft. CI for `d437fea`: Ubuntu passed on both runs; macOS jobs
+  were still queued at audit time (GitHub arm64 capacity delays are common; two
+  earlier cancellations at `558a368` never acquired a runner and passed on rerun).
+
+## Build and tests (executed 2026-12-25)
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` | pass |
+| `cargo clippy --locked --all-targets -- -D warnings` | pass |
+| `cargo test --locked` | pass — 38 tests, 1 ignored (opt-in profile) |
+| `sh scripts/mac.sh` | pass — bundle, ad-hoc signing, Swift runner integration |
+| `sh scripts/verify.sh` | pass at `558a368`; rerun recorded in docs/testing.md updates |
+
+RunnerCheck covers: streaming, stop→draft→discard, rename (new), dead-provider
+`errorText` (new), credential mismatch rejection before launch, catalog scan with
+directory-alias rejection, GGUF plan/select, second-worker refusal, vault verify.
+
+## Defects found in this audit
+
+1. **Documentation duplication**: `reports/requirements.md` (2026-12-24, v2.6.7 ref
+   `e78283a`) and `reports/opencode.md` (upstream `990ce89a`) overlap.
+   Disposition: keep both, cross-referenced; the latter is canonical for capability
+   detail, the former for the release-tag snapshot. No code impact.
+2. **Missing handoff/design docs**: docs/testing.md, docs/design.md,
+   reports/review.md and docs/release-notes.md were added during the audit.
+3. **Spec deviations** (documented, not silently "fixed"): window default/min sizes
+   and inspector width differ from the Stitch spec; no airgap toggle (per-message
+   network consent instead); no divider double-click reset. See docs/design.md.
+4. **Timeline refresh**: timeline load
+   dropped while a helper was active. Fix (`pendingTimeline`) is in `e921b4d`;
+   the fix still needed a desktop retest at the time of the audit.
+5. **Open by design/disabled**: automatic task execution, agent registry, terminal,
+   MCP/plugins — controls that exist are wired to real (non-executing) operations;
+   nothing is simulated.
+
+## Security observations
+
+- Vault key handling unchanged: Keychain-backed, injected synthetic keys in test
+  builds only; no credentials in logs/commits (RunnerCheck asserts mismatch rejection
+  before process launch; malformed-token regression exists in the Python suites).
+- Network: app has no listener; outbound calls only to user-selected providers/
+  loopback endpoints; cloud sends require per-message consent state.
+- Attachment policy: rooted, no-follow reads; canonical-path enforcement for scans
+  and vault parents (alias regressions covered).
+- Signing: ad-hoc only. Developer ID/notarization remains an external blocker.
+
+## Performance observations
+
+- Idle footprint 43 MB / RSS 86.6 MB measured 2026-12-23 (single instance, no helper).
+- Bonsai 9B Metal decode ≈20 tok/s via existing patched llama-server (2026-12-24);
+  stock llama.cpp 1.1.1 cannot load tensor type 143. Inference memory reported
+  separately (445–594 MB footprint for the server process).
+- 60-minute soak still incomplete (25.2 min sampled; see reports/macos.md).
+
+## Documentation accuracy
+
+Reports were appended, not rewritten, preserving provenance. Scores in
+reports/qualification.md are unchanged by source-only improvements, per that file's
+own evidence rules. `reports/macos.md` remains the 2026-12-24 record;
+the consolidated final physical pass (one launch at HEAD) is still to be executed
+and appended.
+
+## Mars review acceptance — 28 December 2026
+
+### Checkpoint
 
 Branch: `fix/mars-review`. The preceding code-and-test candidate `0612a763298feca2aa7982bcd1ff4523aa430855` passed both hosted CI jobs in run 52258430146. This checkpoint includes the subsequent theme contrast correction and its native regression; the latest signed bundle was built from these shipping sources. The original checkout was clean at `04910a6` and was not changed. Direct Git fetch is blocked by DNS; source updates were made through GitHub with ordinary forward commits. No merge or force push, installed application replacement, model download, paid request, or Keychain modification took place.
 
-## Engineering acceptance ledger
+### Engineering acceptance ledger
 
 | ID | Gate | Status | Evidence / remaining action |
 |---|---|---|---|
@@ -24,7 +99,7 @@ Branch: `fix/mars-review`. The preceding code-and-test candidate `0612a763298fec
 | D-01 | Native M2 app footprint sample | PASS | Native offscreen harness: idle 28,787,624 bytes, peak app 38,241,216 bytes; maximum measured 500 ms heartbeat gap 528 ms; thermal raw state 0 throughout. Excludes simultaneous inference worker; no claim of aggregate 100 MB or full performance gate. |
 | D-03 | OCR in native physical workload | FAIL | The physical JSONL recorded `ocr: failed` despite exit 0 and successful model inference/cancellation. An independent native Vision probe using the same synthetic bitmap and fast recognition returned `com.apple.Vision` code 8, `Failed to create CVPixelBuffer` and exited 1, including an independent CPU-only retry. No app-specific cause established; no security fallback introduced. PDF, history, conversation switching, automation review and vault verification completed. |
 | D-02 | 60-minute installed-device soak, combined RAM, system swap/energy and token rate | UNTESTED | One short workload only. Need full end-to-end measurement on physical M2. |
-| E-01 | T3 Code / OpenCode parity | UNTESTED | Existing `OPENCODE_PARITY_MATRIX.md` is an earlier partial source audit, not acceptance. Current upstream README references below; implementation and deeper comparison remain. |
+| E-01 | T3 Code / OpenCode parity | UNTESTED | Existing `reports/opencode.md` is an earlier partial source audit, not acceptance. Current upstream README references below; implementation and deeper comparison remain. |
 | F-01 | Regression security/persistence suites | PASS | Standalone `tests/storage.py` (5), `tests/vault.py` (21), `tests/plugins.py` (5), `tests/attachment.py` (3), `tests/client_rss.py` (3), `tests/physical.py` (5) exit 0. Rust plugin missing-key, write limit, bidi, atomic review, MCP IPv6 and hub tests passed in the 74 successful library tests. |
 | F-02 | Full socket and command security integration | BLOCKED | `tests/cli.py` 12 tests, 3 errors at socket bind; `tests/mcp.py` 3 errors at bind. No unsafe local fallback. Re-run on unrestricted native host and hosted CI. |
 | G-01 | Encrypted disposable vault | PASS | 21 vault fixtures and native workload final verify passed. Installed app restart, migration compatibility and real provider persistence still UNTESTED. |
@@ -37,7 +112,7 @@ Branch: `fix/mars-review`. The preceding code-and-test candidate `0612a763298fec
 | L-01 | Documentation | PASS | This checkpoint records verified results and remaining limits; comprehensive README, architecture and troubleshooting reconciliation remains UNTESTED. |
 | M-01 | Exact-head hosted CI / release qualification | BLOCKED | 52257550977 failed wall-clock vault assertion; deterministic regression fixed and targeted local checks passed. Code run 52258430146 completed successfully on Ubuntu and macOS. The contrast correction is locally built, tested and signed; run the exact new branch head workflow. Recheck the actual branch head (including this report) and its workflow; historical success is not current acceptance. No merge, release, notarization, or production-signing authorization. |
 
-## Native contrast audit (default theme tokens)
+### Native contrast audit (default theme tokens)
 
 The Swift regression uses actual `MarsTheme`/`DesignTokens` colors resolved via AppKit into sRGB under Aqua and Dark Aqua, with the WCAG relative-luminance formula. Each row shows the minimum primary text / secondary text / essential border / accent text ratio across main, sidebar, composer, selected and well surfaces. All 16 combinations pass 4.5:1 text and 3:1 boundary thresholds. Default Custom is included; arbitrary overrides, system semantic text colors, glow compositing, icons and focus-state pixel acceptance are not certified. The regression is executed by `scripts/mac.sh` and supports the standalone `--contrast` option.
 
@@ -52,7 +127,7 @@ The Swift regression uses actual `MarsTheme`/`DesignTokens` colors resolved via 
 | Soft Light | 14.00 / 7.62 / 3.79 / 4.90 | 11.11 / 5.51 / 4.39 / 6.40 |
 | Custom (defaults only) | 14.00 / 7.62 / 3.79 / 5.29 | 11.11 / 5.51 / 4.39 / 6.40 |
 
-## Owner VoiceOver spot-check
+### Owner VoiceOver spot-check
 
 1. Enable VoiceOver (Command–F5). Navigate sidebar with VO keys; check New Chat, Marsian, conversation titles, current selection, library destinations and Settings.
 2. Focus a conversation, expose its row operations by keyboard, read full title; confirm menus can be opened and dismissed without a mouse.
@@ -60,7 +135,7 @@ The Swift regression uses actual `MarsTheme`/`DesignTokens` colors resolved via 
 4. Read streamed user/assistant content, message actions and any error; focus should return to composer when a menu is dismissed. Check both sizes and both light/dark.
 5. Check a no-model first run in a disposable profile. The Connect a model affordance, errors and recovery actions must be identifiable without color or mouse. Report any focus trap or unlabeled control.
 
-## Earlier twelve commits (selected diff review)
+### Earlier twelve commits (selected diff review)
 
 These commits belong in the candidate as mutually dependent functionality and security hardening, subject to full qualification. This is a selected diff review, not an independent audit of every changed line.
 
@@ -79,13 +154,33 @@ These commits belong in the candidate as mutually dependent functionality and se
 | 162d813 | Pin plugin state I/O to single-link regular files; rollback validation. | Plugin registry links and missing-state regression passed. |
 | b3b7a65 | Qualification documents and earlier measurements; update stale status before release. | Documentation only. |
 
-## Initial upstream checkpoint
+### Initial upstream checkpoint
 
 Both repositories report MIT licenses. No upstream code or branding imported.
 
 - [T3 Code 460c576](https://github.com/pingdotgg/t3code/tree/460c576c40773e03a83f3fa00b0a74c549a7fdae): README describes controlling installed agents, cross-agent handoffs, desktop/web/phone synchronization, remote access, worktrees, diff review, commit/push/PR. Mars presently has native workspace and its own bounded runtime; external agent/ACP control, remote clients, complete worktree and VCS lifecycle are gaps requiring architectural review and permissions, not claimed parity.
 - [OpenCode d50b96e](https://github.com/anomalyco/opencode/tree/d50b96e1ecdc7f1515893d11d2dd7dab43b6c56f): README identifies build, read-only plan with command permission, and general subagent roles plus native desktop and terminal UI. Existing Mars source matrix documents partial agent, session, provider and workflow coverage; compare updated upstream docs and actual source before claiming complete parity.
 
-## Resume instructions
+## Storage recovery and native UI follow-up — December 28, 2026
 
-Check exact remote head and workflow jobs. Keep all gates open unless there is execution evidence. Build with `MARS_BUILD_DIR=$(mktemp -d /tmp/mars-build.XXXXXX) sh scripts/mac.sh` on a Mac where the native loopback fixtures are allowed; if installing, use the same explicit build directory with the existing rollback-safe installer after owner approval and green exact-head CI. Reproduce the installed-app acceptance with the existing Bonsai CPU model first; no model downloads, Keychain changes or paid calls. Use disposable vaults and preserve original installed bundle. Do not merge.
+The screenshots supplied by the owner showed an older installed build. The installed executable SHA-256 was `5ec2ba9961e4f216330980a49ff0281624ffea90c5f1da0255c2bb93b7d1b83c`; the preceding reviewed development build was different. The installed development vault's modification date was December 25, 19:55, before schema 5 was introduced. The code accepted schema 1–7 in validation, but normal encrypted unlock migrated only 5 and 6. The encrypted schema-4 regression now preserves an existing message through migration to 7. This is a concrete candidate explanation for the owner's symptom, not a diagnosis of the encrypted contents of their original vault. No owner Keychain item or vault was deleted, recreated or changed during testing.
+
+- New chat keeps Welcome visible and displays a single separate recovery control when durable storage fails. Retry requests authorization of the existing key; failed unlock never silently creates a replacement vault or enables unapproved temporary chat.
+- Sidebar uses text-only Mars, Projects and Files; the Files page lists validated user-selected attachments in the current workspace session, not generated images or general filesystem contents. It deliberately does not retain original file bytes or an unencrypted inventory across restarts.
+- The composer picker lists previously authenticated, credential-bound cloud catalogs and successfully discovered local catalogs, with Connect separated from selection. Catalog success is not evidence that a chat request succeeds. Known local servers are rechecked without initiating model downloads; no paid request was made. New connections must use the existing authorization and consent workflow.
+- Model detail displays published metadata, individual GGUF sizes, estimated memory fit on this Mac, unknown state where metadata is absent, and a per-file verified-download confirmation. Estimates are not measurements of the model's architecture, runtime or quality; actual download requires verified metadata and explicit confirmation.
+
+### Execution evidence
+
+| Check | Result |
+|---|---|
+| `cargo +1.88.0 clippy --all-targets -- -D warnings` and newest installed Rust equivalent | Pass, exit 0 |
+| Encrypted old-schema upgrade regression (`cargo test --lib` focused vault test) | Pass, original message retained |
+| `MARS_BUILD_DIR=<fresh temp directory> sh scripts/mac.sh` | Production native bundle built and signed; offline harness passed, full script stopped at loopback fixture bind (`PermissionError: Operation not permitted`) |
+| `target/release/runner-check --offline` | Pass: disposable storage failure/reopen, native image and PDF checks, compatibility estimates, all measured default theme contrasts |
+| `target/release/runner-check --snapshots` | Pass: 36 native offscreen fixture captures, 920×620 and 1280×840, light and dark. Welcome, recovery, Files and Models were visually inspected; synthetic examples, not screenshots of the owner's installed app |
+| `MARS_BUILD_DIR=<signed build directory> python3 tests/install.py` | Pass: disposable installer rotation, active bundle detection and rollback |
+| `codesign --verify --strict --deep <signed build>/Mars.app` | Pass |
+| Owner's original vault recovery, live model/chat/tool calls, actual update and keyboard/VoiceOver interaction | Untested; original vault preserved, managed workspace cannot write to owner Applications, no paid/model download consent |
+
+Prior hosted macOS jobs were canceled while waiting for a runner. Qualification of this exact new commit requires hosted checks. No merge or force push.

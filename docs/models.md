@@ -11,7 +11,7 @@ For a trusted direct HTTPS URL, pass the URL via stdin and select a private dire
 
 Repeat with the same checksum to resume. A server ignoring Range restarts the transfer. A redirect fails. Cancellation by terminating the command leaves a partial file. The local header check accepts little-endian GGUF v2/v3. Specific architectures depend on the supplied executable. Context sizing is experimental. Model catalog, MLX, Metal profiling and resident model scheduling remain open.
 
-Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](testing.md) · [Open gates](../reports/qualification.md)
 
 ## Direct local completion
 
@@ -39,3 +39,20 @@ Within one Mars app process all windows share one direct worker slot until the p
 In Local, choose Scan local folder and select a trusted directory such as your AI folder. This only reads directory metadata. Mars lists candidate GGUF files and executable llama-cli files. The scan skips hidden entries, links, known ggml-vocab files and other devices. It stops at four levels below the chosen directory, 4,096 entries or 64 results. Narrow the selection for partial results. File names are hints. Choosing a model runs the metadata planner, which can reject unsupported architectures. Choosing a tool never executes it. Confirm the exact paths before approving a run. The one-shot engine exits after completion.
 
 For an already running server, use the Chat model picker and enter a port explicitly. Mars cannot unload a server owned by another application. No OpenCode settings or model downloads are required. MLX model directories and specialized quantizations need a compatible server or engine.
+
+### Choosing a local model
+
+On the desktop branch, each supported search result suggests a specific GGUF
+file. Select the repository name to compare other variants. Mars checks the
+published size against disk space and estimates memory use for a 4,096-token
+context, including a runtime reserve.
+
+| Indicator | Meaning |
+| --- | --- |
+| ✓ Recommended or likely fits | The estimated footprint leaves memory available for macOS and other apps. |
+| ✕ Limited headroom or too large | Try a smaller model or a lower-bit quantization. |
+| ✕ Not enough disk | Free space or choose a smaller download. |
+| ? Unknown | Mars lacks enough information to estimate fit. |
+
+Fit is an estimate. The runtime must also support the model architecture.
+Downloaded weights have their own licenses. See the [provider matrix](providers.md).

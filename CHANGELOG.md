@@ -16,9 +16,9 @@
 - 053f8f8 separated reported token counts from chat content.
 - 07b65fd added recoverable session removal and refusal on active drafts.
 
-Run sh scripts/verify.sh. See TEST_REPORT.md for covered cases. No production release has been published.
+Run sh scripts/verify.sh. See docs/testing.md for covered cases. No production release has been published.
 
-Development evidence at `07b65fd` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+Development evidence at `07b65fd` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](docs/testing.md) · [Open gates](reports/qualification.md)
 
 ## Native integration and recovery
 

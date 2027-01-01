@@ -21,4 +21,4 @@ Automatic reads use noninteractive authentication contexts. An explicit vault au
 - Model output and attachment contents are treated as untrusted data.
 - No formal security audit or production hardening claim is made.
 
-See [SECURITY_REPORT.md](SECURITY_REPORT.md) and [PRIVATE_STORAGE.md](PRIVATE_STORAGE.md) for implementation-level evidence and open items.
+See [docs/security.md](docs/security.md) and [docs/storage.md](docs/storage.md) for implementation-level evidence and open items.
