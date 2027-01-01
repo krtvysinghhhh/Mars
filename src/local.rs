@@ -15,9 +15,8 @@ pub fn inspect(path: &Path) -> io::Result<u64> {
     }
     let mut header = [0; 8];
     File::open(path)?.read_exact(&mut header)?;
-    if &header[..4] != b"GGUF"
-        || !matches!(u32::from_le_bytes(header[4..].try_into().unwrap()), 2 | 3)
-    {
+    let version = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+    if &header[..4] != b"GGUF" || !matches!(version, 2 | 3) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(meta.len())
@@ -291,26 +290,37 @@ fn chat_attempt(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    if let Err(err) = child.stdin.take().unwrap().write_all(text.as_bytes()) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(err);
-    }
-    let pipe = child.stdout.take().unwrap();
+    let pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("Local stdout unavailable"))?;
     let reader = thread::spawn(move || {
         let mut data = Vec::new();
         pipe.take(1_048_577).read_to_end(&mut data)?;
         Ok::<_, io::Error>(data)
     });
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("Local stdin unavailable"))?;
+    let payload = text.as_bytes().to_vec();
+    let writer = thread::spawn(move || {
+        let res = stdin.write_all(&payload);
+        drop(stdin);
+        res
+    });
     while child.try_wait()?.is_none() {
         if interrupted() {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = writer.join();
+            let _ = reader.join();
             return Err(io::ErrorKind::Interrupted.into());
         }
-        thread::sleep(Duration::from_millis(40));
+        thread::sleep(Duration::from_millis(25));
     }
     let result = child.wait()?;
+    let write_res = writer.join();
     let data = reader
         .join()
         .map_err(|_| io::Error::other("Local output interrupted"))??;
@@ -322,6 +332,11 @@ fn chat_attempt(
     }
     if !result.success() {
         return Err(io::Error::other("Local worker failed"));
+    }
+    if let Ok(Err(err)) = write_res {
+        if err.kind() != io::ErrorKind::BrokenPipe {
+            return Err(err);
+        }
     }
     Ok(sanitize_local_reply(&String::from_utf8_lossy(&data), text))
 }
