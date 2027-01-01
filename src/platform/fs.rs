@@ -14,7 +14,9 @@ const WINDOWS_RESERVED_NAMES: &[&str] = &[
 /// reserved device names, alternate data streams, and UNC escapes.
 pub fn validate_path_safety(path: &Path) -> Result<(), String> {
     let raw = path.to_string_lossy();
-    if raw.starts_with(r"\\") || raw.starts_with("//") {
+    let is_ext_local =
+        raw.starts_with(r"\\?\") && !raw.to_ascii_uppercase().starts_with(r"\\?\UNC\");
+    if !is_ext_local && (raw.starts_with(r"\\") || raw.starts_with("//")) {
         return Err("UNC network paths are not permitted inside workspace scope.".into());
     }
 

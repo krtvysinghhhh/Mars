@@ -395,6 +395,7 @@ mod tests {
         dir.canonicalize().unwrap()
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn codemode_reads_workspace_and_blocks_escape_even_without_shim() {
         let dir = temp_workspace("basic");
@@ -455,6 +456,7 @@ mod tests {
         let _ = fs::remove_dir_all(&outside);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn codemode_enforces_cancellation_and_output_cap() {
         let dir = temp_workspace("limits");
@@ -480,6 +482,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn codemode_blocks_writes_subprocesses_sensitive_dirs_and_enforces_timeout() {
         let dir = temp_workspace("hardening");

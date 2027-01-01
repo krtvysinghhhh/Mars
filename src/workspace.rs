@@ -368,9 +368,40 @@ fn exact(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(unix))]
+fn is_gitignored_portable(root: &Path, relative: &str) -> bool {
+    let Ok(raw) = std::fs::read_to_string(root.join(".gitignore")) else {
+        return false;
+    };
+    let rel_norm = relative.replace('\\', "/");
+    let leaf = rel_norm.rsplit('/').next().unwrap_or(&rel_norm);
+    for line in raw.lines() {
+        let pat = line.trim();
+        if pat.is_empty() || pat.starts_with('#') || pat.starts_with('!') {
+            continue;
+        }
+        let pat = pat.trim_end_matches('/');
+        if pat == rel_norm || pat == leaf || rel_norm.starts_with(&format!("{pat}/")) {
+            return true;
+        }
+        if let Some(suffix) = pat.strip_prefix('*') {
+            if leaf.ends_with(suffix) || rel_norm.ends_with(suffix) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(unix))]
 fn allowed(root: &Path, relative: &str) -> io::Result<File> {
+    if relative.is_empty()
+        || relative.split('/').any(sensitive)
+        || is_gitignored_portable(root, relative)
+    {
+        return Err(deny());
+    }
     let target = crate::platform::fs::ensure_within_workspace(root, Path::new(relative))
-        .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+        .map_err(|_| deny())?;
     crate::platform::fs::open_readonly_nofollow(&target)
 }
 
@@ -607,8 +638,45 @@ pub fn list_dir(root: &Path, relative: &str) -> Result<Vec<String>, String> {
     }
     #[cfg(not(unix))]
     {
-        let _ = (root, relative);
-        Err("Unsupported platform.".into())
+        let dir_path = if relative.is_empty() {
+            root.to_path_buf()
+        } else {
+            crate::platform::fs::ensure_within_workspace(root, Path::new(relative))
+                .map_err(|_| "Directory is not permitted.".to_string())?
+        };
+        let mut entries = Vec::new();
+        for entry in
+            std::fs::read_dir(&dir_path).map_err(|_| "Directory is not readable.".to_string())?
+        {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            if crate::platform::fs::is_reparse_or_symlink(&path) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if sensitive(&name) {
+                continue;
+            }
+            let rel = if relative.is_empty() {
+                name.clone()
+            } else {
+                format!("{relative}/{name}")
+            };
+            if is_gitignored_portable(root, &rel) {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                entries.push(format!("{name}/"));
+            } else if meta.is_file() {
+                entries.push(name);
+            }
+        }
+        entries.sort();
+        entries.truncate(MAX_LIST_ENTRIES);
+        Ok(entries)
     }
 }
 
@@ -657,8 +725,74 @@ fn search_bounded(
     }
     #[cfg(not(unix))]
     {
-        let _ = (root, relative, query, max_results, glob);
-        Err("Unsupported platform.".into())
+        let start = if relative.is_empty() {
+            root.to_path_buf()
+        } else {
+            crate::platform::fs::ensure_within_workspace(root, Path::new(relative))
+                .map_err(|_| "Directory is not permitted.".to_string())?
+        };
+        let mut results = Vec::new();
+        let mut stack = vec![(start, String::new(), 0usize)];
+        let mut files = 0usize;
+        let mut capped = false;
+        while let Some((dir, prefix, depth)) = stack.pop() {
+            if depth > MAX_SEARCH_DEPTH || files >= MAX_SEARCH_FILES || results.len() >= max_results
+            {
+                capped = true;
+                break;
+            }
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if crate::platform::fs::is_reparse_or_symlink(&path) {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if sensitive(&name) {
+                    continue;
+                }
+                let rel = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                if is_gitignored_portable(root, &rel) {
+                    continue;
+                }
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    stack.push((path, rel, depth + 1));
+                } else if meta.is_file() && meta.len() <= 65536 {
+                    files += 1;
+                    if glob {
+                        if rel.contains(query) || name.contains(query) {
+                            results.push(rel);
+                        }
+                    } else if let Ok(text) = std::fs::read_to_string(&path) {
+                        if !sensitive_text(&text) {
+                            for (idx, line) in text.lines().enumerate() {
+                                if line.contains(query) {
+                                    results.push(format!("{rel}:{}:{}", idx + 1, line.trim()));
+                                    if results.len() >= max_results {
+                                        capped = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if results.len() >= max_results {
+                    capped = true;
+                    break;
+                }
+            }
+        }
+        Ok((results, capped))
     }
 }
 
@@ -1037,8 +1171,42 @@ pub fn execute_write(
     }
     #[cfg(not(unix))]
     {
-        let _ = (root, relative, content, expected);
-        Err("Unsupported platform.".into())
+        let bytes = content.as_bytes();
+        if bytes.is_empty() || bytes.len() > MAX_WRITE_BYTES || bytes.contains(&0) {
+            return Err("Write content is not permitted.".into());
+        }
+        let rel_path = Path::new(relative);
+        crate::platform::fs::validate_path_safety(rel_path)?;
+        if relative.split('/').any(sensitive) {
+            return Err("Path is not permitted.".into());
+        }
+        let canon_root = root
+            .canonicalize()
+            .map_err(|_| "Workspace unavailable.".to_string())?;
+        let dest = canon_root.join(rel_path);
+        let parent = dest.parent().ok_or("Path is not permitted.")?;
+        if crate::platform::fs::is_reparse_or_symlink(parent)
+            || crate::platform::fs::is_reparse_or_symlink(&dest)
+        {
+            return Err("Path is not permitted.".into());
+        }
+        let existing = std::fs::read(&dest).ok();
+        let current_pre = precondition(existing.as_deref());
+        if current_pre != expected {
+            return Err("File changed before applying the edit. Review the diff again.".into());
+        }
+        let temp = parent.join(format!(".mars-write-{}.tmp", std::process::id()));
+        std::fs::write(&temp, bytes).map_err(|_| "Cannot write temporary file.".to_string())?;
+        std::fs::rename(&temp, &dest).map_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+            "Atomic replacement failed.".to_string()
+        })?;
+        let action = if existing.is_some() {
+            "Updated"
+        } else {
+            "Created"
+        };
+        Ok(format!("{action} {relative} ({} bytes).", bytes.len()))
     }
 }
 

@@ -301,7 +301,9 @@ mod tests {
 
         restore(&state, &ws, &id1).unwrap();
         assert_eq!(
-            fs::read_to_string(ws.join("app.rs")).unwrap(),
+            fs::read_to_string(ws.join("app.rs"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "fn main() { println!(\"v1\"); }\n"
         );
         let listed = list(&state, &ws).unwrap();
