@@ -381,6 +381,7 @@ fn run_python_with_timeout(
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     fn temp_workspace(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "mars-cm-{tag}-{}-{}",
