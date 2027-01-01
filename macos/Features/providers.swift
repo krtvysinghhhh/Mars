@@ -39,9 +39,11 @@ enum KeyServices {
         }
     }
 
-    /// Sanitized diagnostic: count of secret-material Keychain reads this
-    /// session (never secret content). Shown in Settings > Diagnostics.
+    /// Sanitized diagnostics (never secret content). Shown in Settings > Diagnostics.
     static var secretReadCount = 0
+    static var cacheHitCount = 0
+    static var joinedRequestCount = 0
+    static var lastStatus: OSStatus = errSecSuccess
 
     static func read(_ item: [String: Any], interactive: Bool = false) -> (OSStatus, Data?) {
         secretReadCount += 1
@@ -49,29 +51,40 @@ enum KeyServices {
         query[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
+        lastStatus = status
         return (status, result as? Data)
     }
 
-    @MainActor static var pending: Task<Data?, Never>?
+    @MainActor static var pending: Task<(OSStatus, Data?), Never>?
     @MainActor static var pendingAccount: String?
-    @MainActor static func authorize(_ item: [String: Any]) async -> Data? {
+    @MainActor static func authorizeWithStatus(_ item: [String: Any]) async -> (OSStatus, Data?) {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
-        return nil
+        return (errSecInteractionNotAllowed, nil)
         #else
         guard let service = item[kSecAttrService as String] as? String,
-              let account = item[kSecAttrAccount as String] as? String else { return nil }
+              let account = item[kSecAttrAccount as String] as? String else { return (errSecParam, nil) }
         let address = service + "|" + account
-        if let pending { return pendingAccount == address ? await pending.value : nil }
-        guard NSApp.isActive else { return nil }
-        let request = Task.detached(priority: .userInitiated) { () -> Data? in
-            let (status, raw) = read(item, interactive: true)
-            return status == errSecSuccess ? raw : nil
+        if let pending {
+            if pendingAccount == address {
+                joinedRequestCount += 1
+                return await pending.value
+            }
+            return (errSecInteractionNotAllowed, nil)
+        }
+        guard NSApp.isActive else { return (errSecInteractionNotAllowed, nil) }
+        let request = Task.detached(priority: .userInitiated) { () -> (OSStatus, Data?) in
+            read(item, interactive: true)
         }
         pendingAccount = address
         pending = request
         defer { pending = nil; pendingAccount = nil }
         return await request.value
         #endif
+    }
+
+    @MainActor static func authorize(_ item: [String: Any]) async -> Data? {
+        let (status, raw) = await authorizeWithStatus(item)
+        return status == errSecSuccess ? raw : nil
     }
 }
 
@@ -140,6 +153,12 @@ enum Credentials {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         return errSecInteractionNotAllowed
         #else
+        if !payload.isEmpty {
+            cacheLock.lock()
+            let unchanged = cache[name] == payload
+            cacheLock.unlock()
+            if unchanged { return errSecSuccess }
+        }
         defer {
             namesLock.lock(); cachedNames = nil; namesLock.unlock()
             if payload.isEmpty { invalidate(name) } else { cacheLock.lock(); cache[name] = payload; cacheLock.unlock() }
@@ -163,7 +182,10 @@ enum Credentials {
         return nil
         #else
         cacheLock.lock(); let hit = cache[name]; cacheLock.unlock()
-        if let hit { return hit }
+        if let hit {
+            KeyServices.cacheHitCount += 1
+            return hit
+        }
         let (status, data) = KeyServices.read(query(name))
         guard status == errSecSuccess, let data else { return nil }
         cacheLock.lock(); cache[name] = data; cacheLock.unlock()
@@ -203,6 +225,17 @@ enum VaultKey {
         return Data(text.utf8)
     }
 
+    enum AuthState: String {
+        case uninitialized = "Uninitialized"
+        case loading = "Loading"
+        case available = "Available"
+        case locked = "Locked"
+        case authorizationRequired = "Authorization required"
+        case authorizationDenied = "Authorization denied"
+        case temporarilyUnavailable = "Temporarily unavailable"
+    }
+
+    @MainActor static private(set) var authState: AuthState = .uninitialized
     @MainActor private static var cached: Data?
     @MainActor private static var expiry: Task<Void, Never>?
     @MainActor private static var sleepObserverInstalled = false
@@ -227,16 +260,22 @@ enum VaultKey {
             existing.resetBytes(in: 0..<existing.count)
         }
         cached = nil
+        if authState == .available { authState = .locked }
+    }
+
+    @MainActor static func clearDenial() {
+        if authState == .authorizationDenied { authState = .authorizationRequired }
     }
 
     /// Retain the authorized vault key for an active 30-minute sliding session
-    /// window (cleared immediately on macOS sleep/screen lock or explicit lock)
-    /// so authorized sessions do not repeatedly trigger Keychain prompts every 60s.
+    /// window (cleared only on macOS sleep/screen lock, explicit lock, or termination —
+    /// never on transient focus loss or OAuth browser transitions).
     @MainActor private static func remember(_ bytes: Data?) -> Data? {
         #if !MARS_KEYCHAIN_TEST
         if let bytes {
             installSleepObserverIfNeeded()
             cached = bytes
+            authState = .available
             expiry?.cancel()
             expiry = Task {
                 do { try await Task.sleep(nanoseconds: 1_800_000_000_000) } catch { return }
@@ -247,13 +286,32 @@ enum VaultKey {
         return bytes
     }
 
-    @MainActor static func authorize() async -> Bool {
+    @MainActor static func authorize(userInitiated: Bool = true) async -> Bool {
         #if MARS_RUNNER_TEST || MARS_UI_TEST
         return false
         #else
-        if cached != nil { return true }
-        let raw = await KeyServices.authorize(item)
-        return remember(raw.flatMap(normalize)) != nil
+        if cached != nil {
+            KeyServices.cacheHitCount += 1
+            authState = .available
+            return true
+        }
+        if !userInitiated && authState == .authorizationDenied {
+            return false
+        }
+        authState = .loading
+        let (status, raw) = await KeyServices.authorizeWithStatus(item)
+        if status == errSecSuccess, let normalized = raw.flatMap(normalize) {
+            return remember(normalized) != nil
+        }
+        switch status {
+        case errSecUserCanceled, errSecAuthFailed:
+            authState = .authorizationDenied
+        case errSecInteractionNotAllowed:
+            authState = .authorizationRequired
+        default:
+            authState = .temporarilyUnavailable
+        }
+        return false
         #endif
     }
 
@@ -262,11 +320,28 @@ enum VaultKey {
         // Test builds never touch this Mac's Keychain.
         return Data(repeating: 35, count: 32)
         #else
-        if let cached { return remember(cached) }
+        if let cached {
+            KeyServices.cacheHitCount += 1
+            return remember(cached)
+        }
+        if authState == .authorizationDenied { return nil }
         guard KeyServices.pending == nil else { return nil }
         let (status, value) = KeyServices.read(item)
         if status == errSecSuccess {
             return remember(value.flatMap(normalize))
+        }
+        switch status {
+        case errSecInteractionNotAllowed:
+            authState = .authorizationRequired
+            return nil
+        case errSecUserCanceled, errSecAuthFailed:
+            authState = .authorizationDenied
+            return nil
+        case errSecItemNotFound:
+            break
+        default:
+            authState = .temporarilyUnavailable
+            return nil
         }
         guard create && status == errSecItemNotFound else { return nil }
         var bytes = Data(count: 32)

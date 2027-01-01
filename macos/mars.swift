@@ -31,12 +31,12 @@ struct MarsApp: App {
         WindowGroup(id: "workspace") {
             if let folder = try? Self.directory() {
                 AccountGate { Workspace(home: folder) }
-                    .onReceive(NotificationCenter.default.publisher(
-                        for: NSApplication.didResignActiveNotification)) { _ in
+                    .onReceive(NSWorkspace.shared.notificationCenter.publisher(
+                        for: NSWorkspace.willSleepNotification)) { _ in
                         VaultKey.lock()
                     }
                     .onReceive(NSWorkspace.shared.notificationCenter.publisher(
-                        for: NSWorkspace.willSleepNotification)) { _ in
+                        for: NSWorkspace.screensDidSleepNotification)) { _ in
                         VaultKey.lock()
                     }
             } else { Text("Cannot open Mars data directory.") }
