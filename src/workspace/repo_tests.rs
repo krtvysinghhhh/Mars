@@ -84,7 +84,10 @@ fn detects_root_from_subdirectory_nested_repo_and_worktree() {
     let wt_meta = inspect_repository(wt_path.to_str().unwrap()).unwrap();
     assert_eq!(
         wt_meta.root,
-        wt_path.canonicalize().unwrap().to_str().unwrap()
+        crate::workspace::canonical_root(wt_path.to_str().unwrap())
+            .unwrap()
+            .to_str()
+            .unwrap()
     );
     assert_eq!(wt_meta.branch, "wt-branch");
     assert!(wt_meta.is_worktree);
