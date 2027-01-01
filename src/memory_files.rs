@@ -1,10 +1,13 @@
 //! Frozen-snapshot MEMORY.md / USER.md / SOUL.md memory files, prompt-injection
-//! threat scanning, background Skill Curator (stale/archive lifecycle), and
+//! threat scanning, atomic file persistence, background Skill Curator, and
 //! independent `/review` audit builder.
 
 use serde_json::{json, Value};
-use std::fs;
-use std::path::Path;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_MEMORY_BYTES: usize = 8192;
@@ -28,12 +31,27 @@ fn scan_threats(text: &str) -> Vec<String> {
         .collect()
 }
 
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Load a frozen session-start snapshot of `SOUL.md`, `MEMORY.md`, and `USER.md`.
 /// Mid-session edits go directly to disk without mutating this snapshot so
 /// Anthropic/OpenAI prompt/KV caches stay warm for the entire session.
 pub fn load_frozen_snapshot(root: &Path) -> Value {
     let read_capped = |name: &str, max: usize| -> (String, Vec<String>) {
         let path = root.join(name);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return (String::new(), vec![format!("Refused symlinked memory file: {name}")]);
+        }
         let Ok(raw) = fs::read_to_string(&path) else {
             return (String::new(), Vec::new());
         };
@@ -56,7 +74,8 @@ pub fn load_frozen_snapshot(root: &Path) -> Value {
     })
 }
 
-/// Save one of `SOUL.md`, `MEMORY.md`, or `USER.md` atomically with size caps.
+/// Save one of `SOUL.md`, `MEMORY.md`, or `USER.md` atomically via temp-file +
+/// `sync_all` + atomic `rename`, rejecting symlinks and enforcing size caps.
 pub fn save_memory_file(root: &Path, kind: &str, content: &str) -> Result<Value, String> {
     let (filename, limit) = match kind {
         "soul" | "SOUL.md" => ("SOUL.md", MAX_SOUL_BYTES),
@@ -64,12 +83,60 @@ pub fn save_memory_file(root: &Path, kind: &str, content: &str) -> Result<Value,
         "user" | "USER.md" => ("USER.md", MAX_USER_BYTES),
         _ => return Err("Memory file must be 'soul', 'memory', or 'user'.".into()),
     };
+    if root.as_os_str().is_empty() {
+        return Err("Memory directory path cannot be empty.".into());
+    }
     if content.len() > limit {
         return Err(format!("{filename} exceeds {limit}-byte limit."));
     }
-    fs::create_dir_all(root).map_err(|_| "Cannot create memory directory.")?;
-    let path = root.join(filename);
-    fs::write(&path, content).map_err(|_| "Cannot write memory file.")?;
+    if let Ok(meta) = fs::symlink_metadata(root) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("Memory directory must be a regular directory (symlinks rejected).".into());
+        }
+    } else {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder
+            .create(root)
+            .map_err(|_| "Cannot create memory directory.")?;
+    }
+
+    let dest = root.join(filename);
+    if let Ok(meta) = fs::symlink_metadata(&dest) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(format!(
+                "Refusing to overwrite non-regular or symlinked {filename}."
+            ));
+        }
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = root.join(format!(".tmp-{filename}-{}-{nanos}", std::process::id()));
+    let mut guard = TempFileGuard {
+        path: tmp_path.clone(),
+        armed: true,
+    };
+
+    let mut opts = OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|_| "Cannot create temporary memory file.")?;
+    file.write_all(content.as_bytes())
+        .map_err(|_| "Cannot write memory file.")?;
+    file.sync_all().map_err(|_| "Cannot sync memory file.")?;
+    drop(file);
+
+    fs::rename(&tmp_path, &dest).map_err(|_| "Cannot atomically replace memory file.")?;
+    guard.armed = false;
+
     let warnings = scan_threats(content);
     Ok(json!({"file": filename, "bytes": content.len(), "warnings": warnings}))
 }
@@ -146,12 +213,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frozen_memory_snapshot_and_curator_work() {
+    fn frozen_memory_snapshot_atomic_write_and_symlink_rejection() {
         let dir = std::env::temp_dir().join(format!("mars-memfiles-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         save_memory_file(&dir, "soul", "Be direct and precise.").unwrap();
         save_memory_file(&dir, "memory", "Project uses Rust 2021 + SwiftUI.").unwrap();
         save_memory_file(&dir, "user", "Prefers concise diffs.").unwrap();
+
+        // Oversized write fails without corrupting the existing valid file.
+        let huge = "x".repeat(MAX_USER_BYTES + 10);
+        assert!(save_memory_file(&dir, "user", &huge).is_err());
+        assert_eq!(fs::read_to_string(dir.join("USER.md")).unwrap(), "Prefers concise diffs.");
+
+        // Destination symlink is rejected.
+        #[cfg(unix)]
+        {
+            let outside = std::env::temp_dir().join(format!("mars-mem-out-{}.txt", std::process::id()));
+            fs::write(&outside, "outside").unwrap();
+            let _ = fs::remove_file(dir.join("SOUL.md"));
+            std::os::unix::fs::symlink(&outside, dir.join("SOUL.md")).unwrap();
+            assert!(save_memory_file(&dir, "soul", "overwrite attempt").is_err());
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
+            let _ = fs::remove_file(&outside);
+            let _ = fs::remove_file(dir.join("SOUL.md"));
+            save_memory_file(&dir, "soul", "Be direct and precise.").unwrap();
+        }
+
+        // No stray temporary files left behind.
+        let temp_leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
+            .collect();
+        assert!(temp_leftovers.is_empty());
 
         let snap = load_frozen_snapshot(&dir);
         assert_eq!(snap["soul"], "Be direct and precise.");
