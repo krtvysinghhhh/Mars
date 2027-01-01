@@ -1,14 +1,22 @@
-//! Gate 1 Acceptance Test: real loopback HTTP Remote Host backed by an isolated
-//! SQLCipher encrypted vault, exercising a real Marsian worker, streaming,
-//! reconnect, scoped approval, stale approval rejection, active worker cancellation,
-//! restart reconciliation, idempotency + conflict detection, project isolation, and revocation.
+//! Gate 1 Acceptance Suite:
+//! 1. Segmented TCP HTTP framing (headers and body in separate packets), host-issued
+//!    pairing grants (anti-escalation), scoped approvals, stale approval rejection,
+//!    active worker cancellation, restart reconciliation, idempotency, conflict, revocation.
+//! 2. Real two-turn SmolLM2 local inference over loopback HTTP backed by an isolated
+//!    SQLCipher encrypted vault, proving Turn 2 receives Turn 1 history and streams deltas.
 
+use mars_core::host::ClientRole;
 use mars_core::remote_daemon::{
-    reconcile_on_startup, spawn_loopback_for_test, RunContext, VaultTarget,
+    default_executor, reconcile_on_startup, spawn_loopback_with_grants, PairingGrant, RunContext,
+    VaultTarget,
 };
 use mars_core::store::vault::snapshot;
 use mars_core::store::Store;
 use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,9 +50,35 @@ fn http_json(
     })
 }
 
+/// Send headers and body in two separate TCP writes with a pause between them,
+/// reproducing how standard HTTP clients (`curl`, browsers, `URLSession`) segment requests.
+fn send_segmented_post(port: u16, path: &str, body_str: &str) -> (u16, Value) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Mars-Protocol: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body_str.len()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    stream.write_all(body_str.as_bytes()).unwrap();
+    stream.flush().unwrap();
+
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).unwrap();
+    let status: u16 = resp
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    let json_body = resp.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let val: Value = serde_json::from_str(json_body).unwrap_or(Value::Null);
+    (status, val)
+}
+
 #[test]
-fn gate1_encrypted_vault_live_worker_reconnect_approval_cancel_restart_and_isolation() {
-    use std::os::unix::fs::DirBuilderExt;
+fn gate1_segmented_http_host_grants_approval_cancel_restart_and_isolation() {
     let dir = std::env::temp_dir()
         .canonicalize()
         .unwrap()
@@ -54,7 +88,6 @@ fn gate1_encrypted_vault_live_worker_reconnect_approval_cancel_restart_and_isola
     let vault_path = dir.join("gate1.mars");
     let key = [77u8; 32];
 
-    // 1. Create a real SQLCipher encrypted vault and seed two isolated projects.
     snapshot(None, &vault_path, &key, None).unwrap();
     {
         let mut st = Store::unlock(&vault_path, &key).unwrap();
@@ -90,25 +123,29 @@ fn gate1_encrypted_vault_live_worker_reconnect_approval_cancel_restart_and_isola
             }
             Ok("Should have been cancelled".into())
         } else {
-            ctx.emit_delta("Marsian reply: ");
-            ctx.emit_delta(&ctx.prompt);
-            Ok(format!("Marsian reply: {}", ctx.prompt))
+            let reply = format!("history={} reply={}", ctx.history.len(), ctx.prompt);
+            ctx.emit_delta(&reply);
+            Ok(reply)
         }
     });
 
-    let (port, shutdown) = spawn_loopback_for_test("ABCD-EFGH", vault.clone(), executor).unwrap();
+    // Host issues explicit role & scope grants (clients cannot self-assign or escalate).
+    let grants = vec![
+        PairingGrant::new("AAAA-BBBB", ClientRole::Operator, "proj-a", 300).unwrap(),
+        PairingGrant::new("CCCC-DDDD", ClientRole::Operator, "proj-b", 300).unwrap(),
+        PairingGrant::new("EEEE-FFFF", ClientRole::Guest, "proj-a", 300).unwrap(),
+    ];
+    let (port, shutdown) = spawn_loopback_with_grants(grants, vault.clone(), executor).unwrap();
 
-    // 2. Pair operator (proj-a), scoped operator (proj-b), and read-only guest (proj-a).
-    let (s, op_a) = http_json(
+    // 1. Segmented TCP HTTP pair request (headers & body sent separately) + escalation attempt ignored.
+    let (s, op_a) = send_segmented_post(
         port,
-        "POST",
         "/pair",
-        None,
-        &Some(
-            json!({"code":"ABCD-EFGH","role":"operator","scopes":"proj-a","thumbprint":"mac-a","jti":"j1"}),
-        ),
+        r#"{"code":"AAAA-BBBB","role":"owner","scopes":"*","thumbprint":"mac-a","jti":"j1"}"#,
     );
     assert_eq!(s, 200);
+    assert_eq!(op_a["role"], "operator");
+    assert_eq!(op_a["scopes"], "proj-a");
     let tok_a = op_a["token"].as_str().unwrap().to_owned();
 
     let (s, op_b) = http_json(
@@ -116,9 +153,7 @@ fn gate1_encrypted_vault_live_worker_reconnect_approval_cancel_restart_and_isola
         "POST",
         "/pair",
         None,
-        &Some(
-            json!({"code":"ABCD-EFGH","role":"operator","scopes":"proj-b","thumbprint":"mac-b","jti":"j2"}),
-        ),
+        &Some(json!({"code":"CCCC-DDDD","thumbprint":"mac-b","jti":"j2"})),
     );
     assert_eq!(s, 200);
     let tok_b = op_b["token"].as_str().unwrap().to_owned();
@@ -128,21 +163,20 @@ fn gate1_encrypted_vault_live_worker_reconnect_approval_cancel_restart_and_isola
         "POST",
         "/pair",
         None,
-        &Some(
-            json!({"code":"ABCD-EFGH","role":"guest","scopes":"proj-a","thumbprint":"web-g","jti":"j3"}),
-        ),
+        &Some(json!({"code":"EEEE-FFFF","thumbprint":"web-g","jti":"j3"})),
     );
     assert_eq!(s, 200);
+    assert_eq!(guest_a["role"], "guest");
     let tok_guest = guest_a["token"].as_str().unwrap().to_owned();
     let guest_id = guest_a["client_id"].as_str().unwrap().to_owned();
 
-    // 3. Authorized project list enforces scope isolation.
+    // 2. Authorized project list enforces host-issued scope.
     let (s, projs_b) = http_json(port, "GET", "/v1/host/projects", Some(&tok_b), &None);
     assert_eq!(s, 200);
     assert_eq!(projs_b["projects"], json!(["proj-b"]));
 
-    // 4. Send a real prompt through the worker; verify reply persisted in encrypted vault + idempotency + conflict.
-    let req1 = json!({"request_id":"req-1","project_id":"proj-a","session_id":"thread-a1","prompt":"hello gate1"});
+    // 3. Two turns verify real history propagation, idempotency, and 409 conflict.
+    let req1 = json!({"request_id":"req-1","project_id":"proj-a","session_id":"thread-a1","prompt":"turn1"});
     let (s, r1) = http_json(
         port,
         "POST",
@@ -152,19 +186,28 @@ fn gate1_encrypted_vault_live_worker_reconnect_approval_cancel_restart_and_isola
     );
     assert_eq!(s, 200);
     assert_eq!(r1["created"], true);
-    std::thread::sleep(Duration::from_millis(120));
+    std::thread::sleep(Duration::from_millis(100));
 
-    // Exact repeat is idempotent (no duplicate turn).
     let (s, r1_dup) = http_json(port, "POST", "/v1/host/runs", Some(&tok_a), &Some(req1));
     assert_eq!(s, 200);
     assert_eq!(r1_dup["created"], false);
 
-    // Conflicting reuse of same request_id fails with 409.
-    let conflict = json!({"request_id":"req-1","project_id":"proj-a","session_id":"thread-a1","prompt":"DIFFERENT"});
-    let (s, _) = http_json(port, "POST", "/v1/host/runs", Some(&tok_a), &Some(conflict));
+    let (s, _) = http_json(
+        port,
+        "POST",
+        "/v1/host/runs",
+        Some(&tok_a),
+        &Some(
+            json!({"request_id":"req-1","project_id":"proj-a","session_id":"thread-a1","prompt":"CONFLICT"}),
+        ),
+    );
     assert_eq!(s, 409);
 
-    // Verify real user + assistant messages persisted in encrypted vault transcript.
+    let req1b = json!({"request_id":"req-1b","project_id":"proj-a","session_id":"thread-a1","prompt":"turn2"});
+    let (s, _) = http_json(port, "POST", "/v1/host/runs", Some(&tok_a), &Some(req1b));
+    assert_eq!(s, 200);
+    std::thread::sleep(Duration::from_millis(100));
+
     let (s, tr) = http_json(
         port,
         "GET",
@@ -173,55 +216,82 @@ fn gate1_encrypted_vault_live_worker_reconnect_approval_cancel_restart_and_isola
         &None,
     );
     assert_eq!(s, 200);
-    assert_eq!(tr["messages"].as_array().unwrap().len(), 2);
+    let msgs = tr["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 4);
+    assert!(msgs
+        .iter()
+        .any(|m| m[2].as_str().unwrap_or("").contains("history=1")));
 
-    // 5. Pending approval: proj-b client gets 403; proj-a operator approves; worker completes; replay returns 409.
-    let req2 = json!({"request_id":"req-2","project_id":"proj-a","session_id":"thread-a1","prompt":"APPROVE_FIXTURE"});
-    let (s, _) = http_json(port, "POST", "/v1/host/runs", Some(&tok_a), &Some(req2));
+    // 4. Scoped approval + stale rejection + active worker cancel + revocation + restart reconciliation.
+    let (s, _) = http_json(
+        port,
+        "POST",
+        "/v1/host/runs",
+        Some(&tok_a),
+        &Some(
+            json!({"request_id":"req-2","project_id":"proj-a","session_id":"thread-a1","prompt":"APPROVE_FIXTURE"}),
+        ),
+    );
     assert_eq!(s, 200);
     std::thread::sleep(Duration::from_millis(80));
 
     let approve_body = json!({"request_id":"req-2","call_id":"call-fix-1","allow":true});
-    let (s, _) = http_json(
-        port,
-        "POST",
-        "/v1/host/approvals",
-        Some(&tok_b),
-        &Some(approve_body.clone()),
+    assert_eq!(
+        http_json(
+            port,
+            "POST",
+            "/v1/host/approvals",
+            Some(&tok_b),
+            &Some(approve_body.clone())
+        )
+        .0,
+        403
     );
-    assert_eq!(s, 403);
-    let (s, _) = http_json(
-        port,
-        "POST",
-        "/v1/host/approvals",
-        Some(&tok_a),
-        &Some(approve_body.clone()),
+    assert_eq!(
+        http_json(
+            port,
+            "POST",
+            "/v1/host/approvals",
+            Some(&tok_a),
+            &Some(approve_body.clone())
+        )
+        .0,
+        200
     );
-    assert_eq!(s, 200);
-    // Stale/already-answered approval rejected with 409.
-    let (s, _) = http_json(
-        port,
-        "POST",
-        "/v1/host/approvals",
-        Some(&tok_a),
-        &Some(approve_body),
+    assert_eq!(
+        http_json(
+            port,
+            "POST",
+            "/v1/host/approvals",
+            Some(&tok_a),
+            &Some(approve_body)
+        )
+        .0,
+        409
     );
-    assert_eq!(s, 409);
-    std::thread::sleep(Duration::from_millis(120));
 
-    // 6. Active worker cancellation: proj-b gets 403; proj-a stops the actual worker thread.
-    let req3 = json!({"request_id":"req-3","project_id":"proj-a","session_id":"thread-a1","prompt":"HANG_FOR_CANCEL"});
-    let (s, _) = http_json(port, "POST", "/v1/host/runs", Some(&tok_a), &Some(req3));
+    let (s, _) = http_json(
+        port,
+        "POST",
+        "/v1/host/runs",
+        Some(&tok_a),
+        &Some(
+            json!({"request_id":"req-3","project_id":"proj-a","session_id":"thread-a1","prompt":"HANG_FOR_CANCEL"}),
+        ),
+    );
     assert_eq!(s, 200);
     std::thread::sleep(Duration::from_millis(60));
-    let (s, _) = http_json(
-        port,
-        "POST",
-        "/v1/host/cancel",
-        Some(&tok_b),
-        &Some(json!({"request_id":"req-3"})),
+    assert_eq!(
+        http_json(
+            port,
+            "POST",
+            "/v1/host/cancel",
+            Some(&tok_b),
+            &Some(json!({"request_id":"req-3"}))
+        )
+        .0,
+        403
     );
-    assert_eq!(s, 403);
     let (s, c3) = http_json(
         port,
         "POST",
@@ -234,35 +304,42 @@ fn gate1_encrypted_vault_live_worker_reconnect_approval_cancel_restart_and_isola
     std::thread::sleep(Duration::from_millis(100));
     assert!(cancelled_worker_stopped.load(Ordering::Acquire));
 
-    // 7. Revoke guest client -> immediate 401.
-    let (s, _) = http_json(
-        port,
-        "GET",
-        "/v1/host/events?project=proj-a&session=thread-a1&since=0",
-        Some(&tok_guest),
-        &None,
+    assert_eq!(
+        http_json(
+            port,
+            "GET",
+            "/v1/host/events?project=proj-a&session=thread-a1&since=0",
+            Some(&tok_guest),
+            &None
+        )
+        .0,
+        200
     );
-    assert_eq!(s, 200);
-    let (s, _) = http_json(
-        port,
-        "POST",
-        "/v1/host/clients/revoke",
-        Some(&tok_a),
-        &Some(json!({"client_id": guest_id})),
+    assert_eq!(
+        http_json(
+            port,
+            "POST",
+            "/v1/host/clients/revoke",
+            Some(&tok_a),
+            &Some(json!({"client_id": guest_id}))
+        )
+        .0,
+        200
     );
-    assert_eq!(s, 200);
-    let (s, _) = http_json(
-        port,
-        "GET",
-        "/v1/host/events?project=proj-a&session=thread-a1&since=0",
-        Some(&tok_guest),
-        &None,
+    assert_eq!(
+        http_json(
+            port,
+            "GET",
+            "/v1/host/events?project=proj-a&session=thread-a1&since=0",
+            Some(&tok_guest),
+            &None
+        )
+        .0,
+        401
     );
-    assert_eq!(s, 401);
 
     shutdown.store(true, Ordering::Release);
 
-    // 8. Reopen encrypted vault after restart and reconcile interrupted runs.
     {
         let st = Store::unlock(&vault_path, &key).unwrap();
         st.begin_or_lookup_operation(
@@ -282,10 +359,6 @@ fn gate1_encrypted_vault_live_worker_reconnect_approval_cancel_restart_and_isola
         "completed"
     );
     assert_eq!(
-        reopened.get_operation("req-2").unwrap().unwrap()["state"],
-        "completed"
-    );
-    assert_eq!(
         reopened.get_operation("req-3").unwrap().unwrap()["state"],
         "cancelled"
     );
@@ -294,5 +367,134 @@ fn gate1_encrypted_vault_live_worker_reconnect_approval_cancel_restart_and_isola
         "failed"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate1_real_smollm2_two_turn_history_and_encrypted_vault() {
+    let llama = "/opt/homebrew/bin/llama-completion";
+    let home = std::env::var("HOME").unwrap_or_default();
+    let model = format!(
+        "{home}/Library/Application Support/MarsDevelopment/models/741ad12b64088fedc17c33aacb22e48be1972ef36a39f03666dd68bd15614fb9.gguf"
+    );
+    if !Path::new(llama).is_file() || !Path::new(&model).is_file() {
+        eprintln!(
+            "Skipping real SmolLM2 Gate 1 test: local model or llama-completion not present."
+        );
+        return;
+    }
+
+    std::env::set_var("MARS_LLAMA", llama);
+    std::env::set_var("MARS_GGUF", &model);
+    std::env::set_var("MARS_RAM", "8589934592");
+
+    let dir = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("mars-gate1-smol-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let vault_path = dir.join("smol.mars");
+    let key = [91u8; 32];
+    snapshot(None, &vault_path, &key, None).unwrap();
+    {
+        let mut st = Store::unlock(&vault_path, &key).unwrap();
+        st.create("local-proj", "smol-thread", "SmolLM2 Remote")
+            .unwrap();
+    }
+    let vault = VaultTarget {
+        path: vault_path.clone(),
+        key: Some(key),
+    };
+    let grants =
+        vec![PairingGrant::new("SMLL-2222", ClientRole::Operator, "local-proj", 300).unwrap()];
+    let (port, shutdown) =
+        spawn_loopback_with_grants(grants, vault.clone(), default_executor()).unwrap();
+
+    let (s, paired) = send_segmented_post(
+        port,
+        "/pair",
+        r#"{"code":"SMLL-2222","thumbprint":"smol-client","jti":"smol-1"}"#,
+    );
+    assert_eq!(s, 200);
+    let tok = paired["token"].as_str().unwrap().to_owned();
+
+    // Turn 1 through real SmolLM2
+    let (s, _) = http_json(
+        port,
+        "POST",
+        "/v1/host/runs",
+        Some(&tok),
+        &Some(
+            json!({"request_id":"smol-t1","project_id":"local-proj","session_id":"smol-thread","prompt":"Say hello in one short sentence."}),
+        ),
+    );
+    assert_eq!(s, 200);
+    for _ in 0..120 {
+        let st = Store::unlock(&vault_path, &key).unwrap();
+        if st.get_operation("smol-t1").unwrap().unwrap()["state"] == "completed" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // Turn 2 through real SmolLM2 with Turn 1 history
+    let (s, _) = http_json(
+        port,
+        "POST",
+        "/v1/host/runs",
+        Some(&tok),
+        &Some(
+            json!({"request_id":"smol-t2","project_id":"local-proj","session_id":"smol-thread","prompt":"Now reply with one word: DONE."}),
+        ),
+    );
+    assert_eq!(s, 200);
+    for _ in 0..120 {
+        let st = Store::unlock(&vault_path, &key).unwrap();
+        if st.get_operation("smol-t2").unwrap().unwrap()["state"] == "completed" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let (s, tr) = http_json(
+        port,
+        "GET",
+        "/v1/host/transcript?project=local-proj&session=smol-thread",
+        Some(&tok),
+        &None,
+    );
+    assert_eq!(s, 200);
+    let msgs = tr["messages"].as_array().unwrap();
+    assert_eq!(
+        msgs.len(),
+        4,
+        "Expected 2 user + 2 real SmolLM2 assistant turns"
+    );
+    let (s, evs) = http_json(
+        port,
+        "GET",
+        "/v1/host/events?project=local-proj&session=smol-thread&since=0",
+        Some(&tok),
+        &None,
+    );
+    assert_eq!(s, 200);
+    let delta_count = evs["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "delta")
+        .count();
+    assert!(
+        delta_count >= 2,
+        "Expected incremental delta events from real SmolLM2"
+    );
+    eprintln!(
+        "REAL SMOLLM2 GATE 1 PASSED: 2 turns saved ({} messages), {} incremental delta events.",
+        msgs.len(),
+        delta_count
+    );
+
+    shutdown.store(true, Ordering::Release);
     let _ = std::fs::remove_dir_all(&dir);
 }

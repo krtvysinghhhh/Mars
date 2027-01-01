@@ -1,10 +1,12 @@
 //! Gate 1 Remote Host & Companion HTTP Server.
 //!
-//! Backs remote sessions with the real Mars encrypted vault (`Store::unlock`),
-//! enforces pairing/token expiry, role & target-project scope on every endpoint,
-//! binds `request_id` idempotency + conflict detection, dispatches real owned
-//! worker threads with live approval channels and cooperative cancellation,
-//! reconciles interrupted work on restart, and serves the original Mars Web Companion.
+//! Uses a bounded multi-read HTTP/1.1 parser (handling segmented headers/bodies
+//! and timeouts), backs remote sessions with the real Mars encrypted vault
+//! (`Store::unlock`), issues role/scope pairing grants strictly from the host,
+//! enforces expiry & revocation, binds `request_id` idempotency + conflict checks,
+//! runs real owned workers with conversation history, live approval channels, and
+//! cooperative cancellation, reconciles interrupted work on restart, and serves
+//! the original Mars Web Companion.
 
 use crate::host::{negotiate_version, CancellationRegistry, ClientRole, HOST_PROTOCOL_VERSION};
 use crate::remote::{dpop_replay_key, normalize_pairing_code};
@@ -24,6 +26,9 @@ const COMPANION_HTML: &str = include_str!("../web/companion/index.html");
 const COMPANION_MANIFEST: &str = include_str!("../web/companion/manifest.json");
 const PAIRING_TTL_SECS: i64 = 900;
 const TOKEN_TTL_SECS: i64 = 3600;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_BODY_BYTES: usize = 256 * 1024;
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn now_secs() -> i64 {
     SystemTime::now()
@@ -44,6 +49,26 @@ fn payload_hash(owner: &str, project: &str, session: &str, prompt: &str) -> Stri
     format!("{:x}", h.finalize())
 }
 
+#[derive(Clone, Debug)]
+pub struct PairingGrant {
+    pub code: String,
+    pub role: ClientRole,
+    pub scopes: String,
+    pub expires_at: i64,
+}
+
+impl PairingGrant {
+    pub fn new(code: &str, role: ClientRole, scopes: &str, ttl_secs: i64) -> Result<Self, String> {
+        let normalized = normalize_pairing_code(code).ok_or("Invalid 8-character pairing code.")?;
+        Ok(Self {
+            code: normalized,
+            role,
+            scopes: scopes.to_owned(),
+            expires_at: now_secs() + ttl_secs.clamp(60, 3600),
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct VaultTarget {
     pub path: PathBuf,
@@ -60,7 +85,6 @@ impl VaultTarget {
     }
 }
 
-/// Callback invoked inside an owned worker thread for each accepted remote run.
 pub type RunExecutor = Arc<dyn Fn(RunContext) -> Result<String, String> + Send + Sync + 'static>;
 
 pub struct RunContext {
@@ -68,6 +92,7 @@ pub struct RunContext {
     pub project_id: String,
     pub session_id: String,
     pub prompt: String,
+    pub history: Vec<(String, String)>,
     pub cancel: Arc<AtomicBool>,
     pub vault: VaultTarget,
     pending_approvals: Arc<Mutex<HashMap<String, PendingCall>>>,
@@ -100,7 +125,6 @@ impl RunContext {
         }
     }
 
-    /// Pause this worker until an authorized client approves/declines `call_id` or cancels the run.
     pub fn request_approval(&self, call_id: &str, summary: &str) -> Result<bool, String> {
         let (tx, rx) = mpsc::channel::<bool>();
         {
@@ -170,8 +194,7 @@ struct ClientRecord {
 }
 
 struct HostState {
-    expected_code: String,
-    pairing_expires_at: i64,
+    grants: HashMap<String, PairingGrant>,
     failed_attempts: u32,
     used_replays: HashSet<String>,
     vault: VaultTarget,
@@ -180,8 +203,8 @@ struct HostState {
     executor: RunExecutor,
 }
 
-/// Default production Marsian executor: runs local GGUF inference if `MARS_GGUF`/`MARS_LLAMA`
-/// are configured, or fails clearly when no active local/cloud provider is bound.
+/// Default production Marsian executor: runs local GGUF inference with the actual
+/// encrypted-vault conversation history and emits incremental streamed deltas.
 pub fn default_executor() -> RunExecutor {
     Arc::new(|ctx: RunContext| {
         if let (Ok(bin), Ok(model), Ok(ram)) = (
@@ -195,19 +218,22 @@ pub fn default_executor() -> RunExecutor {
                 model.as_ref(),
                 ram,
                 &ctx.prompt,
-                &[],
+                &ctx.history,
                 &ctx.cancel,
             )
             .map_err(|_| "Local Marsian worker failed or was cancelled.".to_string())?;
-            ctx.emit_delta(&reply);
+            for chunk in reply.as_bytes().chunks(24) {
+                if ctx.cancel.load(Ordering::Acquire) {
+                    return Err("Cancelled during output streaming.".into());
+                }
+                ctx.emit_delta(&String::from_utf8_lossy(chunk));
+            }
             return Ok(reply);
         }
         Err("No local GGUF runtime configured for headless remote execution (set MARS_LLAMA, MARS_GGUF, MARS_RAM).".into())
     })
 }
 
-/// On host startup, mark any previously `running` operations as interrupted while
-/// preserving `partial_output` and leaving `awaiting_approval` operations intact for review.
 pub fn reconcile_on_startup(vault: &VaultTarget) -> Result<usize, String> {
     let store = vault.open()?;
     let mut stmt = store
@@ -241,7 +267,6 @@ pub fn reconcile_on_startup(vault: &VaultTarget) -> Result<usize, String> {
     Ok(count)
 }
 
-/// Start the loopback Remote Host backed by an authenticated encrypted vault.
 pub fn serve_vault(
     port: u16,
     pairing_code: &str,
@@ -251,12 +276,17 @@ pub fn serve_vault(
     if port < 1024 {
         return Err("Remote companion port must be >= 1024.".into());
     }
-    let normalized =
-        normalize_pairing_code(pairing_code).ok_or("Invalid 8-character pairing code.")?;
+    if vault.key.is_none() {
+        return Err(
+            "Production remote host requires an authenticated encrypted vault (--vault).".into(),
+        );
+    }
+    let grant = PairingGrant::new(pairing_code, ClientRole::Operator, "*", PAIRING_TTL_SECS)?;
+    let mut grants = HashMap::new();
+    grants.insert(grant.code.clone(), grant);
     reconcile_on_startup(&vault)?;
     let state = Arc::new(Mutex::new(HostState {
-        expected_code: normalized,
-        pairing_expires_at: now_secs() + PAIRING_TTL_SECS,
+        grants,
         failed_attempts: 0,
         used_replays: HashSet::new(),
         vault,
@@ -294,15 +324,11 @@ pub fn serve_vault(
     })
 }
 
-/// Start a loopback Remote Host bound to an ephemeral port (`127.0.0.1:0`) for live
-/// contract tests; returns `(bound_port, shutdown_flag)`.
-pub fn spawn_loopback_for_test(
-    pairing_code: &str,
+pub fn spawn_loopback_with_grants(
+    grant_list: Vec<PairingGrant>,
     vault: VaultTarget,
     executor: RunExecutor,
 ) -> Result<(u16, Arc<AtomicBool>), String> {
-    let normalized =
-        normalize_pairing_code(pairing_code).ok_or("Invalid 8-character pairing code.")?;
     reconcile_on_startup(&vault)?;
     let std_listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = std_listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -310,9 +336,12 @@ pub fn spawn_loopback_for_test(
         .set_nonblocking(true)
         .map_err(|e| e.to_string())?;
 
+    let mut grants = HashMap::new();
+    for g in grant_list {
+        grants.insert(g.code.clone(), g);
+    }
     let state = Arc::new(Mutex::new(HostState {
-        expected_code: normalized,
-        pairing_expires_at: now_secs() + PAIRING_TTL_SECS,
+        grants,
         failed_attempts: 0,
         used_replays: HashSet::new(),
         vault,
@@ -351,19 +380,9 @@ pub fn spawn_loopback_for_test(
     Ok((port, shutdown))
 }
 
-/// Legacy CLI compatibility wrapper: refuses unvaulted production starts unless an
-/// explicit vault path is supplied via `--vault remote-serve`.
-pub fn serve(port: u16, pairing_code: &str) -> Result<(), String> {
-    let db_path = std::env::temp_dir().join(format!("mars-remote-host-{port}.db"));
-    serve_vault(
-        port,
-        pairing_code,
-        VaultTarget {
-            path: db_path,
-            key: None,
-        },
-        default_executor(),
-    )
+/// Unencrypted remote startup is closed in production: callers must unlock a vault.
+pub fn serve(_port: u16, _pairing_code: &str) -> Result<(), String> {
+    Err("Unencrypted remote host startup is disabled. Use `mars-core --vault remote-serve-vault <vault.mars> <port> <code>`.".into())
 }
 
 fn extract_header<'a>(req: &'a str, name: &str) -> Option<&'a str> {
@@ -432,19 +451,93 @@ fn auth_check(
     Ok((rec.id.clone(), rec.role, rec.scopes.clone()))
 }
 
-async fn handle_client(mut stream: TcpStream, state: Arc<Mutex<HostState>>) -> std::io::Result<()> {
-    let mut buf = vec![0u8; 32768];
-    let n = stream.read(&mut buf).await?;
-    if n == 0 {
-        return Ok(());
+fn reason_phrase(code: u16) -> &'static str {
+    match code {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        410 => "Gone",
+        413 => "Payload Too Large",
+        426 => "Upgrade Required",
+        429 => "Too Many Requests",
+        503 => "Service Unavailable",
+        _ => "Internal Server Error",
     }
-    let req = String::from_utf8_lossy(&buf[..n]);
+}
+
+async fn read_http_request(
+    stream: &mut TcpStream,
+) -> Result<Option<(String, Vec<u8>)>, (u16, String)> {
+    let mut raw = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if raw.len() >= MAX_HEADER_BYTES {
+            return Err((413, "HTTP headers exceed 16 KiB limit.".into()));
+        }
+        let n = match tokio::time::timeout(READ_TIMEOUT, stream.read(&mut chunk)).await {
+            Ok(Ok(n)) => n,
+            Ok(Err(_)) => return Ok(None),
+            Err(_) => return Err((400, "Timed out reading HTTP headers.".into())),
+        };
+        if n == 0 {
+            return Ok(None);
+        }
+        raw.extend_from_slice(&chunk[..n]);
+    };
+
+    let head_str = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+    let content_length = match extract_header(&head_str, "content-length") {
+        Some(val) => {
+            let parsed = val
+                .parse::<usize>()
+                .map_err(|_| (400, "Invalid Content-Length header.".to_string()))?;
+            if parsed > MAX_BODY_BYTES {
+                return Err((413, "Request body exceeds 256 KiB limit.".into()));
+            }
+            parsed
+        }
+        None => 0,
+    };
+
+    let body_start = header_end + 4;
+    let mut body = raw[body_start..].to_vec();
+    while body.len() < content_length {
+        let need = (content_length - body.len()).min(chunk.len());
+        let n = match tokio::time::timeout(READ_TIMEOUT, stream.read(&mut chunk[..need])).await {
+            Ok(Ok(0)) => {
+                return Err((
+                    400,
+                    "Connection closed before complete request body.".into(),
+                ))
+            }
+            Ok(Ok(n)) => n,
+            Ok(Err(_)) => return Err((400, "I/O error reading request body.".into())),
+            Err(_) => return Err((400, "Timed out reading request body.".into())),
+        };
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(content_length);
+    Ok(Some((head_str, body)))
+}
+
+async fn handle_client(mut stream: TcpStream, state: Arc<Mutex<HostState>>) -> std::io::Result<()> {
+    let (req, body_bytes) = match read_http_request(&mut stream).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return Ok(()),
+        Err((code, msg)) => return send_json(&mut stream, code, &json!({"error": msg})).await,
+    };
     let first = req.lines().next().unwrap_or("");
     let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_path = parts.next().unwrap_or("");
     let (path, query) = parse_query(raw_path);
-    let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let body = String::from_utf8_lossy(&body_bytes);
 
     if method == "GET" && path == "/" {
         let head = format!(
@@ -477,7 +570,7 @@ async fn handle_client(mut stream: TcpStream, state: Arc<Mutex<HostState>>) -> s
         .and_then(|h| h.strip_prefix("Bearer "))
         .map(str::trim);
 
-    let (code, payload) = dispatch_api(method, path, &query, body, bearer, &state);
+    let (code, payload) = dispatch_api(method, path, &query, &body, bearer, &state);
     send_json(&mut stream, code, &payload).await
 }
 
@@ -516,34 +609,34 @@ fn handle_pair(body: &str, state: &Arc<Mutex<HostState>>) -> (u16, Value) {
     let supplied = parsed["code"].as_str().unwrap_or("");
     let thumbprint = parsed["thumbprint"].as_str().unwrap_or("device");
     let jti = parsed["jti"].as_str().unwrap_or("pair-1");
-    let role = parsed["role"]
-        .as_str()
-        .and_then(ClientRole::parse)
-        .unwrap_or(ClientRole::Operator);
-    let scopes = parsed["scopes"].as_str().unwrap_or("*").to_owned();
     let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-    if now_secs() > guard.pairing_expires_at {
-        return (
-            410,
-            json!({"error": "Pairing code has expired. Generate a new code."}),
-        );
-    }
     if guard.failed_attempts >= 5 {
         return (
             429,
             json!({"error": "Pairing locked after 5 failed attempts."}),
         );
     }
-    if normalize_pairing_code(supplied).as_deref() != Some(guard.expected_code.as_str()) {
+    let Some(norm) = normalize_pairing_code(supplied) else {
         guard.failed_attempts += 1;
         return (401, json!({"error": "Invalid pairing code."}));
+    };
+    let Some(grant) = guard.grants.get(&norm).cloned() else {
+        guard.failed_attempts += 1;
+        return (401, json!({"error": "Invalid pairing code."}));
+    };
+    if now_secs() > grant.expires_at {
+        return (
+            410,
+            json!({"error": "Pairing code has expired. Generate a new code."}),
+        );
     }
     let replay = dpop_replay_key(thumbprint, jti).unwrap_or_default();
     if !replay.is_empty() && !guard.used_replays.insert(replay) {
         return (409, json!({"error": "Replayed DPoP proof rejected."}));
     }
-    let token =
-        dpop_replay_key(&format!("{}:{jti}", guard.expected_code), thumbprint).unwrap_or_default();
+    let role = grant.role;
+    let scopes = grant.scopes;
+    let token = dpop_replay_key(&format!("{}:{jti}", grant.code), thumbprint).unwrap_or_default();
     let client_id = format!("client-{}", &token[..12]);
     let expires_at = now_secs() + TOKEN_TTL_SECS;
     guard.clients.insert(
@@ -565,6 +658,7 @@ fn handle_pair(body: &str, state: &Arc<Mutex<HostState>>) -> (u16, Value) {
             "paired": true,
             "client_id": client_id,
             "role": role.as_str(),
+            "scopes": scopes,
             "token": token,
             "expires_at": expires_at,
             "ttl_seconds": TOKEN_TTL_SECS,
@@ -712,6 +806,25 @@ fn handle_start_run(
         return (200, json!({"created": false, "operation": existing}));
     }
 
+    let history: Vec<(String, String)> = store
+        .page(&proj, &sess, i64::MAX)
+        .map(|mut rows| {
+            rows.sort_by_key(|(id, _, _)| *id);
+            let mut pairs = Vec::new();
+            let mut pending_user: Option<String> = None;
+            for (_, role, text) in rows {
+                if role == "user" {
+                    pending_user = Some(text);
+                } else if role == "assistant" {
+                    if let Some(u) = pending_user.take() {
+                        pairs.push((u, text));
+                    }
+                }
+            }
+            pairs
+        })
+        .unwrap_or_default();
+
     let _ = store.create(&proj, &sess, &sess);
     if let Err(e) = store.append(&proj, &sess, "user", &prompt) {
         return (
@@ -751,6 +864,7 @@ fn handle_start_run(
             project_id: proj_clone.clone(),
             session_id: sess_clone.clone(),
             prompt,
+            history,
             cancel: Arc::clone(&cancel),
             vault: vault.clone(),
             pending_approvals: pending,
@@ -904,7 +1018,6 @@ fn handle_cancel(body: &str, bearer: Option<&str>, state: &Arc<Mutex<HostState>>
         return e;
     }
     let signalled = CancellationRegistry::global().cancel_request(req_id);
-    // Drop any pending approval channels for this request so blocked workers exit immediately.
     {
         let mut map = guard
             .pending_approvals
@@ -947,8 +1060,9 @@ fn handle_revoke(body: &str, bearer: Option<&str>, state: &Arc<Mutex<HostState>>
 
 async fn send_json(stream: &mut TcpStream, code: u16, payload: &Value) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
+    let phrase = reason_phrase(code);
     let head = format!(
-        "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {code} {phrase}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
     stream.write_all(head.as_bytes()).await?;
