@@ -192,7 +192,7 @@ mod tests {
             device_id: "mac-1".into(),
             payload_json: r#"{"title":"Hello"}"#.into(),
         };
-        assert_eq!(box_a.enqueue(rec.clone()).unwrap(), true);
+        assert!(box_a.enqueue(rec.clone()).unwrap());
         assert_eq!(box_a.pending_count(), 1);
 
         // Cross-account write rejected.
@@ -203,7 +203,7 @@ mod tests {
         // Ack + idempotent replay suppression.
         box_a.acknowledge("conv-1", 1);
         assert_eq!(box_a.pending_count(), 0);
-        assert_eq!(box_a.enqueue(rec.clone()).unwrap(), false);
+        assert!(!box_a.enqueue(rec.clone()).unwrap());
 
         // Account switch clears outbox completely.
         box_a.switch_account(Some("uid-bob"));
