@@ -23,7 +23,8 @@
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
   button:disabled { opacity:0.5; cursor:not-allowed; }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  #events { min-height:200px; max-height:420px; overflow:auto; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; white-space:pre-wrap; padding:10px; border-radius:8px; background:var(--bg); border:1px solid var(--border); }
+  #events { min-height:220px; max-height:420px; overflow:auto; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; white-space:pre-wrap; padding:10px; border-radius:8px; background:var(--bg); border:1px solid var(--border); }
+  .err { color:#e5534b; font-size:12px; margin:8px 0 0; }
   .hidden { display:none; }
 </style>
 </head>
@@ -37,16 +38,16 @@
     <label for="pair-code">One-time pairing code (XXXX-XXXX)</label>
     <div class="row">
       <input id="pair-code" placeholder="ABCD-EFGH" autocomplete="one-time-code" style="flex:1" />
-      <select id="pair-role" style="width:140px"><option value="operator">Operator</option><option value="guest">Guest (read-only)</option></select>
+      <select id="pair-role" style="width:150px"><option value="operator">Operator</option><option value="guest">Guest (read-only)</option></select>
       <button id="pair-btn" class="primary">Pair</button>
     </div>
-    <p id="pair-err" style="color:#e5534b;font-size:12px;margin:8px 0 0"></p>
+    <p id="pair-err" class="err"></p>
   </section>
 
   <section id="work-panel" class="panel hidden" aria-label="Marsian remote workspace">
     <div class="row" style="margin-bottom:10px">
-      <input id="project-id" value="default" aria-label="Project ID" style="flex:1" />
-      <input id="session-id" value="remote-1" aria-label="Thread ID" style="flex:1" />
+      <select id="project-select" aria-label="Authorized project" style="flex:1"></select>
+      <select id="thread-select" aria-label="Authorized thread" style="flex:1"></select>
       <button id="reconnect-btn">Reconnect</button>
       <button id="cancel-btn">Stop</button>
     </div>
@@ -56,6 +57,7 @@
       <button id="approve-btn" class="primary">Approve</button>
       <button id="deny-btn">Decline</button>
     </div>
+    <p id="work-err" class="err"></p>
     <div class="row" style="margin-top:10px">
       <textarea id="prompt" rows="2" placeholder="Message Marsian (Cmd/Ctrl+Enter to send)" style="flex:1"></textarea>
       <button id="send-btn" class="primary">Send</button>
@@ -75,6 +77,42 @@ async function api(path, method = 'GET', body = null) {
   return data;
 }
 
+async function loadProjects() {
+  const res = await api('/v1/host/projects');
+  const sel = $('project-select');
+  sel.innerHTML = '';
+  for (const p of (res.projects || ['personal'])) {
+    const opt = document.createElement('option');
+    opt.value = p; opt.textContent = p;
+    sel.appendChild(opt);
+  }
+  if (sel.options.length > 0) await loadThreads(sel.value);
+}
+
+async function loadThreads(project) {
+  const res = await api('/v1/host/threads?project=' + encodeURIComponent(project));
+  const sel = $('thread-select');
+  sel.innerHTML = '';
+  const list = res.threads || [];
+  if (list.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = 'remote-1'; opt.textContent = 'New remote thread';
+    sel.appendChild(opt);
+  } else {
+    for (const t of list) {
+      const opt = document.createElement('option');
+      opt.value = t.id; opt.textContent = t.title || t.id;
+      sel.appendChild(opt);
+    }
+  }
+  state.seq = 0;
+  $('events').textContent = '';
+  await pollEvents();
+}
+
+$('project-select').onchange = () => loadThreads($('project-select').value);
+$('thread-select').onchange = () => { state.seq = 0; $('events').textContent = ''; pollEvents(); };
+
 $('pair-btn').onclick = async () => {
   $('pair-err').textContent = '';
   try {
@@ -92,8 +130,9 @@ $('pair-btn').onclick = async () => {
     if (state.role === 'guest') {
       $('send-btn').disabled = true;
       $('cancel-btn').disabled = true;
+      $('prompt').disabled = true;
     }
-    await pollEvents();
+    await loadProjects();
   } catch (e) {
     $('pair-err').textContent = e.message;
   }
@@ -101,32 +140,48 @@ $('pair-btn').onclick = async () => {
 
 async function pollEvents() {
   if (!state.token) return;
-  const p = encodeURIComponent($('project-id').value);
-  const s = encodeURIComponent($('session-id').value);
-  const res = await api(`/v1/host/events?project=${p}&session=${s}&since=${state.seq}`);
-  for (const ev of (res.events || [])) {
-    state.seq = Math.max(state.seq, ev.seq);
-    $('events').textContent += `[#${ev.seq} ${ev.kind}] ${JSON.stringify(ev.payload)}\n`;
-    if (ev.kind === 'approval_requested' && state.role !== 'guest') {
-      state.pendingCall = ev.payload.call_id;
-      $('approval-text').textContent = `Approval requested: ${ev.payload.call_id}`;
-      $('approval-bar').classList.remove('hidden');
+  const p = encodeURIComponent($('project-select').value);
+  const s = encodeURIComponent($('thread-select').value);
+  try {
+    const res = await api(`/v1/host/events?project=${p}&session=${s}&since=${state.seq}`);
+    for (const ev of (res.events || [])) {
+      state.seq = Math.max(state.seq, ev.seq);
+      if (ev.kind === 'delta') {
+        $('events').textContent += ev.payload.text || '';
+      } else {
+        $('events').textContent += `\n[#${ev.seq} ${ev.kind}] ${JSON.stringify(ev.payload)}\n`;
+      }
+      if (ev.kind === 'approval_requested' && state.role !== 'guest') {
+        state.pendingCall = ev.payload.call_id;
+        state.requestId = ev.request_id;
+        $('approval-text').textContent = `Approval requested: ${ev.payload.summary || ev.payload.call_id}`;
+        $('approval-bar').classList.remove('hidden');
+      }
     }
+  } catch (e) {
+    $('work-err').textContent = e.message;
   }
 }
 
 $('send-btn').onclick = async () => {
+  $('work-err').textContent = '';
   const text = $('prompt').value.trim();
   if (!text) return;
-  state.requestId = 'web-' + Date.now();
-  await api('/v1/host/runs', 'POST', {
-    request_id: state.requestId,
-    project_id: $('project-id').value,
-    session_id: $('session-id').value,
-    prompt: text
-  });
-  $('prompt').value = '';
-  await pollEvents();
+  const reqId = 'web-' + Date.now();
+  try {
+    await api('/v1/host/runs', 'POST', {
+      request_id: reqId,
+      project_id: $('project-select').value,
+      session_id: $('thread-select').value,
+      prompt: text
+    });
+    state.requestId = reqId;
+    $('prompt').value = '';
+    await pollEvents();
+  } catch (e) {
+    // Draft-preserving error: keep user's unsent prompt intact.
+    $('work-err').textContent = 'Send failed (draft preserved): ' + e.message;
+  }
 };
 
 $('cancel-btn').onclick = async () => {

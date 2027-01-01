@@ -553,6 +553,22 @@ fn try_run_vault(args: &[&str], k: &Key) -> Option<Result<(), String>> {
             k,
             Some((p, s)),
         )),
+        ["remote-serve-vault", vault_path, port, code] => {
+            let p: u16 = match port.parse() {
+                Ok(v) => v,
+                Err(_) => return Some(Err("Invalid port".into())),
+            };
+            let vault = mars_core::remote_daemon::VaultTarget {
+                path: std::path::PathBuf::from(*vault_path),
+                key: Some(*k),
+            };
+            return Some(mars_core::remote_daemon::serve_vault(
+                p,
+                code,
+                vault,
+                mars_core::remote_daemon::default_executor(),
+            ));
+        }
         ["db" | "chat" | "agent", ..] => None,
         _ => return Some(Err("Unknown private operation".into())),
     };
