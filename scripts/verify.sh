@@ -20,4 +20,5 @@ python3 tests/plugins.py
 
 python3 tests/physical.py
 python3 tests/mcp.py
+python3 -B tests/provider_reports.py
 python3 scripts/generate_provider_reports.py --check

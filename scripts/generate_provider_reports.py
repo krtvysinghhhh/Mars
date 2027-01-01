@@ -15,7 +15,8 @@ def load_manifest(core_bin: Path):
     raw = subprocess.check_output([str(core_bin), "providers"], text=True)
     manifest = json.loads(raw)
     ids = [p["id"] for p in manifest]
-    assert len(ids) == len(set(ids)), "Duplicate provider IDs in mars-core manifest"
+    if len(ids) != len(set(ids)):
+        raise SystemExit("Duplicate provider IDs in mars-core manifest")
     return manifest
 
 
@@ -23,6 +24,8 @@ def check_consistency(manifest):
     inv_path = ROOT / "reports" / "cloud-provider-inventory.csv"
     inv_rows = list(csv.DictReader(inv_path.open()))
     inv_by_id = {r["canonical_provider_id"]: r for r in inv_rows}
+    if len(inv_by_id) != len(inv_rows):
+        raise SystemExit("Duplicate provider IDs in inventory")
     manifest_ids = {p["id"] for p in manifest}
 
     missing_in_inv = sorted(manifest_ids - set(inv_by_id))
@@ -39,6 +42,9 @@ def check_consistency(manifest):
             f"Capabilities report count mismatch: {caps.get('total_manifest_providers')} != {len(manifest)}"
         )
 
+    if caps.get("providers") != manifest:
+        raise SystemExit("Capabilities differ from the core manifest")
+
     live = json.loads(
         (ROOT / "reports" / "cloud-provider-live-verification.json").read_text()
     )
@@ -46,6 +52,10 @@ def check_consistency(manifest):
         raise SystemExit(
             f"Live verification report count mismatch: {live.get('total_providers')} != {len(manifest)}"
         )
+
+    evidence = live["entries"]
+    if len(evidence) != len(manifest) or {r["provider_id"] for r in evidence} != manifest_ids:
+        raise SystemExit("Review live evidence for changed provider IDs")
 
     parity_rows = list(
         csv.DictReader((ROOT / "reports" / "cloud-provider-parity.csv").open())
@@ -55,49 +65,16 @@ def check_consistency(manifest):
             f"Parity CSV row count mismatch: {len(parity_rows)} != {len(inv_rows)}"
         )
 
+    if {r["canonical_provider_id"] for r in parity_rows} != set(inv_by_id):
+        raise SystemExit("Parity provider IDs differ from inventory")
+
     print(
         f"CONSISTENCY_OK: {len(manifest)} manifest routes, {len(inv_rows)} inventory rows, all reports synchronized."
     )
 
 
 def _sync_inventory_rows(manifest, inv_rows):
-    manifest_by_id = {p["id"]: p for p in manifest}
-    extra_supported = {
-        "claude-code",
-        "opencode-runtime",
-        "gemini-cli",
-        "github-copilot-acp",
-        "acp-generic",
-        "custom-openai-chat",
-        "custom-openai-responses",
-        "custom-anthropic",
-        "custom-gemini",
-        "remote-ollama",
-        "remote-vllm",
-        "remote-lmstudio",
-        "remote-llamacpp",
-        "remote-sglang",
-        "litellm",
-    }
-    runtime_gated = {
-        "claude-code",
-        "opencode-runtime",
-        "gemini-cli",
-        "github-copilot-acp",
-        "acp-generic",
-    }
-    for r in inv_rows:
-        pid = r["canonical_provider_id"]
-        if pid in manifest_by_id or pid in extra_supported:
-            r["mars_implementation_status"] = "implemented"
-            r["automated_test_status"] = "contract_tested"
-            if pid in ("openrouter", "opencode"):
-                r["live_verification_status"] = "public_catalog_live_verified"
-            elif pid in runtime_gated:
-                r["live_verification_status"] = "awaiting_official_runtime_or_auth"
-            else:
-                r["live_verification_status"] = "awaiting_authorized_credentials"
-
+    # Only independent verification can change existing acceptance records.
     existing_ids = {r["canonical_provider_id"] for r in inv_rows}
     for p in manifest:
         pid = p["id"]
@@ -107,7 +84,7 @@ def _sync_inventory_rows(manifest, inv_rows):
                     "canonical_provider_id": pid,
                     "provider_name": p["name"],
                     "category": p["category"],
-                    "upstream_application": "hermes-agent;opencode;models.dev",
+                    "upstream_application": "mars-core",
                     "upstream_source_reference": f"mars-core providers#{pid}",
                     "authentication_methods": p["auth"],
                     "api_protocol": p["protocol"],
@@ -118,16 +95,16 @@ def _sync_inventory_rows(manifest, inv_rows):
                         else "no"
                     ),
                     "model_discovery_method": p["discovery"],
-                    "streaming_support": "yes",
-                    "tool_calling": "yes",
-                    "vision_support": "yes",
-                    "reasoning_support": "yes",
+                    "streaming_support": "unknown",
+                    "tool_calling": "unknown",
+                    "vision_support": "unknown",
+                    "reasoning_support": "unknown",
                     "context_metadata": "registry+discovery",
-                    "usage_reporting": "yes",
-                    "runtime_dependencies": "none",
-                    "mars_implementation_status": "implemented",
-                    "automated_test_status": "contract_tested",
-                    "live_verification_status": "awaiting_authorized_credentials",
+                    "usage_reporting": "unknown",
+                    "runtime_dependencies": "unknown",
+                    "mars_implementation_status": "unverified",
+                    "automated_test_status": "unverified",
+                    "live_verification_status": "unverified",
                     "known_limitations": f"Manifest route ({p['category']}, {p['protocol']})",
                 }
             )
@@ -171,62 +148,13 @@ def _write_csv_reports(inv_path, inv_rows):
             )
 
 
-def _write_json_reports(manifest, now):
+def _write_capabilities(manifest, now):
     (ROOT / "reports" / "cloud-provider-capabilities.json").write_text(
         json.dumps(
             {
                 "generated_utc": now,
                 "total_manifest_providers": len(manifest),
                 "providers": manifest,
-            },
-            indent=2,
-        )
-    )
-
-    live_entries = []
-    for p in manifest:
-        pid = p["id"]
-        if pid in ("openrouter", "opencode"):
-            status, cat, err = (
-                "implemented_and_public_catalog_verified",
-                "public_catalog",
-                "",
-            )
-        else:
-            status, cat, err = (
-                "awaiting_authorized_credentials",
-                "contract_tested_only",
-                "No owner credentials configured",
-            )
-        live_entries.append(
-            {
-                "provider_id": pid,
-                "auth_type": p["auth"],
-                "sanitized_account": "public"
-                if pid in ("openrouter", "opencode")
-                else "none",
-                "tested_model_id": None,
-                "timestamp": now,
-                "test_category": cat,
-                "result": status,
-                "latency_ms": (
-                    448.9
-                    if pid == "openrouter"
-                    else (1126.0 if pid == "opencode" else None)
-                ),
-                "sanitized_error": err,
-                "evidence_reference": "tests/provider_ecosystem.rs;tests/provider_protocols.rs",
-            }
-        )
-
-    (ROOT / "reports" / "cloud-provider-live-verification.json").write_text(
-        json.dumps(
-            {
-                "generated_utc": now,
-                "total_providers": len(live_entries),
-                "public_catalog_live_verified": 2,
-                "awaiting_authorized_credentials": len(live_entries) - 2,
-                "entries": live_entries,
             },
             indent=2,
         )
@@ -239,7 +167,7 @@ def generate(manifest):
     inv_rows = list(csv.DictReader(inv_path.open()))
     _sync_inventory_rows(manifest, inv_rows)
     _write_csv_reports(inv_path, inv_rows)
-    _write_json_reports(manifest, now)
+    _write_capabilities(manifest, now)
 
 
 def main():
