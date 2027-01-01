@@ -63,6 +63,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>dev.mars.workspace.auth</string></array></dict></array>
 </dict></plist>
 PLIST
+if [ -n "${MARS_FIREBASE_PLIST:-}" ]; then
+    python3 scripts/firebase-config.py "$MARS_FIREBASE_PLIST" "$app/Contents"
+fi
 # Optional owner-configured first-party HTTPS service; never a client secret.
 if [ -n "${MARS_ACCOUNT_ORIGIN:-}" ]; then
     plutil -insert MarsAccountOrigin -string "$MARS_ACCOUNT_ORIGIN" "$app/Contents/Info.plist"

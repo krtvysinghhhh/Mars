@@ -1,0 +1,15 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid}/preferences/appearance {
+      function owner() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+      allow get, delete: if owner();
+      allow create, update: if owner()
+        && request.resource.data.keys().hasOnly(['textSize', 'updatedAt'])
+        && request.resource.data.textSize in ['Small', 'Medium', 'Large', 'Extra Large']
+        && request.resource.data.updatedAt == request.time;
+    }
+  }
+}

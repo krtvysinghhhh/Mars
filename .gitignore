@@ -6,3 +6,4 @@
 target/
 .build/
 __pycache__/
+GoogleService-Info*.plist
