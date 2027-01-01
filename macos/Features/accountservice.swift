@@ -452,120 +452,120 @@ struct AccountSettings: View {
     @ObservedObject var sync = CloudSyncCoordinator.shared
     @ViewState private var passphrase = ""
     @ViewState private var showTechnical = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if account.isSignedIn {
-                // Unified authenticated identity header (no duplicate Local-only badge).
-                HStack(spacing: 12) {
-                    Circle()
-                        .fill(DesignTokens.accent.opacity(0.18))
-                        .frame(width: 40, height: 40)
-                        .overlay(
-                            Text(String(account.activeDisplayName.prefix(1)).uppercased())
-                                .font(.headline)
-                                .foregroundColor(DesignTokens.accent)
-                        )
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(account.activeDisplayName).font(.headline)
-                        if !account.activeEmail.isEmpty {
-                            Text(account.activeEmail).font(.callout).foregroundColor(DesignTokens.secondaryText)
-                        }
-                        Text("Signed in with \(account.activeProviderLabel)")
-                            .font(.caption).foregroundColor(DesignTokens.secondaryText)
-                    }
-                    Spacer()
-                    Button("Sign out", role: .destructive) { account.signOut() }.disabled(account.busy)
-                }
 
-                Divider()
+    @ViewBuilder private var signedInView: some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(Color.accentColor.opacity(0.18))
+                .frame(width: 40, height: 40)
+                .overlay(
+                    Text(String(account.activeDisplayName.prefix(1)).uppercased())
+                        .font(.headline)
+                        .foregroundColor(.accentColor)
+                )
+            VStack(alignment: .leading, spacing: 2) {
+                Text(account.activeDisplayName).font(.headline)
+                if !account.activeEmail.isEmpty {
+                    Text(account.activeEmail).font(.callout).foregroundColor(DesignTokens.secondaryText)
+                }
+                Text("Signed in with \(account.activeProviderLabel)")
+                    .font(.caption).foregroundColor(DesignTokens.secondaryText)
+            }
+            Spacer()
+            Button("Sign out", role: .destructive) { account.signOut() }.disabled(account.busy)
+        }
+        Divider()
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Cloud Sync").font(.headline)
+            Toggle("Automatically synchronize encrypted conversations, memories, projects, and preferences", isOn: $sync.enabled)
+                .onChange(of: sync.enabled) { _ in sync.refreshStatus() }
+            LabeledContent("Status", value: sync.status.rawValue)
+            if let last = sync.lastSyncedAt {
+                LabeledContent("Last synced", value: last.formatted(date: .abbreviated, time: .shortened))
+            }
+            if sync.pendingCount > 0 {
+                LabeledContent("Pending changes", value: String(sync.pendingCount))
+            }
+            if !sync.hasRecoveryKey {
+                HStack(spacing: 8) {
+                    SecureField("Recovery passphrase (8+ characters)", text: $passphrase)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 280)
+                    Button("Unlock E2EE Sync") {
+                        if let uid = account.firebaseLogin?.uid,
+                           sync.unlockEncryption(passphrase: passphrase, uid: uid) {
+                            passphrase = ""
+                        }
+                    }.disabled(passphrase.count < 8)
+                }
+                Text("Conversations and memories are encrypted on this Mac with AES-256-GCM before upload. API keys, Keychain items, and local paths never sync.")
+                    .font(.caption).foregroundColor(DesignTokens.secondaryText)
+            } else if let login = account.firebaseLogin {
+                Button("Sync now") { Task { await sync.syncNow(login: login) } }
+                    .disabled(!sync.enabled || sync.status == .synchronizing)
+            }
+            if !sync.detailMessage.isEmpty {
+                Text(sync.detailMessage).font(.caption).foregroundColor(DesignTokens.secondaryText)
+            }
+        }
+        DisclosureGroup("Technical details", isExpanded: $showTechnical) {
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent("Provider", value: account.activeProviderLabel)
+                LabeledContent("Synced records", value: String(sync.syncedRecordCount))
+                LabeledContent("Firebase project", value: FirebaseIdentity.current != nil ? "marsbykrtvysingh (Spark)" : "Custom origin")
+            }.font(.caption).padding(.top, 4)
+        }
+    }
 
-                // Client-side encrypted Cloud Sync controls (replaces text-size-only controls).
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Cloud Sync").font(.headline)
-                    Toggle("Automatically synchronize encrypted conversations, memories, projects, and preferences", isOn: $sync.enabled)
-                        .onChange(of: sync.enabled) { _ in sync.refreshStatus() }
-                    LabeledContent("Status", value: sync.status.rawValue)
-                    if let last = sync.lastSyncedAt {
-                        LabeledContent("Last synced", value: last.formatted(date: .abbreviated, time: .shortened))
-                    }
-                    if sync.pendingCount > 0 {
-                        LabeledContent("Pending changes", value: String(sync.pendingCount))
-                    }
-                    if !sync.hasRecoveryKey {
-                        HStack(spacing: 8) {
-                            SecureField("Recovery passphrase (8+ characters)", text: $passphrase)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(maxWidth: 280)
-                            Button("Unlock E2EE Sync") {
-                                if let uid = account.firebaseLogin?.uid,
-                                   sync.unlockEncryption(passphrase: passphrase, uid: uid) {
-                                    passphrase = ""
-                                }
-                            }.disabled(passphrase.count < 8)
-                        }
-                        Text("Conversations and memories are encrypted on this Mac with AES-256-GCM before upload. API keys, Keychain items, and local paths never sync.")
-                            .font(.caption).foregroundColor(DesignTokens.secondaryText)
-                    } else if let login = account.firebaseLogin {
-                        Button("Sync now") { Task { await sync.syncNow(login: login) } }
-                            .disabled(!sync.enabled || sync.status == .synchronizing)
-                    }
-                    if !sync.detailMessage.isEmpty {
-                        Text(sync.detailMessage).font(.caption).foregroundColor(DesignTokens.secondaryText)
-                    }
+    @ViewBuilder private var signedOutView: some View {
+        Text("Sign in to Mars").font(.headline)
+        Text("Sign in with Google or GitHub to enable client-side encrypted synchronization across Macs. Local chats, backups, and model keys remain available without an account.")
+            .font(.callout).foregroundColor(DesignTokens.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 10) {
+            ForEach(AccountService.providers, id: \.self) { provider in
+                Button {
+                    account.signIn(provider)
+                } label: {
+                    Label("Continue with " + (provider == "github" ? "GitHub" : provider.capitalized),
+                          systemImage: "arrow.up.right.square")
                 }
-
-                DisclosureGroup("Technical details", isExpanded: $showTechnical) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        LabeledContent("Provider", value: account.activeProviderLabel)
-                        LabeledContent("Synced records", value: String(sync.syncedRecordCount))
-                        LabeledContent("Firebase project", value: FirebaseIdentity.current != nil ? "marsbykrtvysingh (Spark)" : "Custom origin")
-                    }.font(.caption).padding(.top, 4)
-                }
-            } else {
-                Text("Sign in to Mars").font(.headline)
-                Text("Sign in with Google or GitHub to enable client-side encrypted synchronization across Macs. Local chats, backups, and model keys remain available without an account.")
-                    .font(.callout).foregroundColor(DesignTokens.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
-                    ForEach(AccountService.providers, id: \.self) { provider in
-                        Button {
-                            account.signIn(provider)
-                        } label: {
-                            Label("Continue with " + (provider == "github" ? "GitHub" : provider.capitalized),
-                                  systemImage: "arrow.up.right.square")
-                        }
-                        .disabled(!account.available.contains(provider) || account.busy || account.checking)
-                    }
-                    if account.signingIn {
-                        Button("Cancel sign-in") { account.cancel() }
-                    } else if account.configured && !account.checking && !account.busy && (!account.status.isEmpty || account.available.count < 2) {
-                        Button("Refresh options") { account.refresh() }
-                    }
-                }
-                if !account.githubUserCode.isEmpty {
-                    HStack(spacing: 8) {
-                        Text("GitHub code: \(account.githubUserCode)").font(DesignTokens.mono).textSelection(.enabled)
-                        Button("Copy code") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(account.githubUserCode, forType: .string)
-                        }
-                    }
-                }
-                if account.checking {
-                    ProgressView("Checking sign-in options…").controlSize(.small)
-                } else if account.busy {
-                    ProgressView().controlSize(.small)
-                }
-                if !account.configured {
-                    Label("Cloud sign-in is unavailable because Firebase configuration is not bundled in this development build.",
-                          systemImage: "info.circle")
-                        .font(.caption).foregroundColor(DesignTokens.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !account.status.isEmpty {
-                    Text(account.status).font(.caption).foregroundColor(DesignTokens.secondaryText)
+                .disabled(!account.available.contains(provider) || account.busy || account.checking)
+            }
+            if account.signingIn {
+                Button("Cancel sign-in") { account.cancel() }
+            } else if account.configured && !account.checking && !account.busy && (!account.status.isEmpty || account.available.count < 2) {
+                Button("Refresh options") { account.refresh() }
+            }
+        }
+        if !account.githubUserCode.isEmpty {
+            HStack(spacing: 8) {
+                Text("GitHub code: \(account.githubUserCode)").font(DesignTokens.mono).textSelection(.enabled)
+                Button("Copy code") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(account.githubUserCode, forType: .string)
                 }
             }
+        }
+        if account.checking {
+            ProgressView("Checking sign-in options…").controlSize(.small)
+        } else if account.busy {
+            ProgressView().controlSize(.small)
+        }
+        if !account.configured {
+            Label("Cloud sign-in is unavailable because Firebase configuration is not bundled in this development build.",
+                  systemImage: "info.circle")
+                .font(.caption).foregroundColor(DesignTokens.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if !account.status.isEmpty {
+            Text(account.status).font(.caption).foregroundColor(DesignTokens.secondaryText)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if account.isSignedIn { signedInView } else { signedOutView }
         }.onAppear { account.restore() }
     }
 }
