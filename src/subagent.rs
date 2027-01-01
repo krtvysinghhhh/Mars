@@ -305,8 +305,9 @@ impl SubagentEngine {
                         task.clone(),
                         s.spawn(move || {
                             let t0 = Instant::now();
-                            let outcome =
-                                catch_unwind(AssertUnwindSafe(|| runner_ref(task, &dep_ctx, &cancel)));
+                            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                                runner_ref(task, &dep_ctx, &cancel)
+                            }));
                             match outcome {
                                 Ok(Ok(out)) => TaskResult {
                                     id: task.id.clone(),

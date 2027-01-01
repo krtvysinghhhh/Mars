@@ -50,7 +50,10 @@ pub fn load_frozen_snapshot(root: &Path) -> Value {
     let read_capped = |name: &str, max: usize| -> (String, Vec<String>) {
         let path = root.join(name);
         if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-            return (String::new(), vec![format!("Refused symlinked memory file: {name}")]);
+            return (
+                String::new(),
+                vec![format!("Refused symlinked memory file: {name}")],
+            );
         }
         let Ok(raw) = fs::read_to_string(&path) else {
             return (String::new(), Vec::new());
@@ -223,12 +226,16 @@ mod tests {
         // Oversized write fails without corrupting the existing valid file.
         let huge = "x".repeat(MAX_USER_BYTES + 10);
         assert!(save_memory_file(&dir, "user", &huge).is_err());
-        assert_eq!(fs::read_to_string(dir.join("USER.md")).unwrap(), "Prefers concise diffs.");
+        assert_eq!(
+            fs::read_to_string(dir.join("USER.md")).unwrap(),
+            "Prefers concise diffs."
+        );
 
         // Destination symlink is rejected.
         #[cfg(unix)]
         {
-            let outside = std::env::temp_dir().join(format!("mars-mem-out-{}.txt", std::process::id()));
+            let outside =
+                std::env::temp_dir().join(format!("mars-mem-out-{}.txt", std::process::id()));
             fs::write(&outside, "outside").unwrap();
             let _ = fs::remove_file(dir.join("SOUL.md"));
             std::os::unix::fs::symlink(&outside, dir.join("SOUL.md")).unwrap();
