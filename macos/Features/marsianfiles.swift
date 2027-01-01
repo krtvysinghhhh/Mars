@@ -42,7 +42,7 @@ private struct SourceEditor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator($text) }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
-        let editor = scroll.documentView as! NSTextView
+        guard let editor = scroll.documentView as? NSTextView else { return scroll }
         editor.isRichText = false
         editor.allowsUndo = true
         editor.usesFindBar = true

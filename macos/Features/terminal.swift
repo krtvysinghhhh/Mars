@@ -600,7 +600,8 @@ final class TerminalScreen {
             }
             flush()
             cachedRows = history.count
-            result = cachedHistory.mutableCopy() as! NSMutableAttributedString
+            result = (cachedHistory.mutableCopy() as? NSMutableAttributedString)
+                ?? NSMutableAttributedString(attributedString: cachedHistory)
         } else {
             result = NSMutableAttributedString()
         }

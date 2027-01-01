@@ -1076,9 +1076,9 @@ final class Runner: ObservableObject {
         if targetsManagedServer {
             LocalInferenceManager.shared.beginGeneration()
         }
-        Task {
-            let timeout = Task { @MainActor in
-                guard localWorker || extracting else { return }
+        Task { [weak self] in
+            let timeout = Task { @MainActor [weak self] in
+                guard let self, localWorker || extracting else { return }
                 try? await Task.sleep(nanoseconds: extracting ? 20_000_000_000 : 180_000_000_000)
                 if !Task.isCancelled && self.worker === process { self.stop() }
             }
@@ -1089,11 +1089,13 @@ final class Runner: ObservableObject {
                     LocalInferenceManager.shared.endGeneration()
                 }
             }
-            let data = await Task.detached(priority: .userInitiated) { [self] in
+            guard let self else { return }
+            let data = await Task.detached(priority: .userInitiated) { [weak self] in
                 var data = Data()
                 var shown = ""
                 var decoded = 0
-                var last = Date.distantPast
+                var lastFlushNs: UInt64 = 0
+                let flushIntervalNs: UInt64 = 60_000_000
                 // Read chunks off the UI thread. Await each refresh to bound queued work.
                 let limit = accountExport ? 64 * 1048576 + 4096 :
                     (args.first == "db" ? 6 * 1048576 + 1024 :
@@ -1103,12 +1105,13 @@ final class Runner: ObservableObject {
                     let chunk = reader.availableData
                     if chunk.isEmpty { break }
                     if chunk.count > limit - data.count {
-                        await self.stop()
+                        await self?.stop()
                         data.append(Data("\nOutput limit reached.".utf8))
                         break
                     }
                     data.append(chunk)
-                    if streamText && Date().timeIntervalSince(last) > 0.12 {
+                    let nowNs = DispatchTime.now().uptimeNanoseconds
+                    if streamText && (lastFlushNs == 0 || nowNs &- lastFlushNs >= flushIntervalNs) {
                         // Decode only newly arrived bytes. Hold back a trailing UTF-8
                         // scalar split across pipe chunks; the final value assigned
                         // after the loop is decoded from the complete buffer.
@@ -1117,7 +1120,8 @@ final class Runner: ObservableObject {
                             shown += String(decoding: data[decoded..<end], as: UTF8.self)
                             decoded = end
                             let snapshot = shown
-                            await MainActor.run { if self.scopeRevision == scope {
+                            await MainActor.run { [weak self] in
+                                guard let self, self.scopeRevision == scope else { return }
                                 if self.generation == .starting {
                                     self.generation = .streaming
                                     if let start = self.sendStart {
@@ -1126,9 +1130,9 @@ final class Runner: ObservableObject {
                                     }
                                 }
                                 self.output = snapshot
-                            } }
+                            }
                         }
-                        last = Date()
+                        lastFlushNs = nowNs
                     }
                 }
                 try? reader.close()

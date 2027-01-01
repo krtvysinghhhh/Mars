@@ -89,6 +89,45 @@ enum MessageBlock: Equatable {
     }
 }
 
+/// Bounded, memory-pressure-aware caches for parsed message blocks, inline Markdown,
+/// and syntax-highlighted code so scrolling and streaming never re-parse unchanged turns.
+private enum MessageRenderCache {
+    final class BlockBox: NSObject {
+        let blocks: [MessageBlock]
+        init(_ blocks: [MessageBlock]) { self.blocks = blocks }
+    }
+    final class AttrBox: NSObject {
+        let attributed: AttributedString
+        init(_ attributed: AttributedString) { self.attributed = attributed }
+    }
+
+    static let blocks: NSCache<NSString, BlockBox> = {
+        let cache = NSCache<NSString, BlockBox>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    static let inline: NSCache<NSString, AttrBox> = {
+        let cache = NSCache<NSString, AttrBox>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    static let code: NSCache<NSString, AttrBox> = {
+        let cache = NSCache<NSString, AttrBox>()
+        cache.countLimit = 128
+        return cache
+    }()
+
+    static func parsedBlocks(_ source: String) -> [MessageBlock] {
+        let key = source as NSString
+        if let hit = blocks.object(forKey: key) { return hit.blocks }
+        let parsed = MessageBlock.parse(source)
+        blocks.setObject(BlockBox(parsed), forKey: key)
+        return parsed
+    }
+}
+
 struct MessageContent: View, Equatable {
     let source: String
     private static let keywords: Set<String> = [
@@ -98,23 +137,46 @@ struct MessageContent: View, Equatable {
 
     private func code(_ text: String) -> AttributedString {
         guard text.utf8.count <= 8192 else { return AttributedString(text) }
+        let key = text as NSString
+        if let hit = MessageRenderCache.code.object(forKey: key) { return hit.attributed }
         var output = AttributedString()
         var word = ""
-        func flush() {
+        var plain = ""
+        func flushPlain() {
+            guard !plain.isEmpty else { return }
+            output.append(AttributedString(plain))
+            plain.removeAll(keepingCapacity: true)
+        }
+        func flushWord() {
             guard !word.isEmpty else { return }
-            var part = AttributedString(word)
-            // Accent is reserved for primary actions/selection; keywords
-            // are distinguished by weight instead of color.
-            if Self.keywords.contains(word) { part.font = Font.system(.subheadline, weight: .semibold).monospaced() }
-            else if word.allSatisfy({ $0.isNumber }) { part.foregroundColor = Color.purple }
-            output.append(part)
-            word = ""
+            if Self.keywords.contains(word) {
+                flushPlain()
+                var part = AttributedString(word)
+                // Accent is reserved for primary actions/selection; keywords
+                // are distinguished by weight instead of color.
+                part.font = Font.system(.subheadline, weight: .semibold).monospaced()
+                output.append(part)
+            } else if word.allSatisfy({ $0.isNumber }) {
+                flushPlain()
+                var part = AttributedString(word)
+                part.foregroundColor = Color.purple
+                output.append(part)
+            } else {
+                plain.append(word)
+            }
+            word.removeAll(keepingCapacity: true)
         }
         for ch in text {
-            if ch.isLetter || ch.isNumber || ch == "_" { word.append(ch) }
-            else { flush(); output.append(AttributedString(String(ch))) }
+            if ch.isLetter || ch.isNumber || ch == "_" {
+                word.append(ch)
+            } else {
+                flushWord()
+                plain.append(ch)
+            }
         }
-        flush()
+        flushWord()
+        flushPlain()
+        MessageRenderCache.code.setObject(MessageRenderCache.AttrBox(output), forKey: key)
         return output
     }
 
@@ -122,8 +184,11 @@ struct MessageContent: View, Equatable {
         if !value.contains(where: { "*_`[~\\".contains($0) }) {
             return AttributedString(value)
         }
+        let key = value as NSString
+        if let hit = MessageRenderCache.inline.object(forKey: key) { return hit.attributed }
         var result = (try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(value)
         result.link = nil
+        MessageRenderCache.inline.setObject(MessageRenderCache.AttrBox(result), forKey: key)
         return result
     }
 
@@ -167,7 +232,7 @@ struct MessageContent: View, Equatable {
     }
 
     var body: some View {
-        let blocks = MessageBlock.parse(source)
+        let blocks = MessageRenderCache.parsedBlocks(source)
         VStack(alignment: .leading, spacing: 8) {
             ForEach(blocks.indices, id: \.self) { index in block(blocks[index]) }
         }
