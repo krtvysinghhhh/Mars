@@ -62,6 +62,7 @@ pub fn redact_secrets(text: &str, secrets: &[&str]) -> String {
 
 /// Build an exportable usage summary that strictly separates provider-reported
 /// token counts from local byte-based estimates.
+#[allow(clippy::too_many_arguments)]
 pub fn build_usage_export(
     provider: &str,
     model: &str,

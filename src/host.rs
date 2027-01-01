@@ -438,6 +438,7 @@ impl Store {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_host_environment(
         &self,
         id: &str,

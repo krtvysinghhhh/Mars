@@ -133,7 +133,8 @@ impl Store {
     }
 
     pub fn get_session_meta(&self, session_id: &str) -> Result<Value, String> {
-        let row: Option<(String, i64, String, String, Option<String>, String, String)> = self
+        type SessionMetaRow = (String, i64, String, String, Option<String>, String, String);
+        let row: Option<SessionMetaRow> = self
             .conn()
             .query_row(
                 "SELECT group_name,sort_order,goal,citations,parent_session_id,branch,pr_ref
