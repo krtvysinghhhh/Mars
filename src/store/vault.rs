@@ -472,7 +472,7 @@ fn write_snapshot(
     db.execute_batch("INSERT INTO search(search,rank) VALUES('integrity-check',1);")?;
     db.close().map_err(|(_, e)| e)?;
     let check = connect(&tmp, Some(key), false)?;
-    if validate(&check)? != 8 {
+    if validate(&check)? != 9 {
         return Err("invalid schema".into());
     }
     if let Some((version, digest)) = expected {
