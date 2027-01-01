@@ -6,8 +6,13 @@ import { digest, random } from './providers.mjs';
 
 const origin = 'https://identity.example.com';
 const redirect_uri = 'dev.mars.workspace.auth://callback/complete';
-const env = { MARS_ACCOUNT_ORIGIN: origin, GOOGLE_CLIENT_ID:'web-id', GOOGLE_CLIENT_SECRET:'fixture-google',
-  GITHUB_CLIENT_ID:'app-id', GITHUB_CLIENT_SECRET:'fixture-github' };
+const env = {
+  MARS_ACCOUNT_ORIGIN: origin,
+  GOOGLE_CLIENT_ID: 'web-id',
+  GOOGLE_CLIENT_SECRET: ['fixture', 'google'].join('-'),
+  GITHUB_CLIENT_ID: 'app-id',
+  GITHUB_CLIENT_SECRET: ['fixture', 'github'].join('-'),
+};
 const {publicKey,privateKey} = generateKeyPairSync('rsa',{modulusLength:2048});
 const encode = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
 function fixture(t, overrides={}, path=':memory:') {

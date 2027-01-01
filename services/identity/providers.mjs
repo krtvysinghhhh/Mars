@@ -71,7 +71,7 @@ async function subject(jwt, provider, client, nonce, now, fetcher) {
   return claims.sub;
 }
 
-export async function identify(provider, client, redirect, code, flow, now, fetcher) {
+export async function identify({ provider, client, redirect, code, flow, now, fetcher }) {
   const params = { client_id:client.id, client_secret:client.secret,
     code, redirect_uri:redirect, grant_type:'authorization_code' };
   params.code_verifier = flow.verifier;

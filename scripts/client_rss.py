@@ -1,11 +1,12 @@
 """Observe a running Mars process tree. Never collect argv or write process names."""
+
 import argparse
-from collections import defaultdict
 import json
 import os
 import platform
 import subprocess
 import time
+from collections import defaultdict
 
 LIMIT = 100_000_000
 
@@ -48,11 +49,13 @@ def snapshot(lines, root):
 
 def tree_report(samples):
     result = summarize([(app + helpers, worker) for app, helpers, worker, _ in samples])
-    result.update(app_peak_rss_bytes=max(s[0] for s in samples),
-                  helpers_peak_rss_bytes=max(s[1] for s in samples),
-                  peak_helper_count=max(s[3] for s in samples),
-                  final_helper_count=samples[-1][3],
-                  final_worker_rss_bytes=samples[-1][2])
+    result.update(
+        app_peak_rss_bytes=max(s[0] for s in samples),
+        helpers_peak_rss_bytes=max(s[1] for s in samples),
+        peak_helper_count=max(s[3] for s in samples),
+        final_helper_count=samples[-1][3],
+        final_worker_rss_bytes=samples[-1][2],
+    )
     return result
 
 
@@ -60,11 +63,15 @@ def summarize(samples):
     if not samples:
         raise ValueError("Missing samples")
     client = max(c for c, _ in samples)
-    return dict(samples=len(samples), client_peak_bytes=client,
-                worker_peak_bytes=max(w for _, w in samples),
-                combined_peak_bytes=max(c+w for c, w in samples),
-                over_limit_samples=sum(c > LIMIT for c, _ in samples),
-                client_limit_bytes=LIMIT, exceeded=client > LIMIT)
+    return dict(
+        samples=len(samples),
+        client_peak_bytes=client,
+        worker_peak_bytes=max(w for _, w in samples),
+        combined_peak_bytes=max(c + w for c, w in samples),
+        over_limit_samples=sum(c > LIMIT for c, _ in samples),
+        client_limit_bytes=LIMIT,
+        exceeded=client > LIMIT,
+    )
 
 
 def main():
@@ -77,13 +84,19 @@ def main():
     start = time.monotonic()
     samples = []
     while time.monotonic() - start < args.seconds:
-        lines = subprocess.check_output(["/bin/ps", "-axww", "-o", "pid=,ppid=,rss=,comm="],
-                                        timeout=5, errors="replace").splitlines()
+        lines = subprocess.check_output(
+            ["/bin/ps", "-axww", "-o", "pid=,ppid=,rss=,comm="],
+            timeout=5,
+            errors="replace",
+        ).splitlines()
         samples.append(tree_sample(lines, args.pid))
         time.sleep(0.1)
     result = tree_report(samples)
-    result.update(os=platform.system(), arch=platform.machine(),
-                  elapsed_seconds=round(time.monotonic()-start, 3))
+    result.update(
+        os=platform.system(),
+        arch=platform.machine(),
+        elapsed_seconds=round(time.monotonic() - start, 3),
+    )
     print(json.dumps(result, indent=2))
     return 1 if result["exceeded"] else 0
 

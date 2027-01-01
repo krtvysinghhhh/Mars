@@ -67,7 +67,15 @@ export function broker(env, dbPath, fetcher = fetch, clock = () => Math.floor(Da
         if (params.has('error')) return redirect(callback+'?error=denied&state='+flow.native,clear);
         const providerCode = one(params,'code');
         check(providerCode.length <= 4096);
-        const sub = await identify(name,clients.get(name),callbackURL(name),providerCode,flow,now,fetcher);
+        const sub = await identify({
+          provider: name,
+          client: clients.get(name),
+          redirect: callbackURL(name),
+          code: providerCode,
+          flow,
+          now,
+          fetcher,
+        });
         const code = random();
         db.prepare('INSERT INTO grants VALUES (?,?,?,?,?)').run(digest(code),flow.challenge,name,digest(name+':'+sub),clock()+60);
         return redirect(callback+'?code='+code+'&state='+flow.native,clear);
