@@ -51,6 +51,6 @@ if [ "$HAVE_XCODE" = 1 ]; then
 else
   echo "Instruments: BLOCKED (no Xcode)"
 fi
-echo "Record results in PERFORMANCE_REPORT.md with exact commit, scenario and tool versions."
+echo "Record results in docs/performance.md with exact commit, scenario and tool versions."
 echo "Do not claim the 100 MB ceiling without aggregate client + helper measurements."
 exit "$status"

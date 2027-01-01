@@ -4,8 +4,14 @@ Mars is an early-stage project under active development.
 
 ## Before changing code
 
-- Read the [README](README.md), [DEVELOPMENT.md](DEVELOPMENT.md), and [HANDOFF.md](HANDOFF.md).
-- Base desktop changes on `release/mars-desktop-integration`. Use `dev/headless-core` for the earlier standalone core.
+- Read the [README](README.md) and [development guide](docs/development.md).
+- Use lowercase paths unless tooling or discovery requires conventional casing.
+  Use an intermediate `git mv` for case changes and update every caller.
+- Extend the existing guides under `docs/`. Keep root documentation minimal.
+  Leave diagnostics outside tracked paths and omit session handoffs and completion reports.
+- Document shipped behavior, cover changes with tests and use concise commits.
+  Preserve compatibility, attribution and security boundaries. Justify new dependencies
+  and abstractions with a concrete need.
 - Keep changes small and verifiable. Do not include secrets, credentials, or personal data.
 - Preserve existing local work and avoid destructive git operations.
 

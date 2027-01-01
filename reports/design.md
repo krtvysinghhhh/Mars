@@ -1,5 +1,7 @@
 # Mars — Product Refinement & Design Audit Ledger
 
+> Historical evidence applies to the revisions and environments described below. Recheck open issues against the target build.
+
 Branch: `refine/mars-0.3.0-product`
 Baseline: `254aa85` (`release/mars-0.3.0-rc`)
 Verified environment: macOS 27.3.1 (arm64, Apple M2, 8 GB), Swift 6.4.4, Rust 1.100.1

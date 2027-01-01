@@ -1,5 +1,7 @@
 # Security review
 
+> Historical evidence applies to the revisions and environments described below. Recheck open issues against the target build.
+
 ## Continuation · 26 December 2026 (supersedes the v5 checkpoint below)
 
 The independent read-only reviewer found no significant regression in the examined changes through `af68b0f` plus the then-uncommitted MCP and UI changes. This was source review, not a penetration test, release approval or review of all subsequent edits. Additional offline MLX tests cover unsupported/custom metadata, unexpected links, oversized input and tokenizer overflow.
@@ -39,7 +41,7 @@ Threats include accidental cross-provider transfer, stale writes, malicious repo
 
 The [OSV archive](https://osv-vulnerabilities.storage.googleapis.com/crates.io/all.zip) used here had SHA-256 621775a8136f001db366de333f62b20baedc837ccfaaf45811b7114dcc6ce1f2. No explicit affected-version list matched the 154 external Cargo.lock entries. This screen skips range-only records. It does not prove safety. Run cargo audit and a full source, build-script and native dependency review before release. The Linux inventory contains 127 external packages in reports/licenses-linux.json. Mac-specific obligations and redistribution notices remain open. No project license has been selected.
 
-Historical development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+Historical development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](testing.md) · [Open gates](../reports/qualification.md)
 
 ## Checks at 2cfcb4c
 
@@ -49,7 +51,7 @@ Linux tests confirmed opt-in history, project separation, omission of preference
 
 Linux tests passed for SQLCipher vaults, encrypted backup and restore, no-overwrite publication, authenticated reopen, invalid keys, truncated and damaged files, unknown tables, project checks, journal contents and interrupted migration. The private helper frame rejects unencrypted database commands. A malformed credential fixture checked that the credential bytes were excluded from the stored user question. The new development dependency configuration builds SQLCipher through libsqlite3-sys and uses zeroize directly. The earlier advisory screen does not cover the new native build. Reassess the pinned SQLCipher 4.6.1 amalgamation, native cryptographic providers and license requirements before release.
 
-Physical Keychain lock and recovery, OS crash logs, extended cache review, app sandboxing, symlink race resistance in hostile parent directories, malicious documents, outbound routing and unrestricted execution remain unverified or unsupported. Tool execution and automatic provider failover remain disabled. The Swift runner fixture injects a key. A separate hosted integration uses actual disposable Keychain entries. See [private storage and recovery](PRIVATE_STORAGE.md) for backup limitations and legacy plaintext.
+Physical Keychain lock and recovery, OS crash logs, extended cache review, app sandboxing, symlink race resistance in hostile parent directories, malicious documents, outbound routing and unrestricted execution remain unverified or unsupported. Tool execution and automatic provider failover remain disabled. The Swift runner fixture injects a key. A separate hosted integration uses actual disposable Keychain entries. See [private storage and recovery](storage.md) for backup limitations and legacy plaintext.
 
 Creation and verification now both reject aliased parent paths in the vault API. This prevents the tested inconsistent alias behavior. It is a path check and cannot ensure race-free operations against an attacker concurrently modifying parent directories. Use trusted private directories.
 
@@ -121,3 +123,68 @@ subagent was unavailable during this checkpoint (provider usage limit, two
 attempts); a systematic local review and the regression tests above were used
 instead. Live MCP servers and live tool-capable cloud models were not
 exercised; loopback fixtures only.
+
+## Dependency audit
+
+Regenerated at `bbe6ec5` on macOS (Apple M2) from `cargo metadata --locked`.
+Fresh machine-readable inventory: `reports/licenses-macos.json` (154 resolved external
+packages, matching the 154 registry entries in `Cargo.lock`). The older
+`reports/licenses-linux.json` (127 entries) predates the current lockfile and is stale.
+
+### Direct dependencies (7)
+
+| Crate | Role |
+|---|---|
+| `rusqlite` 0.37 (bundled-sqlcipher) | Encrypted SQLite storage |
+| `reqwest` 0.12 (rustls) | Provider HTTP transport |
+| `tokio` 1.55 | Async runtime |
+| `serde_json` 1.0.157 | Framing/JSON |
+| `sha2` 0.10 | Download checksums |
+| `zeroize` 1.9.2 | Secret buffer erasure |
+| `libc` 0.2 | Unix process limits only |
+
+Release helper binary size on this host: 6.5 MB (`target/release/mars-core`).
+
+### Duplicates
+
+`cargo tree --locked --duplicates`: `base64` (0.22.1 via reqwest, 0.23.1 via hyper-util),
+plus platform-gated duplicates (`cpufeatures`, `getrandom`, `windows-link`, `windows-sys`)
+that do not compile into the macOS binary. The `base64` split is a transitive-version skew
+inside reqwest's own tree; forcing unification would require dependency overrides with their
+own risk. Recorded, not actioned.
+
+### Licenses
+
+Distribution of the 154 resolved packages is dominated by MIT / Apache-2.0 terms
+(84 `MIT OR Apache-2.0`, 24 MIT, 18 Unicode-3.0 — the ICU4X/data crates pulled in by `url`).
+Flags for the final license decision:
+
+- `ryu` 1.0.23 — `Apache-2.0 OR BSL-1.0` (choose Apache-2.0).
+- `webpki-roots` 1.0.12 — `CDLA-Permissive-2.0` (permissive; attribution terms apply).
+- No package reports a missing (`NONE`) license.
+
+Product license remains **undecided** by policy until this audit is reviewed; nothing here
+selects it automatically.
+
+### Vulnerability screening
+
+`scripts/advisories.py` screens explicit OSV affected-version lists only; it is **not** a
+semver-range audit and no OSV archive was available offline for this regeneration. Prior
+screening (154 locked dependencies, no explicit matches) is historical record in
+docs/security.md, not re-verified here. A full `cargo audit`-equivalent pass with a current
+advisory database remains an open gate.
+
+## Security verification
+
+- Keychain: no items deleted/recreated; provider secrets cached only in
+  process memory, invalidated on replace/delete; secret reads counted
+  (Diagnostics) but never logged. Ad-hoc signing caveat: per-build identity
+  changes may re-prompt once after rebuilds (owner Developer ID required to
+  eliminate).
+- Terminal PTY: whitelist environment (HOME/PATH/SHELL/LANG/USER/TERM only),
+  child process-group cleanup (SIGTERM→SIGKILL), scrollback capped at 256 KiB.
+  User-initiated only; agent tools have no terminal access.
+- Backups: .marsbackup SHA-256 integrity (not encryption), plaintext JSON
+  explicitly labelled; secrets excluded; validated before import; single
+  transaction merge in Rust.
+- No sandbox/Gatekeeper weakening; no credentials in logs/args/env.

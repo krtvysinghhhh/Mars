@@ -1,5 +1,7 @@
 # Performance evidence
 
+> Historical evidence applies to the revisions and environments described below. Recheck open issues against the target build.
+
 ## Obsidian Precision · 25 December 2026
 
 Physical M2 comparison is blocked by lack of access. No new active footprint, resident memory, helper total, battery, launch or Metal throughput measurements were taken. Local accounting tests validate the arithmetic only. The 100 MB aggregate normal-use client target remains open. Design changes retain lazy message and model rows. Composer sizing stops at seven visual line estimates. The inspector is constructed on demand and Code review accepts at most 64 KiB on each side. No idle timer or worker was added.
@@ -28,7 +30,7 @@ The stalled mock request cancelled in 22.13 ms in one Linux run of cargo test --
 
 python3 tests/storage.py bench uses 100,000 synthetic messages and 200 warm samples per query. Search p95 was 0.937 ms in the original fixture, 5.779 ms under load and 2.096 ms on repeat. Page p95 on repeat was 0.427 ms. The repeat was slower than the original. This harness measures migration 001 queries only. See reports/storage-repeat.json. No end-to-end speed gain is established. The 100,000,000-byte client gate remains open.
 
-Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](TEST_REPORT.md) · [Open gates](REMEDIATION_STATUS.md)
+Development evidence at `c2effff` on Linux x86_64. Reproduce with `sh scripts/verify.sh`. [Test limits](testing.md) · [Open gates](../reports/qualification.md)
 
 ## End-to-end CLI search
 
@@ -51,7 +53,7 @@ The 26,566,874-byte export passed ordered ID and terminal count checks. This tes
 
 ## Encrypted storage at 40fdb12
 
-Run python3 scripts/bench_vault.py after a release build. The script creates a disposable v4 fixture with 100,000 messages and passes an ephemeral key over stdin. Each operation includes a fresh helper and a wait4 measurement launcher. It checks the original encrypted vault and restored search results. The output vault measured 34,365,440 bytes. Raw measurements are in [reports/vault-linux.json](reports/vault-linux.json).
+Run python3 scripts/bench_vault.py after a release build. The script creates a disposable v4 fixture with 100,000 messages and passes an ephemeral key over stdin. Each operation includes a fresh helper and a wait4 measurement launcher. It checks the original encrypted vault and restored search results. The output vault measured 34,365,440 bytes. Raw measurements are in [reports/vault-linux.json](../reports/vault-linux.json).
 
 | Linux x86_64 operation | Runs | Median ms | p95 ms | Highest child RSS in bytes |
 |---|---:|---:|---:|---:|
@@ -68,7 +70,7 @@ No SwiftUI, Keychain, inference process or aggregate client measurement is inclu
 
 ## Direct GGUF completion at 8eca018
 
-[Raw samples](reports/direct-linux.json) cover five fresh llama.cpp b5401 CPU invocations on Linux x86_64. Each used a five-token prompt and 255 decode steps on the 292,800-parameter stories fixture. Run `python3 scripts/bench_direct.py /path/to/llama-cli /path/to/stories.gguf` with the exact SHA-256 in the report.
+[Raw samples](../reports/direct-linux.json) cover five fresh llama.cpp b5401 CPU invocations on Linux x86_64. Each used a five-token prompt and 255 decode steps on the 292,800-parameter stories fixture. Run `python3 scripts/bench_direct.py /path/to/llama-cli /path/to/stories.gguf` with the exact SHA-256 in the report.
 
 | Metric | Median | Range |
 |---|---:|---:|
@@ -86,7 +88,7 @@ The sampler waits 100 ms between process listings. It counts Mars and all descen
 
 ## Encrypted search profiling after the native stream repair
 
-Linux x86_64, Rust 1.88.0 release. Run `cargo build --release --locked` then `cargo test --release --locked --lib encrypted_search_profile -- --ignored --nocapture` twice. [Raw timings and plans](reports/encrypted-search-linux.json) use microseconds. Each run creates a fresh SQLCipher vault with 100,000 synthetic messages and rebuilds FTS once. Each of 30 terms matches 100 messages. The test checks the top 50, the leading tie-break ID and identical results across both searches and the CLI.
+Linux x86_64, Rust 1.88.0 release. Run `cargo build --release --locked` then `cargo test --release --locked --lib encrypted_search_profile -- --ignored --nocapture` twice. [Raw timings and plans](../reports/encrypted-search-linux.json) use microseconds. Each run creates a fresh SQLCipher vault with 100,000 synthetic messages and rebuilds FTS once. Each of 30 terms matches 100 messages. The test checks the top 50, the leading tie-break ID and identical results across both searches and the CLI.
 
 | Median / nearest-rank p95 in ms | Run A | Run B |
 |---|---:|---:|
@@ -100,11 +102,11 @@ The first query has a fresh SQLite page cache. The OS cache can already be warm.
 
 Both plans use the FTS5 MATCH index, integer message key and session primary key. A temporary B-tree preserves relevance and descending ID order. No missing lookup index was observed. Reuse warrants testing for interactive searches, subject to vault-lock and memory limits. The measurements do not justify reducing SQLCipher settings or changing ordering. No production speedup claimed.
 
-The [post-selection repeat](reports/direct-linux-repeat.json) ran five launches on the same small CPU fixture. Median launch to visible output was 79.649 ms, decode was 2467.63 tokens/s and total wall time was 204.402 ms. These timings were slower than the first run. Single-model execution does not invoke the variant picker. Host conditions were uncontrolled. These figures cannot predict interactive M2 or chat-model performance.
+The [post-selection repeat](../reports/direct-linux-repeat.json) ran five launches on the same small CPU fixture. Median launch to visible output was 79.649 ms, decode was 2467.63 tokens/s and total wall time was 204.402 ms. These timings were slower than the first run. Single-model execution does not invoke the variant picker. Host conditions were uncontrolled. These figures cannot predict interactive M2 or chat-model performance.
 
 ## Encrypted search on Apple M2
 
-At `5f6af94`, the opt-in profile ran on macOS 27.2.1 and an Apple M2 with 8 GB unified memory using Rust 1.100.1. It created a fresh encrypted fixture containing 100,000 synthetic messages, rebuilt FTS once, and ran 30 distinct terms. The release CLI was launched separately for every end-to-end sample. [Raw samples and query plans](reports/encrypted-search-macos.json) are in microseconds.
+At `5f6af94`, the opt-in profile ran on macOS 27.2.1 and an Apple M2 with 8 GB unified memory using Rust 1.100.1. It created a fresh encrypted fixture containing 100,000 synthetic messages, rebuilt FTS once, and ran 30 distinct terms. The release CLI was launched separately for every end-to-end sample. [Raw samples and query plans](../reports/encrypted-search-macos.json) are in microseconds.
 
 | Median / nearest-rank p95 | Time |
 |---|---:|
@@ -148,11 +150,11 @@ RSS can double count shared pages. Sample startup latency to first usable window
 
 ## CPU fixture after catalog integration
 
-Five Linux x86_64 runs of scripts/bench_direct.py using llama.cpp b5401 and the existing 1,185,376-byte stories.gguf produced medians of 145.467 ms to first output, 1,366.247 ms wall time and 269.82 decode steps/s. [Raw samples](reports/linux-catalog-fixture.json) include the digest, planner output and worker timings. These numbers describe only the tiny CPU protocol fixture. They cannot establish M2 performance, app startup, chat-model speed or the client memory budget.
+Five Linux x86_64 runs of scripts/bench_direct.py using llama.cpp b5401 and the existing 1,185,376-byte stories.gguf produced medians of 145.467 ms to first output, 1,366.247 ms wall time and 269.82 decode steps/s. [Raw samples](../reports/linux-catalog-fixture.json) include the digest, planner output and worker timings. These numbers describe only the tiny CPU protocol fixture. They cannot establish M2 performance, app startup, chat-model speed or the client memory budget.
 
 ## Encrypted search on the project workflow revision
 
-[Thirty Linux x86_64 release samples](reports/linux-project-search.json) on 100,000 synthetic messages passed the separate encrypted_search_profile test. Median unlock was 3.731 ms, first query 15.5885 ms, repeated query 5.926 ms, close 4.3595 ms and fresh process 49.047 ms. Maximum first query reached 310.689 ms and maximum fresh process reached 308.048 ms. The plan uses FTS, a message primary key lookup, session index and temporary ordering. The host showed substantial variability. These are distinct timed paths on a shared machine. No durability or encryption settings were relaxed.
+[Thirty Linux x86_64 release samples](../reports/linux-project-search.json) on 100,000 synthetic messages passed the separate encrypted_search_profile test. Median unlock was 3.731 ms, first query 15.5885 ms, repeated query 5.926 ms, close 4.3595 ms and fresh process 49.047 ms. Maximum first query reached 310.689 ms and maximum fresh process reached 308.048 ms. The plan uses FTS, a message primary key lookup, session index and temporary ordering. The host showed substantial variability. These are distinct timed paths on a shared machine. No durability or encryption settings were relaxed.
 
 ## Apple M2 acceptance measurements 2026-12-24
 
@@ -164,4 +166,75 @@ inference, reported separately from the non-inference budget. Stock Homebrew
 llama.cpp 1.1.1 cannot load this model (tensor type 143 rejected). A 101-sample,
 15-second RSS sampler over 25.2 minutes of mixed test activity (11 app relaunches)
 recorded median 73.2 MB RSS, max 158.6 MB during launches, no resident helpers at
-idle. It is not a clean single-instance soak; see PHYSICAL_ACCEPTANCE_REPORT.md.
+idle. It is not a clean single-instance soak; see reports/macos.md.
+
+## Memory audit — native slice
+
+Method: source inspection of `macos/mars.swift` and `src/`. No Instruments trace exists yet;
+numbers below are structural facts, not measurements. Physical gates are listed at the end.
+
+### Retention risks found
+
+1. **Streaming buffer (fixed this slice).** The reader accumulated the full response in
+   `Data` and re-decoded it to a new `String` for every UI snapshot — O(n²) CPU and repeated
+   whole-string allocation/copy for long answers. It now decodes only new bytes and appends
+   to one growing string. The byte cap (1 MiB chat / 6 MiB db output) already bounded the
+   buffer itself.
+2. **Single published output string.** `Runner.output` holds the entire visible result
+   (history dumps up to the 6 MiB cap, exports, search pages). One owner, no copies in the
+   vault layer — acceptable, but it means the detail `Text` lays out the whole string.
+   Message-level virtualization (UI_UX_AUDIT #8) is the fix; not done yet.
+3. **Per-action helper processes.** Each operation spins a fresh `mars-core` (measured
+   end-to-end search cost on M2: 11.401 ms median including unlock and launch — see
+   docs/architecture.md). Helpers exit per action; there is no resident Rust heap.
+   The trade-off is latency, paid for isolation, and the measured cost is small.
+4. **Credential copies.** The vault key `Data` is zeroed after framing; provider tokens are
+   copied into the packet buffer which is zeroed after write. Swift `String` copies of keys
+   in the UI (`@State key`) are cleared on save and on provider/section change.
+5. **Model list.** Discovery retains up to 1,024 unique IDs with allowlisted metadata.
+   Claude and Gemini can request up to 16 pages from the same endpoint within 30 seconds.
+   Response limits are 2 MiB per page and 4 MiB total. Parsing and IPC add allocations.
+6. **Caches.** Keychain snapshots are bounded at 512 KiB per account. SQLite page cache
+   stays at about 2 MiB. Up to eight staged text copies share a 192 KiB limit. PDFKit and
+   Vision run in a short-lived helper. The 4 MiB input limit does not bound decoded memory.
+   Count its physical footprint alongside the client during extraction.
+7. **Window duplication.** Each window owns a `Runner`. The direct-inference slot is static
+   (one worker across all windows), but framed helpers are per-window; `active` guards stop
+   a single window from queueing unbounded helpers.
+
+### Structural facts (not measurements)
+
+- No timers, polling loops, or background agents exist in the app; all work is user-initiated.
+- `onDisappear` stops the window's worker, so closing a window does not leave a framed
+  helper running. Direct llama.cpp workers rely on process-group/lifecycle handling in Rust
+  plus the 180 s watchdog; orphan-on-crash remains a documented limit (docs/architecture.md).
+- Sidebar/inspector/palette are created on demand (inspector) or are cheap system views;
+  nothing loads models, network, or indexes at startup. `onAppear` only lists vault files.
+
+### Blocked physical gates
+
+Idle/active RSS vs the 100 MB ceiling, startup latency, retained growth over repeated
+navigation, Instruments Allocations/Leaks, and energy/thermal behavior on the M2 have **not**
+been measured for the GUI. `scripts/client_rss.py` (descendant sampler) and
+`scripts/profile_macos.sh` are the reproducible harnesses; results must be recorded in
+docs/performance.md before any budget claim is made.
+
+The native renderer falls back to literal text above 32 KiB or 512 lines. Code highlighting stops beyond 8 KiB per block. Table grids are limited to eight columns and 32 rows per table. Completed rows compare source strings for reuse. These are input limits, not measured allocation bounds. Profile layout and repeated streaming updates on the target Mac.
+
+## Performance benchmarks (M2 MacBook Air, 8 GB)
+
+Measured 2026-12-29 on this machine. Provider/inference latency is external
+and excluded from app-side figures; no paid provider requests were sent.
+
+| Metric | Value | Method |
+|---|---|---|
+| Offline runner-check (mock provider, full integration) | see build log | `target/release/runner-check --offline` |
+| Send → user message visible | immediate (optimistic render, no artificial delay) | code path: `pendingUserText` set synchronously in `sendChat` |
+| Credential reads per warm send | 1 (cache hit thereafter) | `KeyServices.secretReadCount` delta in Settings → Diagnostics |
+| First-token / total send timings | recorded per send | `Runner.lastSendTiming`, shown in Diagnostics |
+| Cold/warm GUI startup | UNTESTED (no repeatable timing harness) | — |
+| Idle memory/CPU, soak | UNTESTED | 60-min soak not run this pass |
+
+Optimizations already in place: persistent reqwest client + connection pool,
+in-memory credential cache, pre-stream bounded retry (no replay), sidebar
+navigation decoupled from generation state, optimistic send rendering.

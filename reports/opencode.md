@@ -1,10 +1,12 @@
 # OpenCode and Mars capability matrix
 
+> Historical evidence applies to the revisions and environments described below. Recheck open issues against the target build.
+
 Audited against [OpenCode dev at 990ce89a](https://github.com/anomalyco/opencode/commit/990ce89a6a615c017e76714a9612e4e5ae9bcf53) and [Mars at 558a368](https://github.com/krtvysinghhhh/Mars/commit/558a36820c3c05bf86b5a3c6dc17b3ac888b28f2). Mars changes through this working revision are included. The upstream [MIT license](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/LICENSE) was checked. No upstream implementation or assets were imported.
 
-This is a source audit of selected workflows, the desktop shortcut registry, provider registry and top-level configuration. It is incomplete for nested preferences, runtime contributions, plug-in commands, submenus, installer behaviour and error states. No installed copy of OpenCode was accessed. Every changed Mars control awaits physical verification. See [prior device observations](PHYSICAL_ACCEPTANCE_REPORT.md) for the older build. Tests listed below are the relevant checks, with run results in [TEST_REPORT.md](TEST_REPORT.md).
+This is a source audit of selected workflows, the desktop shortcut registry, provider registry and top-level configuration. It is incomplete for nested preferences, runtime contributions, plug-in commands, submenus, installer behaviour and error states. No installed copy of OpenCode was accessed. Every changed Mars control awaits physical verification. See [prior device observations](macos.md) for the older build. Tests listed below are the relevant checks, with run results in [docs/testing.md](../docs/testing.md).
 
-Mars UI symbols refer to [mars.swift](macos/mars.swift). Database operations live in [store.rs](src/store.rs) and [store](src/store), native dispatch in [main.rs](src/main.rs), adapters in [provider.rs](src/provider.rs) and [catalog.rs](src/provider/catalog.rs). Scope and priority are given in the last column. P0 covers reported regressions, P1 covers workflow gaps and P2 covers additional integrations. An implementation with only a headless test cannot earn physical acceptance.
+Mars UI symbols refer to [mars.swift](../macos/mars.swift). Database operations live in [store.rs](../src/store.rs) and [store](../src/store), native dispatch in [main.rs](../src/main.rs), adapters in [provider.rs](../src/provider.rs) and [catalog.rs](../src/provider/catalog.rs). Scope and priority are given in the last column. P0 covers reported regressions, P1 covers workflow gaps and P2 covers additional integrations. An implementation with only a headless test cannot earn physical acceptance.
 
 ## Navigation and desktop
 

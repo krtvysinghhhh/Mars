@@ -8,87 +8,24 @@
   A native macOS workspace for local models, cloud chat and coding on Apple silicon.
 </p>
 
-<p align="center">
-  <a href="https://github.com/krtvysinghhhh/Mars/releases/tag/v0.2.0"><img alt="Preview 0.2.0" src="https://img.shields.io/badge/preview-0.2.0-d97745"></a>
-  <img alt="macOS 13 and later" src="https://img.shields.io/badge/macOS-13%2B-343842">
-  <img alt="Apple silicon" src="https://img.shields.io/badge/Apple_silicon-arm64-343842">
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-287760"></a>
-</p>
-
-<p align="center">
-  <a href="#install">Install</a> ·
-  <a href="#first-conversation">First conversation</a> ·
-  <a href="#coding-with-marsian">Marsian</a> ·
-  <a href="#build-from-source">Build from source</a> ·
-  <a href="#privacy-and-backups">Privacy</a>
-</p>
-
 Mars keeps conversations, files and reusable instructions together by project.
 Run a model on your Mac or choose a cloud provider for a conversation. When
 working on code, you can attach selected context, inspect a proposed change
 and review the diff before it reaches your project.
 
-> **Which version should I use?** Homebrew and the ZIP install the
-> [0.2.0 preview](https://github.com/krtvysinghhhh/Mars/releases/tag/v0.2.0).
-> The [desktop branch](https://github.com/krtvysinghhhh/Mars/tree/release/mars-desktop-integration)
-> includes newer features such as model fit indicators in search, the interactive
-> terminal, dictation and Swift inspection. [Build from source](#build-from-source)
-> to try those features.
+## Install from source
 
-## Install
-
-Requires an Apple silicon Mac running macOS 13 Ventura or later. Local model
-memory and disk requirements vary by model, quantization and context length.
-
-### Homebrew
-
-Mars ships as a [Homebrew cask](https://github.com/krtvysinghhhh/homebrew-mars/blob/main/Casks/mars.rb)
-for the desktop application. Use the fully qualified name to select the Mars tap.
+On Apple silicon with macOS 13 or later, install Xcode, Rust with Cargo,
+and Python 3 with SQLite FTS5. From the root of this checkout run
 
 ```sh
-brew tap krtvysinghhhh/mars
-brew install --cask krtvysinghhhh/mars/mars
-open -a Mars
+sh scripts/mac.sh
+open target/Mars.app
 ```
 
-<details>
-<summary>Check the version, upgrade or uninstall</summary>
-
-Inspect the package and its installation path.
-
-```sh
-brew info --cask krtvysinghhhh/mars/mars
-```
-
-Quit Mars before upgrading.
-
-```sh
-brew update
-brew upgrade --cask krtvysinghhhh/mars/mars
-```
-
-To remove the application while keeping your local data, run this separately.
-
-```sh
-brew uninstall --cask krtvysinghhhh/mars/mars
-```
-
-</details>
-
-### Manual installation
-
-1. Download [Mars-0.2.0-arm64.zip](https://github.com/krtvysinghhhh/Mars/releases/download/v0.2.0/Mars-0.2.0-arm64.zip) and [SHA256SUMS](https://github.com/krtvysinghhhh/Mars/releases/download/v0.2.0/SHA256SUMS) into the same folder.
-2. In Terminal, open that folder and run the command below. Continue only if the ZIP reports `OK`.
-3. Unzip the archive and move `Mars.app` into Applications.
-
-```sh
-shasum -a 256 -c SHA256SUMS
-```
-
-The preview is **ad-hoc signed and has not been notarized by Apple**. macOS
-may block the first launch. Check the release source and checksum before
-deciding whether to open it. Avoid installing a second copy if you already
-manage Mars with Homebrew.
+The build uses Sparkle and may download dependencies. To install under
+`~/Applications`, quit Mars and run `bash scripts/install.sh`. See the
+[release guide](docs/releasing.md) for packaged builds.
 
 ## First conversation
 
@@ -102,24 +39,6 @@ Try a short prompt such as *Explain how a Swift actor protects mutable state.*
 Press **Return** to send or **Shift–Return** for a new line. Use **Stop** to
 interrupt a response. A model appearing in the catalog only confirms discovery.
 A successful reply verifies the connection.
-
-### Choosing a local model
-
-On the desktop branch, each supported search result suggests a specific GGUF
-file. Select the repository name to compare other variants. Mars checks the
-published size against disk space and estimates memory use for a 4,096-token
-context, including a runtime reserve.
-
-| Indicator | Meaning |
-| --- | --- |
-| ✓ Recommended or likely fits | The estimated footprint leaves memory available for macOS and other apps. |
-| ✕ Limited headroom or too large | Try a smaller model or a lower-bit quantization. |
-| ✕ Not enough disk | Free space or choose a smaller download. |
-| ? Unknown | Mars lacks enough information to estimate fit. |
-
-Fit is an estimate. The runtime must also support the model architecture.
-Downloaded weights have their own licenses. See [model compatibility](MODEL_COMPATIBILITY.md)
-and the [provider matrix](PROVIDER_MATRIX.md).
 
 ## Coding with Marsian
 
@@ -147,51 +66,14 @@ Agent tools cannot type into those shells.
 - Review attachments, previous messages and project instructions before sending them to a cloud provider.
 - **Account exports can contain unencrypted conversation text.** Protect exported files separately. A checksum detects changes but does not encrypt the contents.
 
-Read the [storage guide](PRIVATE_STORAGE.md), [backup format](https://github.com/krtvysinghhhh/Mars/blob/release/mars-desktop-integration/BACKUP_FORMAT.md)
+Read the [storage guide](docs/storage.md), [backup format](docs/backup.md)
 and [security policy](SECURITY.md) before moving data between Macs.
 
-## Build from source
+## Development
 
-Use an Apple silicon Mac with Xcode and its command-line tools, Rust with
-Cargo, rustfmt and Clippy, and Python 3 with SQLite FTS5 support.
-
-```sh
-git clone --branch release/mars-desktop-integration https://github.com/krtvysinghhhh/Mars.git
-cd Mars
-sh scripts/mac.sh
-open target/Mars.app
-```
-
-To install a source build in `~/Applications`, quit Mars and run
-`bash scripts/install.sh`. The installer rebuilds and verifies the app and
-keeps the previous user installation in
-`~/Library/Application Support/Mars/Backups.noindex/Mars.app`.
-
-### Architecture and verification
-
-| Component | Responsibility |
-| --- | --- |
-| [macos](https://github.com/krtvysinghhhh/Mars/tree/release/mars-desktop-integration/macos) | SwiftUI and AppKit interface, editor, terminal, speech and Keychain integration |
-| [src](https://github.com/krtvysinghhhh/Mars/tree/release/mars-desktop-integration/src) | Rust core, encrypted storage, provider requests, model downloads and workspace permissions |
-| [tests](https://github.com/krtvysinghhhh/Mars/tree/release/mars-desktop-integration/tests) | Rust, Python and Swift tests using disposable projects and local provider fixtures |
-
-Run the core checks from the repository root.
-
-```sh
-sh scripts/verify.sh
-```
-
-The macOS build script also runs native integration tests. See the
-[architecture](ARCHITECTURE.md), [development guide](DEVELOPMENT.md),
-[test report](TEST_REPORT.md) and [performance measurements](PERFORMANCE_REPORT.md).
-
-## Contributing
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
-For desktop changes, target `release/mars-desktop-integration`. Include the
-macOS version, chip, memory, steps to reproduce and the checks you ran.
-Remove credentials, private paths and conversation contents from logs.
-Report vulnerabilities through the [security policy](SECURITY.md).
+The [SwiftUI app](macos) calls the [Rust core](src). Run `sh scripts/verify.sh`
+for core and integration checks. Start with [development](docs/development.md),
+[architecture](docs/architecture.md) and [contributing](CONTRIBUTING.md).
 
 ## License
 

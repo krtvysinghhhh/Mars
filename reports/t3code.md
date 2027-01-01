@@ -1,7 +1,9 @@
 # Mars and T3 Code
 
-The [initial inventory](reports/t3code-feature-inventory.csv) groups T3 Code into
-37 areas. The [comparison ledger](reports/unified-feature-matrix.csv) adds individual
+> Historical evidence applies to the revisions and environments described below. Recheck open issues against the target build.
+
+The [initial inventory](t3code-feature-inventory.csv) groups T3 Code into
+37 areas. The [comparison ledger](unified-feature-matrix.csv) adds individual
 commands and service operations from [the reviewed revision](https://github.com/pingdotgg/t3code/tree/e18f0ff0d634ad18896e6ff39819d0084ede6836).
 Several rows describe different layers of the same operation.
 
@@ -16,4 +18,4 @@ Several rows describe different layers of the same operation.
 | Remote access | Local workspaces only | Pairing, relay and reconnection |
 | Updates | Manual Homebrew workflow | In-app updates |
 
-See [desktop acceptance results](reports/physical-ui-acceptance.md) for the tested builds and [test coverage](TEST_REPORT.md) for the automated checks.
+See [desktop acceptance results](macos.md) for the tested builds and [test coverage](../docs/testing.md) for the automated checks.
