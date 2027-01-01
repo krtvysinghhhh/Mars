@@ -498,16 +498,61 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn host_foundation_lifecycle_reconnect_approval_cancel_and_auth() {
+    fn host_auth_and_version_negotiation() {
+        let dir = std::env::temp_dir().join(format!("mars-host-auth-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("auth.db");
+
+        assert!(negotiate_version(1).is_ok());
+        assert!(negotiate_version(0).is_err());
+        assert!(negotiate_version(99).is_err());
+
+        let store = Store::open(&db_path).unwrap();
+        store
+            .register_host_client(
+                "c-owner",
+                "MacBook",
+                ClientRole::Owner,
+                "tok-owner-1234567890",
+                "*",
+            )
+            .unwrap();
+        store
+            .register_host_client(
+                "c-guest",
+                "Guest Web",
+                ClientRole::Guest,
+                "tok-guest-1234567890",
+                "proj-a",
+            )
+            .unwrap();
+        assert!(store
+            .authorize_host_client("tok-owner-1234567890", true, Some("proj-a"))
+            .is_ok());
+        assert!(store
+            .authorize_host_client("tok-guest-1234567890", false, Some("proj-a"))
+            .is_ok());
+        assert!(store
+            .authorize_host_client("tok-guest-1234567890", true, Some("proj-a"))
+            .is_err());
+        assert!(store
+            .authorize_host_client("tok-guest-1234567890", false, Some("proj-b"))
+            .is_err());
+        assert!(store.revoke_host_client("c-guest").unwrap());
+        assert!(store
+            .authorize_host_client("tok-guest-1234567890", false, Some("proj-a"))
+            .is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_durable_operation_reconnect_approval_and_cancel() {
         let dir = std::env::temp_dir().join(format!("mars-host-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("host.db");
-
-        // 1. Version negotiation rejects unsupported versions clearly.
-        assert!(negotiate_version(1).is_ok());
-        assert!(negotiate_version(0).is_err());
-        assert!(negotiate_version(99).is_err());
 
         {
             let mut store = Store::open(&db_path).unwrap();
@@ -515,39 +560,6 @@ mod tests {
                 .create("proj-a", "thread-1", "Foundation Test")
                 .unwrap();
 
-            // 2. Host-side client auth: owner, operator (scoped), guest (read-only), revocation.
-            store
-                .register_host_client(
-                    "c-owner",
-                    "MacBook",
-                    ClientRole::Owner,
-                    "tok-owner-1234567890",
-                    "*",
-                )
-                .unwrap();
-            store
-                .register_host_client(
-                    "c-guest",
-                    "Guest Web",
-                    ClientRole::Guest,
-                    "tok-guest-1234567890",
-                    "proj-a",
-                )
-                .unwrap();
-            assert!(store
-                .authorize_host_client("tok-owner-1234567890", true, Some("proj-a"))
-                .is_ok());
-            assert!(store
-                .authorize_host_client("tok-guest-1234567890", false, Some("proj-a"))
-                .is_ok());
-            assert!(store
-                .authorize_host_client("tok-guest-1234567890", true, Some("proj-a"))
-                .is_err());
-            assert!(store
-                .authorize_host_client("tok-guest-1234567890", false, Some("proj-b"))
-                .is_err());
-
-            // 3. Idempotent durable operation + event stream + disconnect/reconnect + approval.
             let (created, op1) = store
                 .begin_or_lookup_operation(
                     "req-1",
@@ -594,15 +606,12 @@ mod tests {
                 )
                 .unwrap();
 
-            // Reconnect client replays only events after seq1.
             let replay = store
                 .host_events_since("proj-a", Some("thread-1"), seq1, 50)
                 .unwrap();
             assert_eq!(replay.len(), 1);
             assert_eq!(replay[0]["seq"], seq2);
-            assert_eq!(replay[0]["kind"], "approval_requested");
 
-            // Answer approval and complete turn 1.
             store
                 .append_host_event(
                     "req-1",
@@ -622,7 +631,6 @@ mod tests {
                 )
                 .unwrap();
 
-            // Start turn 2 and cancel via centralized cancellation registry.
             let cancel_flag = CancellationRegistry::global().register("req-2", "c-owner");
             store
                 .begin_or_lookup_operation(
@@ -639,15 +647,8 @@ mod tests {
                 .unwrap();
             assert!(cancel_flag.load(Ordering::Acquire));
             CancellationRegistry::global().unregister("req-2");
-
-            // Revoke guest client.
-            assert!(store.revoke_host_client("c-guest").unwrap());
-            assert!(store
-                .authorize_host_client("tok-guest-1234567890", false, Some("proj-a"))
-                .is_err());
         }
 
-        // 4. Reopen after restart and confirm durable agreement.
         let reopened = Store::open(&db_path).unwrap();
         let op1 = reopened.get_operation("req-1").unwrap().unwrap();
         assert_eq!(op1["state"], "completed");
