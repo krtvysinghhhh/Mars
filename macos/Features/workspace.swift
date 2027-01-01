@@ -737,16 +737,21 @@ struct Workspace: View {
             DispatchQueue.main.async { composerFocused = true }
         }
         .onChange(of: runner.active) { active in
-            updater.updateBusyState(
-                active: active || threads.current.active || pluginRunner.active || generator.active,
-                reason: active ? "AI response in progress" : nil
-            )
+            let isLocal = provider == "local"
+            UpdateActivityCoordinator.shared.set(.aiStreaming, active: active && !isLocal)
+            UpdateActivityCoordinator.shared.set(.localInference, active: active && isLocal)
         }
         .onChange(of: marsianActivity) { active in
-            updater.updateBusyState(
-                active: active || runner.active || threads.current.active,
-                reason: active ? "Marsian task in progress" : nil
-            )
+            UpdateActivityCoordinator.shared.set(.marsianTask, active: active || threads.current.active)
+        }
+        .onChange(of: pluginRunner.active) { active in
+            UpdateActivityCoordinator.shared.set(.pluginOrMCP, active: active || generator.active)
+        }
+        .onChange(of: generator.active) { active in
+            UpdateActivityCoordinator.shared.set(.pluginOrMCP, active: active || pluginRunner.active)
+        }
+        .onChange(of: CloudSyncCoordinator.shared.status) { status in
+            UpdateActivityCoordinator.shared.set(.cloudSync, active: status == .synchronizing)
         }
         .onDisappear { runner.stop(); discovery.stop(); localRefreshTask?.cancel(); localDiscovery.stop(); authorization.cancel(); updater.stopBackgroundSchedule() }
     }

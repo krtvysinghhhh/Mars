@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -37,6 +38,7 @@ class ReleaseMeta:
     sha256: str
     min_os: str
     arch: str
+    channel: str
     notes: str
     release_notes_url: str
     pub_date: str
@@ -50,6 +52,31 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def validate_zip_archive(path: Path) -> None:
+    """Reject zip traversal, absolute paths, and symlinks escaping the bundle root."""
+    with zipfile.ZipFile(path, "r") as zf:
+        for info in zf.infolist():
+            name = info.filename
+            if (
+                name.startswith("/")
+                or name.startswith("\\")
+                or ".." in Path(name).parts
+            ):
+                raise SystemExit(f"Unsafe zip member path rejected: {name}")
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                target = zf.read(info).decode("utf-8", errors="replace").strip()
+                if target.startswith("/"):
+                    raise SystemExit(
+                        f"Absolute symlink rejected in archive: {name} -> {target}"
+                    )
+                resolved = (Path(name).parent / target).as_posix()
+                if resolved.startswith("..") or "/../" in f"/{resolved}/":
+                    raise SystemExit(
+                        f"Escaping symlink rejected in archive: {name} -> {target}"
+                    )
+
+
 def build_item(meta: ReleaseMeta) -> str:
     escaped_notes = escape(meta.notes.strip())
     escaped_url = escape(meta.download_url, {'"': "&quot;"})
@@ -57,12 +84,17 @@ def build_item(meta: ReleaseMeta) -> str:
     escaped_sha = escape(meta.sha256, {'"': "&quot;"})
     escaped_arch = escape(meta.arch, {'"': "&quot;"})
     escaped_notes_url = escape(meta.release_notes_url)
+    channel_tag = (
+        f"\n      <sparkle:channel>{escape(meta.channel)}</sparkle:channel>"
+        if meta.channel and meta.channel != "stable"
+        else ""
+    )
     return f"""    <item>
       <title>Mars {escape(meta.version)}</title>
       <pubDate>{escape(meta.pub_date)}</pubDate>
       <sparkle:version>{meta.build_number}</sparkle:version>
       <sparkle:shortVersionString>{escape(meta.version)}</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>{escape(meta.min_os)}</sparkle:minimumSystemVersion>
+      <sparkle:minimumSystemVersion>{escape(meta.min_os)}</sparkle:minimumSystemVersion>{channel_tag}
       <sparkle:releaseNotesLink>{escaped_notes_url}</sparkle:releaseNotesLink>
       <mars:arch>{escape(meta.arch)}</mars:arch>
       <mars:sha256>{escape(meta.sha256)}</mars:sha256>
@@ -93,7 +125,9 @@ def parse_args() -> argparse.Namespace:
         "--download-url", required=True, help="HTTPS URL to signed Mars zip archive"
     )
     parser.add_argument(
-        "--archive", type=Path, help="Local archive path for automatic size and SHA-256"
+        "--archive",
+        type=Path,
+        help="Local archive path for size, SHA-256, and zip safety validation",
     )
     parser.add_argument(
         "--length",
@@ -109,8 +143,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--ed-signature", default="", help="Base64 Sparkle EdDSA signature"
     )
+    parser.add_argument(
+        "--require-signature",
+        action="store_true",
+        help="Fail closed if --ed-signature is missing",
+    )
     parser.add_argument("--min-os", default="13.0", help="Minimum macOS version")
     parser.add_argument("--arch", default="arm64", help="Target architecture")
+    parser.add_argument(
+        "--channel", default="stable", help="Update channel (stable or development)"
+    )
     parser.add_argument(
         "--notes-file", type=Path, help="Markdown/text release notes file"
     )
@@ -132,12 +174,17 @@ def main() -> int:
         "https://"
     ) and not args.download_url.startswith("http://127.0.0.1"):
         raise SystemExit("Download URL must use HTTPS.")
+    if args.require_signature and not args.ed_signature.strip():
+        raise SystemExit(
+            "Refusing to generate production appcast without a Sparkle EdDSA signature."
+        )
 
     length_bytes = args.length
     digest = args.sha256
     if args.archive:
         if not args.archive.is_file():
             raise SystemExit(f"Archive not found: {args.archive}")
+        validate_zip_archive(args.archive)
         length_bytes = args.archive.stat().st_size
         digest = sha256_file(args.archive)
 
@@ -157,6 +204,7 @@ def main() -> int:
         sha256=digest,
         min_os=args.min_os,
         arch=args.arch,
+        channel=args.channel,
         notes=notes,
         release_notes_url=args.release_notes_url,
         pub_date=pub_date,

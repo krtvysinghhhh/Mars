@@ -71,14 +71,15 @@ fi
 if [ -n "${MARS_SPARKLE_PUBLIC_KEY:-}" ]; then
     plutil -insert SUPublicEDKey -string "$MARS_SPARKLE_PUBLIC_KEY" "$app/Contents/Info.plist"
 fi
-sparkle_flags=""
-if [ -n "${MARS_SPARKLE_FRAMEWORK:-}" ] && [ -d "${MARS_SPARKLE_FRAMEWORK}/Sparkle.framework" ]; then
-    mkdir -p "$app/Contents/Frameworks"
-    cp -RX "${MARS_SPARKLE_FRAMEWORK}/Sparkle.framework" "$app/Contents/Frameworks/"
-    sparkle_flags="-F ${MARS_SPARKLE_FRAMEWORK} -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks"
-fi
+sh scripts/fetch_sparkle.sh
+sparkle_dir="${MARS_SPARKLE_DIR:-$PWD/target/sparkle}"
+test -d "$sparkle_dir/Sparkle.framework"
+mkdir -p "$app/Contents/Frameworks"
+cp -RX "$sparkle_dir/Sparkle.framework" "$app/Contents/Frameworks/"
+sparkle_flags="-F $sparkle_dir -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks"
 # shellcheck disable=SC2086
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O $sparkle_flags macos/mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
+otool -L "$app/Contents/MacOS/Mars" | grep -q "Sparkle.framework"
 mars_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 source_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 build_number=$(git rev-list --count HEAD 2>/dev/null || echo 300)
@@ -93,12 +94,37 @@ sed -i '' \
   "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 identity=${MARS_SIGN_IDENTITY:--}
-codesign --force --sign "$identity" "$app/Contents/MacOS/mars-core"
-codesign --force --sign "$identity" "$app/Contents/MacOS/mars-extract"
+codesign_opts=""
+if [ "$identity" != "-" ]; then
+    codesign_opts="--options runtime --timestamp"
+fi
+# Sign Sparkle 2 nested XPC services, helpers, and framework inside-out before signing Mars.app.
+sparkle_fw="$app/Contents/Frameworks/Sparkle.framework"
+for xpc in "$sparkle_fw"/Versions/B/XPCServices/*.xpc; do
+    if [ -d "$xpc" ]; then
+        # shellcheck disable=SC2086
+        codesign --force $codesign_opts --sign "$identity" "$xpc"
+    fi
+done
+if [ -f "$sparkle_fw/Versions/B/Autoupdate" ]; then
+    # shellcheck disable=SC2086
+    codesign --force $codesign_opts --sign "$identity" "$sparkle_fw/Versions/B/Autoupdate"
+fi
+if [ -d "$sparkle_fw/Versions/B/Updater.app" ]; then
+    # shellcheck disable=SC2086
+    codesign --force $codesign_opts --sign "$identity" "$sparkle_fw/Versions/B/Updater.app"
+fi
+# shellcheck disable=SC2086
+codesign --force $codesign_opts --sign "$identity" "$sparkle_fw"
+# shellcheck disable=SC2086
+codesign --force $codesign_opts --sign "$identity" "$app/Contents/MacOS/mars-core"
+# shellcheck disable=SC2086
+codesign --force $codesign_opts --sign "$identity" "$app/Contents/MacOS/mars-extract"
 # Remove only prohibited attributes from this disposable staged bundle.
 xattr -dr com.apple.FinderInfo "$app" 2>/dev/null || true
 xattr -dr com.apple.ResourceFork "$app" 2>/dev/null || true
-codesign --force --sign "$identity" "$app"
+# shellcheck disable=SC2086
+codesign --force $codesign_opts --sign "$identity" "$app"
 codesign --verify --strict --deep "$app"
 if [ -e "$destination" ]; then
     mv "$destination" "$stage/previous.app"
@@ -127,12 +153,14 @@ fi
 # Keep the test entry point out of the app bundle.
 cp "$logo" target/release/BrandMark.png
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
+    -F "$sparkle_dir" -framework Sparkle -Xlinker -rpath -Xlinker "$sparkle_dir" \
     -D MARS_RUNNER_TEST macos/mars.swift macos/Features/*.swift tests/runnercheck.swift -o target/release/runner-check
 target/release/runner-check --offline
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
     macos/Features/terminal.swift tests/terminalcheck.swift -o target/release/terminal-check
 target/release/terminal-check
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library \
+    -F "$sparkle_dir" -framework Sparkle -Xlinker -rpath -Xlinker "$sparkle_dir" \
     -D MARS_UPDATER_TEST macos/Features/*.swift tests/updatercheck.swift -o target/release/updater-check
 python3 tests/updater_check.py target/release/updater-check
 python3 tests/runner_check.py target/release/runner-check

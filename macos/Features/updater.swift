@@ -6,38 +6,109 @@ import SwiftUI
 import Sparkle
 #endif
 
-// MARK: - Installation Source
+// MARK: - Installation Source & Homebrew Receipt Verification
 
-enum MarsInstallSource: String, Equatable {
+enum MarsInstallSource: Equatable {
     case directDownload
-    case homebrewCask
+    case homebrewCask(installedVersion: String, caskroomPath: String)
     case development
+
+    var isHomebrew: Bool {
+        if case .homebrewCask = self { return true }
+        return false
+    }
 
     var displayName: String {
         switch self {
-        case .directDownload: return "Direct download"
-        case .homebrewCask: return "Homebrew Cask"
-        case .development: return "Development build"
+        case .directDownload:
+            return "Direct download (Sparkle 2)"
+        case .homebrewCask(let ver, _):
+            return "Homebrew Cask (\(ver))"
+        case .development:
+            return "Development build"
         }
     }
 
+    /// Proves genuine Homebrew Cask ownership by verifying BOTH:
+    /// 1. `<caskroom>/mars/.metadata` receipt exists, AND
+    /// 2. `<caskroom>/mars/<version>/Mars.app` is a symlink resolving to the
+    ///    exact canonical bundle path of the running app.
     static func detect(
         bundlePath: String = Bundle.main.bundlePath,
+        caskroomRoots: [String] = ["/opt/homebrew/Caskroom/mars", "/usr/local/Caskroom/mars"],
         fileManager: FileManager = .default
     ) -> MarsInstallSource {
-        let normalized = URL(fileURLWithPath: bundlePath).standardizedFileURL.path
-        let caskRoots = [
-            "/opt/homebrew/Caskroom/mars",
-            "/usr/local/Caskroom/mars",
-        ]
-        let hasCaskroom = caskRoots.contains { fileManager.fileExists(atPath: $0) }
-        if normalized == "/Applications/Mars.app" && hasCaskroom {
-            return .homebrewCask
+        let canonicalBundle = URL(fileURLWithPath: bundlePath).resolvingSymlinksInPath().standardizedFileURL.path
+
+        for root in caskroomRoots {
+            let metadataPath = (root as NSString).appendingPathComponent(".metadata")
+            guard fileManager.fileExists(atPath: metadataPath),
+                  let entries = try? fileManager.contentsOfDirectory(atPath: root) else {
+                continue
+            }
+            for entry in entries where !entry.hasPrefix(".") {
+                let candidateLink = ((root as NSString).appendingPathComponent(entry) as NSString)
+                    .appendingPathComponent("Mars.app")
+                guard let dest = try? fileManager.destinationOfSymbolicLink(atPath: candidateLink) else {
+                    continue
+                }
+                let resolvedDest = URL(fileURLWithPath: dest).resolvingSymlinksInPath().standardizedFileURL.path
+                if resolvedDest == canonicalBundle {
+                    return .homebrewCask(installedVersion: entry, caskroomPath: root)
+                }
+            }
         }
-        if normalized.contains("/target/") || normalized.contains("/tmp/") || normalized.contains("/T/") {
+
+        if canonicalBundle.contains("/target/")
+            || canonicalBundle.contains("/tmp/")
+            || canonicalBundle.contains("/T/")
+            || canonicalBundle.contains("/Build/Products/") {
             return .development
         }
         return .directDownload
+    }
+}
+
+// MARK: - Activity Coordination (Safe-to-Quit Gate)
+
+enum UpdateActivityKind: String, CaseIterable, Hashable {
+    case aiStreaming = "AI response streaming"
+    case marsianTask = "Marsian task or subagent"
+    case terminalSession = "Active terminal session"
+    case gitOperation = "Git operation"
+    case fileWrite = "File write"
+    case databaseTransaction = "Encrypted vault transaction"
+    case unsavedDraft = "Unsaved composer draft"
+    case backupRestore = "Vault backup or restore"
+    case cloudSync = "Firebase cloud sync"
+    case pluginOrMCP = "Plugin or MCP operation"
+    case localInference = "Local model inference"
+}
+
+@MainActor
+final class UpdateActivityCoordinator: ObservableObject {
+    static let shared = UpdateActivityCoordinator()
+
+    @Published private(set) var activeKinds: Set<UpdateActivityKind> = []
+
+    var isBusy: Bool { !activeKinds.isEmpty }
+
+    var primaryReason: String? {
+        guard !activeKinds.isEmpty else { return nil }
+        let ordered = UpdateActivityKind.allCases.filter { activeKinds.contains($0) }
+        guard let first = ordered.first else { return nil }
+        if ordered.count == 1 {
+            return "\(first.rawValue) in progress"
+        }
+        return "\(first.rawValue) and \(ordered.count - 1) other active task(s)"
+    }
+
+    func set(_ kind: UpdateActivityKind, active: Bool) {
+        if active {
+            activeKinds.insert(kind)
+        } else {
+            activeKinds.remove(kind)
+        }
     }
 }
 
@@ -95,7 +166,10 @@ struct MarsSemVer: Comparable, Equatable {
         return candidateBuild > currentBuild
     }
 
-    static func satisfiesMinimumOS(_ minOS: String, current: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
+    static func satisfiesMinimumOS(
+        _ minOS: String,
+        current: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) -> Bool {
         guard !minOS.isEmpty else { return true }
         let parts = minOS.split(separator: ".").compactMap { Int($0) }
         guard !parts.isEmpty else { return true }
@@ -186,37 +260,20 @@ final class SparkleAppcastParser: NSObject, XMLParserDelegate {
         } else if inItem && elementName == "enclosure" {
             downloadURLString = attributeDict["url"] ?? ""
             lengthBytes = Int64(attributeDict["length"] ?? "0") ?? 0
-            if let sig = attributeDict["sparkle:edSignature"], !sig.isEmpty {
-                edSignature = sig
-            }
-            if let v = attributeDict["sparkle:version"], let b = Int(v) {
-                buildNumber = b
-            }
-            if let sv = attributeDict["sparkle:shortVersionString"], !sv.isEmpty {
-                shortVersion = sv
-            }
-            if let os = attributeDict["sparkle:os"], !os.isEmpty, os != "macos" {
-                architecture = os
-            }
-            if let arch = attributeDict["mars:arch"], !arch.isEmpty {
-                architecture = arch
-            }
-            if let sum = attributeDict["mars:sha256"], !sum.isEmpty {
-                sha256 = sum
-            }
+            if let sig = attributeDict["sparkle:edSignature"], !sig.isEmpty { edSignature = sig }
+            if let v = attributeDict["sparkle:version"], let b = Int(v) { buildNumber = b }
+            if let sv = attributeDict["sparkle:shortVersionString"], !sv.isEmpty { shortVersion = sv }
+            if let arch = attributeDict["mars:arch"], !arch.isEmpty { architecture = arch }
+            if let sum = attributeDict["mars:sha256"], !sum.isEmpty { sha256 = sum }
         }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if inItem {
-            textBuffer += string
-        }
+        if inItem { textBuffer += string }
     }
 
     func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-        if inItem, let str = String(data: CDATABlock, encoding: .utf8) {
-            textBuffer += str
-        }
+        if inItem, let str = String(data: CDATABlock, encoding: .utf8) { textBuffer += str }
     }
 
     func parser(
@@ -228,29 +285,18 @@ final class SparkleAppcastParser: NSObject, XMLParserDelegate {
         guard inItem else { return }
         let value = textBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
         switch elementName {
-        case "title":
-            title = value
-        case "sparkle:shortVersionString":
-            if !value.isEmpty { shortVersion = value }
-        case "sparkle:version":
-            if let b = Int(value) { buildNumber = b }
-        case "sparkle:minimumSystemVersion":
-            if !value.isEmpty { minOS = value }
-        case "sparkle:releaseNotesLink":
-            releaseNotesLink = value
-        case "mars:arch":
-            if !value.isEmpty { architecture = value }
-        case "mars:sha256":
-            if !value.isEmpty { sha256 = value }
-        case "description":
-            releaseNotes = Self.stripHTML(value)
-        case "pubDate":
-            pubDate = value
+        case "title": title = value
+        case "sparkle:shortVersionString": if !value.isEmpty { shortVersion = value }
+        case "sparkle:version": if let b = Int(value) { buildNumber = b }
+        case "sparkle:minimumSystemVersion": if !value.isEmpty { minOS = value }
+        case "sparkle:releaseNotesLink": releaseNotesLink = value
+        case "mars:arch": if !value.isEmpty { architecture = value }
+        case "mars:sha256": if !value.isEmpty { sha256 = value }
+        case "description": releaseNotes = Self.stripHTML(value)
+        case "pubDate": pubDate = value
         case "item":
             inItem = false
-            if !shortVersion.isEmpty,
-               buildNumber > 0,
-               let url = URL(string: downloadURLString) {
+            if !shortVersion.isEmpty, buildNumber > 0, let url = URL(string: downloadURLString) {
                 releases.append(
                     AppcastRelease(
                         title: title.isEmpty ? "Mars \(shortVersion)" : title,
@@ -268,13 +314,12 @@ final class SparkleAppcastParser: NSObject, XMLParserDelegate {
                     )
                 )
             }
-        default:
-            break
+        default: break
         }
         textBuffer = ""
     }
 
-    private static func stripHTML(_ html: String) -> String {
+    static func stripHTML(_ html: String) -> String {
         let withNewlines = html
             .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
             .replacingOccurrences(of: "</(p|li|h[1-6]|div)>", with: "\n", options: .regularExpression)
@@ -286,15 +331,15 @@ final class SparkleAppcastParser: NSObject, XMLParserDelegate {
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&quot;", with: "\"")
             .replacingOccurrences(of: "&#39;", with: "'")
-        let lines = decoded
+        return decoded
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        return lines.joined(separator: "\n")
+            .joined(separator: "\n")
     }
 }
 
-// MARK: - Cryptographic Verification (EdDSA Curve25519 + SHA-256)
+// MARK: - Cryptographic & Archive Security Verification
 
 enum UpdateVerificationError: LocalizedError, Equatable {
     case missingPublicKey
@@ -307,6 +352,7 @@ enum UpdateVerificationError: LocalizedError, Equatable {
     case unsupportedArchitecture(String)
     case unsupportedOS(String)
     case downgradeRejected
+    case unsafeArchiveEntry(String)
 
     var errorDescription: String? {
         switch self {
@@ -330,6 +376,8 @@ enum UpdateVerificationError: LocalizedError, Equatable {
             return "This update requires macOS \(minOS) or later."
         case .downgradeRejected:
             return "Update rejected because it is not newer than the installed version."
+        case .unsafeArchiveEntry(let path):
+            return "Archive rejected due to unsafe entry path: \(path)"
         }
     }
 }
@@ -404,6 +452,19 @@ struct UpdateSignatureVerifier {
         }
     }
 
+    /// Rejects zip archives containing `..` traversal or absolute paths.
+    static func validateArchiveEntries(_ entryPaths: [String]) throws {
+        for raw in entryPaths {
+            if raw.hasPrefix("/") || raw.hasPrefix("\\") {
+                throw UpdateVerificationError.unsafeArchiveEntry(raw)
+            }
+            let components = raw.split(separator: "/")
+            if components.contains("..") {
+                throw UpdateVerificationError.unsafeArchiveEntry(raw)
+            }
+        }
+    }
+
     static func currentArchitecture() -> String {
         #if arch(arm64)
         return "arm64"
@@ -413,210 +474,201 @@ struct UpdateSignatureVerifier {
     }
 }
 
-// MARK: - Download Progress Delegate
+// MARK: - Official Sparkle 2 User Driver & Updater Delegate
 
-private final class UpdateDownloadSessionDelegate: NSObject, URLSessionDownloadDelegate {
-    private let onProgress: (Int64, Int64) -> Void
-    private var continuation: CheckedContinuation<URL, Error>?
+#if canImport(Sparkle)
+@MainActor
+final class MarsSparkleUpdaterDelegate: NSObject, SPUUpdaterDelegate {
+    let buildChannel: String
 
-    init(onProgress: @escaping (Int64, Int64) -> Void) {
-        self.onProgress = onProgress
+    init(buildChannel: String) {
+        self.buildChannel = buildChannel
     }
 
-    func awaitCompletion(task: URLSessionDownloadTask) async throws -> URL {
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { cont in
-                self.continuation = cont
-                task.resume()
-            }
-        } onCancel: {
-            task.cancel()
+    func allowedChannels(for updater: SPUUpdater) -> Set<String> {
+        // Production stable builds use the default channel only.
+        // Non-stable development builds opt into the "development" channel to stay isolated.
+        if buildChannel == "stable" || buildChannel == "main" {
+            return []
         }
+        return ["development"]
+    }
+}
+
+@MainActor
+final class MarsSparkleUserDriver: NSObject, SPUUserDriver {
+    weak var manager: SoftwareUpdateManager?
+    private var pendingChoiceReply: ((SPUUserUpdateChoice) -> Void)?
+    private var pendingInstallReply: ((SPUUserUpdateChoice) -> Void)?
+    private var downloadCancelHandler: (() -> Void)?
+    private var expectedBytes: Int64 = 0
+    private var receivedBytes: Int64 = 0
+
+    func triggerInstallChoice() {
+        let reply = pendingChoiceReply
+        pendingChoiceReply = nil
+        reply?(.install)
     }
 
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        onProgress(totalBytesWritten, totalBytesExpectedToWrite)
+    func triggerDismissChoice() {
+        let reply = pendingChoiceReply
+        pendingChoiceReply = nil
+        reply?(.dismiss)
     }
 
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didFinishDownloadingTo location: URL
+    func triggerCancelDownload() {
+        let cancel = downloadCancelHandler
+        downloadCancelHandler = nil
+        cancel?()
+    }
+
+    func triggerInstallAndRelaunch() -> Bool {
+        guard let reply = pendingInstallReply else { return false }
+        pendingInstallReply = nil
+        reply(.install)
+        return true
+    }
+
+    func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
+        let autoCheck = manager?.autoCheckEnabled ?? true
+        reply(SUUpdatePermissionResponse(automaticUpdateChecks: autoCheck, sendSystemProfile: false))
+    }
+
+    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
+        downloadCancelHandler = cancellation
+        manager?.state = .checking
+    }
+
+    func showUpdateFound(
+        with appcastItem: SUAppcastItem,
+        state: SPUUserUpdateState,
+        reply: @escaping (SPUUserUpdateChoice) -> Void
     ) {
-        if let response = downloadTask.response as? HTTPURLResponse,
-           !(200...299).contains(response.statusCode) {
-            let err = NSError(
-                domain: "MarsUpdater",
-                code: response.statusCode,
-                userInfo: [NSLocalizedDescriptionKey: "Download failed with HTTP \(response.statusCode)."]
-            )
-            continuation?.resume(throwing: err)
-            continuation = nil
+        let release = AppcastRelease(
+            title: appcastItem.title ?? "Mars \(appcastItem.displayVersionString)",
+            shortVersion: appcastItem.displayVersionString,
+            buildNumber: Int(appcastItem.versionString) ?? 0,
+            minimumSystemVersion: appcastItem.minimumSystemVersion ?? "13.0",
+            architecture: "arm64",
+            downloadURL: appcastItem.fileURL ?? SoftwareUpdateManager.defaultReleasesPageURL,
+            lengthBytes: Int64(appcastItem.contentLength),
+            edSignature: "",
+            sha256: "",
+            releaseNotes: SparkleAppcastParser.stripHTML(appcastItem.itemDescription ?? ""),
+            releaseNotesURL: appcastItem.releaseNotesURL,
+            pubDate: appcastItem.dateString ?? ""
+        )
+        manager?.lastCheckTimestamp = Date().timeIntervalSince1970
+        manager?.persistPendingRelease(release)
+
+        if state.stage == .installing {
+            pendingInstallReply = reply
+            let reason = UpdateActivityCoordinator.shared.primaryReason
+            manager?.state = .readyToRestart(release, deferredReason: reason)
             return
         }
-        let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mars-update-\(UUID().uuidString).zip")
-        do {
-            try FileManager.default.moveItem(at: location, to: dest)
-            continuation?.resume(returning: dest)
-        } catch {
-            continuation?.resume(throwing: error)
-        }
-        continuation = nil
+
+        pendingChoiceReply = reply
+        manager?.state = .available(release)
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error = error {
-            continuation?.resume(throwing: error)
-            continuation = nil
-        }
-    }
-}
-
-// MARK: - Safe Update Installer
-
-enum UpdateInstallerError: LocalizedError {
-    case extractionFailed(String)
-    case missingAppBundle
-    case bundleIdentifierMismatch(String)
-    case codeSignatureInvalid(String)
-    case relaunchFailed(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .extractionFailed(let msg): return "Could not extract update archive: \(msg)"
-        case .missingAppBundle: return "The update archive does not contain Mars.app."
-        case .bundleIdentifierMismatch(let found): return "Update bundle identifier mismatch (\(found))."
-        case .codeSignatureInvalid(let msg): return "Update code signature verification failed: \(msg)"
-        case .relaunchFailed(let msg): return "Could not stage update installation: \(msg)"
-        }
-    }
-}
-
-struct UpdateStagedBundle {
-    let stagingRoot: URL
-    let appURL: URL
-    let release: AppcastRelease
-}
-
-enum UpdateInstaller {
-    static func stageAndValidate(
-        archiveURL: URL,
-        release: AppcastRelease,
-        requireValidCodeSign: Bool = true
-    ) throws -> UpdateStagedBundle {
-        let fm = FileManager.default
-        let stagingRoot = fm.temporaryDirectory.appendingPathComponent("mars-stage-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(
-            at: stagingRoot,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
+    func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {
+        guard let text = String(data: downloadData.data, encoding: .utf8),
+              let current = manager?.availableRelease else { return }
+        let updated = AppcastRelease(
+            title: current.title,
+            shortVersion: current.shortVersion,
+            buildNumber: current.buildNumber,
+            minimumSystemVersion: current.minimumSystemVersion,
+            architecture: current.architecture,
+            downloadURL: current.downloadURL,
+            lengthBytes: current.lengthBytes,
+            edSignature: current.edSignature,
+            sha256: current.sha256,
+            releaseNotes: SparkleAppcastParser.stripHTML(text),
+            releaseNotesURL: current.releaseNotesURL,
+            pubDate: current.pubDate
         )
-
-        let ditto = Process()
-        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        ditto.arguments = ["-xk", archiveURL.path, stagingRoot.path]
-        let errPipe = Pipe()
-        ditto.standardError = errPipe
-        try ditto.run()
-        ditto.waitUntilExit()
-        if ditto.terminationStatus != 0 {
-            let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            try? fm.removeItem(at: stagingRoot)
-            throw UpdateInstallerError.extractionFailed(errText.trimmingCharacters(in: .whitespacesAndNewlines))
+        if case .available = manager?.state {
+            manager?.state = .available(updated)
         }
-
-        let appURL = stagingRoot.appendingPathComponent("Mars.app", isDirectory: true)
-        guard fm.fileExists(atPath: appURL.path) else {
-            try? fm.removeItem(at: stagingRoot)
-            throw UpdateInstallerError.missingAppBundle
-        }
-
-        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
-        guard let plistData = try? Data(contentsOf: plistURL),
-              let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
-              let bundleID = plist["CFBundleIdentifier"] as? String else {
-            try? fm.removeItem(at: stagingRoot)
-            throw UpdateInstallerError.bundleIdentifierMismatch("unknown")
-        }
-        guard bundleID == "dev.mars.workspace" else {
-            try? fm.removeItem(at: stagingRoot)
-            throw UpdateInstallerError.bundleIdentifierMismatch(bundleID)
-        }
-
-        if requireValidCodeSign {
-            let cs = Process()
-            cs.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-            cs.arguments = ["--verify", "--strict", "--deep", appURL.path]
-            let csPipe = Pipe()
-            cs.standardError = csPipe
-            try cs.run()
-            cs.waitUntilExit()
-            if cs.terminationStatus != 0 {
-                let msg = String(data: csPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                try? fm.removeItem(at: stagingRoot)
-                throw UpdateInstallerError.codeSignatureInvalid(msg.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-        }
-
-        return UpdateStagedBundle(stagingRoot: stagingRoot, appURL: appURL, release: release)
     }
 
-    /// Replaces the target app bundle safely after the current process exits,
-    /// preserving a rollback copy until the swap succeeds, and relaunches Mars.
-    static func launchDeferredReplacement(
-        staged: UpdateStagedBundle,
-        targetAppURL: URL,
-        relaunch: Bool = true
-    ) throws {
-        let scriptURL = staged.stagingRoot.appendingPathComponent("apply_update.sh")
-        let backupPath = staged.stagingRoot.appendingPathComponent("Mars.previous.app").path
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let relaunchLine = relaunch ? "/usr/bin/open -n \"$TARGET\"" : ":"
-        let script = """
-        #!/bin/sh
-        set -eu
-        PID="$1"
-        STAGED="$2"
-        TARGET="$3"
-        BACKUP="$4"
-        ROOT="$5"
-        i=0
-        while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 100 ]; do
-            sleep 0.1
-            i=$((i + 1))
-        done
-        if [ -e "$TARGET" ]; then
-            mv "$TARGET" "$BACKUP"
-        fi
-        if mv "$STAGED" "$TARGET"; then
-            rm -rf "$BACKUP"
-            \(relaunchLine)
-            rm -rf "$ROOT"
-        else
-            if [ -e "$BACKUP" ]; then
-                mv "$BACKUP" "$TARGET"
-            fi
-            exit 1
-        fi
-        """
-        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+    func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {}
 
-        let helper = Process()
-        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
-        helper.arguments = [scriptURL.path, "\(pid)", staged.appURL.path, targetAppURL.path, backupPath, staged.stagingRoot.path]
-        helper.standardOutput = FileHandle.nullDevice
-        helper.standardError = FileHandle.nullDevice
-        try helper.run()
+    func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        manager?.lastCheckTimestamp = Date().timeIntervalSince1970
+        manager?.clearPendingRelease()
+        manager?.state = .upToDate
+        acknowledgement()
+    }
+
+    func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        manager?.state = .failed(error.localizedDescription, manager?.availableRelease)
+        acknowledgement()
+    }
+
+    func showDownloadInitiated(cancellation: @escaping () -> Void) {
+        downloadCancelHandler = cancellation
+        expectedBytes = 0
+        receivedBytes = 0
+        if let rel = manager?.availableRelease {
+            manager?.state = .downloading(rel, 0, 0, rel.lengthBytes)
+        }
+    }
+
+    func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
+        expectedBytes = Int64(expectedContentLength)
+    }
+
+    func showDownloadDidReceiveData(ofLength length: UInt64) {
+        receivedBytes += Int64(length)
+        if let rel = manager?.availableRelease {
+            let total = expectedBytes > 0 ? expectedBytes : rel.lengthBytes
+            let progress = total > 0 ? min(1.0, max(0.0, Double(receivedBytes) / Double(total))) : 0
+            manager?.state = .downloading(rel, progress, receivedBytes, total)
+        }
+    }
+
+    func showDownloadDidStartExtractingUpdate() {
+        downloadCancelHandler = nil
+        if let rel = manager?.availableRelease {
+            manager?.state = .verifying(rel)
+        }
+    }
+
+    func showExtractionReceivedProgress(_ progress: Double) {
+        if let rel = manager?.availableRelease {
+            manager?.state = .verifying(rel)
+        }
+    }
+
+    func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        pendingInstallReply = reply
+        if let rel = manager?.availableRelease {
+            let reason = UpdateActivityCoordinator.shared.primaryReason
+            manager?.state = .readyToRestart(rel, deferredReason: reason)
+        }
+    }
+
+    func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
+        if let rel = manager?.availableRelease {
+            manager?.state = .verifying(rel)
+        }
+    }
+
+    func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
+        manager?.clearPendingRelease()
+        acknowledgement()
+    }
+
+    func dismissUpdateInstallation() {
+        downloadCancelHandler = nil
+        pendingChoiceReply = nil
+        pendingInstallReply = nil
     }
 }
+#endif
 
 // MARK: - Software Update Manager
 
@@ -641,42 +693,50 @@ final class SoftwareUpdateManager: ObservableObject {
     static let checkIntervalSeconds: TimeInterval = 6 * 60 * 60 // 6 hours
 
     @Published var state: UpdateState = .idle
-    @Published var isBusy = false
-    @Published var busyDescription: String?
 
-    @AppStorage("mars.updates.autoCheck") var autoCheckEnabled = true
-    @AppStorage("mars.updates.autoInstall") var autoInstallEnabled = true
+    @AppStorage("mars.updates.autoCheck") var autoCheckEnabled = true {
+        didSet { syncSparklePreferences() }
+    }
+    @AppStorage("mars.updates.autoInstall") var autoInstallEnabled = true {
+        didSet { syncSparklePreferences() }
+    }
     @AppStorage("mars.updates.lastCheck") var lastCheckTimestamp: Double = 0
     @AppStorage("mars.updates.dismissedVersion") var dismissedVersion = ""
+    @AppStorage("mars.updates.pendingVersion") var pendingVersion = ""
+    @AppStorage("mars.updates.pendingBuild") var pendingBuild = 0
 
     let installSource: MarsInstallSource
     let currentVersion: String
     let currentBuild: Int
+    let buildChannel: String
     let feedURL: URL
     let publicEDKey: String
     let allowLoopbackHTTP: Bool
+    let activityCoordinator: UpdateActivityCoordinator
 
-    private var stagedBundle: UpdateStagedBundle?
     private var activeCheckTask: Task<Void, Never>?
-    private var activeDownloadTask: Task<Void, Never>?
-    private var activeURLDownload: URLSessionDownloadTask?
     private var schedulerTask: Task<Void, Never>?
 
     #if canImport(Sparkle)
-    private var sparkleController: SPUStandardUpdaterController?
+    private var sparkleUpdater: SPUUpdater?
+    private var sparkleDriver: MarsSparkleUserDriver?
+    private var sparkleDelegate: MarsSparkleUpdaterDelegate?
     #endif
 
     init(
         installSource: MarsInstallSource = MarsInstallSource.detect(),
         currentVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.1",
         currentBuild: Int = Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0") ?? 0,
+        buildChannel: String = Bundle.main.infoDictionary?["MarsBuildChannel"] as? String ?? "development",
         feedURL: URL? = nil,
         publicEDKey: String? = nil,
-        allowLoopbackHTTP: Bool = false
+        allowLoopbackHTTP: Bool = false,
+        activityCoordinator: UpdateActivityCoordinator? = nil
     ) {
         self.installSource = installSource
         self.currentVersion = currentVersion
         self.currentBuild = currentBuild
+        self.buildChannel = buildChannel
         let infoFeed = Bundle.main.infoDictionary?["SUFeedURL"] as? String
         self.feedURL = feedURL
             ?? infoFeed.flatMap { URL(string: $0) }
@@ -684,15 +744,43 @@ final class SoftwareUpdateManager: ObservableObject {
         self.publicEDKey = publicEDKey
             ?? (Bundle.main.infoDictionary?["SUPublicEDKey"] as? String ?? "")
         self.allowLoopbackHTTP = allowLoopbackHTTP
+        self.activityCoordinator = activityCoordinator ?? .shared
 
-        #if canImport(Sparkle)
+        #if canImport(Sparkle) && !MARS_RUNNER_TEST && !MARS_UPDATER_TEST
         if installSource == .directDownload && !self.publicEDKey.isEmpty {
-            self.sparkleController = SPUStandardUpdaterController(
-                startingUpdater: false,
-                updaterDelegate: nil,
-                userDriverDelegate: nil
+            let driver = MarsSparkleUserDriver()
+            driver.manager = self
+            let delegate = MarsSparkleUpdaterDelegate(buildChannel: buildChannel)
+            let updater = SPUUpdater(
+                hostBundle: Bundle.main,
+                applicationBundle: Bundle.main,
+                userDriver: driver,
+                delegate: delegate
             )
+            updater.automaticallyChecksForUpdates = autoCheckEnabled
+            updater.automaticallyDownloadsUpdates = autoInstallEnabled
+            updater.updateCheckInterval = Self.checkIntervalSeconds
+            do {
+                try updater.start()
+                self.sparkleDriver = driver
+                self.sparkleDelegate = delegate
+                self.sparkleUpdater = updater
+            } catch {
+                // Sparkle refuses to start on misconfigured bundles (fail-closed).
+                self.sparkleUpdater = nil
+            }
         }
+        #endif
+    }
+
+    var isBusy: Bool { activityCoordinator.isBusy }
+    var busyDescription: String? { activityCoordinator.primaryReason }
+
+    var usesSparkleEngine: Bool {
+        #if canImport(Sparkle)
+        return sparkleUpdater != nil
+        #else
+        return false
         #endif
     }
 
@@ -736,17 +824,29 @@ final class SoftwareUpdateManager: ObservableObject {
         return formatter.localizedString(for: date, relativeTo: Date())
     }
 
-    func updateBusyState(active: Bool, reason: String? = nil) {
-        isBusy = active
-        busyDescription = active ? reason : nil
+    func persistPendingRelease(_ release: AppcastRelease) {
+        pendingVersion = release.shortVersion
+        pendingBuild = release.buildNumber
     }
 
-    /// Starts non-blocking launch check and 6-hour background polling.
+    func clearPendingRelease() {
+        pendingVersion = ""
+        pendingBuild = 0
+    }
+
+    private func syncSparklePreferences() {
+        #if canImport(Sparkle)
+        sparkleUpdater?.automaticallyChecksForUpdates = autoCheckEnabled
+        sparkleUpdater?.automaticallyDownloadsUpdates = installSource == .directDownload && autoInstallEnabled
+        #endif
+    }
+
     func startBackgroundSchedule() {
-        #if MARS_RUNNER_TEST
+        #if MARS_RUNNER_TEST || MARS_UPDATER_TEST
         return
         #else
         guard schedulerTask == nil else { return }
+        if usesSparkleEngine { return } // Sparkle's built-in scheduler owns background checks.
         schedulerTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             while !Task.isCancelled {
@@ -769,10 +869,25 @@ final class SoftwareUpdateManager: ObservableObject {
         if let release = availableRelease {
             dismissedVersion = release.shortVersion
         }
+        #if canImport(Sparkle)
+        sparkleDriver?.triggerDismissChoice()
+        #endif
     }
 
     func checkForUpdates(userInitiated: Bool) async {
-        // Single-flight: never overlap checks or interrupt an active download/install.
+        // Production direct-download path: delegate directly to official Sparkle 2.
+        #if canImport(Sparkle)
+        if let updater = sparkleUpdater, installSource == .directDownload {
+            if userInitiated {
+                updater.checkForUpdates()
+            } else {
+                updater.checkForUpdatesInBackground()
+            }
+            return
+        }
+        #endif
+
+        // Single-flight guard for Homebrew Cask or test/dev feed checks.
         if activeCheckTask != nil { return }
         switch state {
         case .checking, .downloading, .verifying, .installingHomebrew:
@@ -783,19 +898,25 @@ final class SoftwareUpdateManager: ObservableObject {
             break
         }
 
-        if userInitiated {
-            state = .checking
-        }
+        if userInitiated { state = .checking }
 
         let task = Task { [weak self] in
             guard let self else { return }
             defer { self.activeCheckTask = nil }
             do {
+                if case .homebrewCask(let installedVer, _) = self.installSource {
+                    try await self.checkHomebrewCaskUpdate(installedVersion: installedVer)
+                    return
+                }
+
                 try UpdateSignatureVerifier.validateTransport(self.feedURL, allowLoopbackHTTP: self.allowLoopbackHTTP)
                 var request = URLRequest(url: self.feedURL)
                 request.cachePolicy = .reloadIgnoringLocalCacheData
                 request.timeoutInterval = 20
-                request.setValue("Mars/\(self.currentVersion) (macOS; \(UpdateSignatureVerifier.currentArchitecture()))", forHTTPHeaderField: "User-Agent")
+                request.setValue(
+                    "Mars/\(self.currentVersion) (macOS; \(UpdateSignatureVerifier.currentArchitecture()))",
+                    forHTTPHeaderField: "User-Agent"
+                )
 
                 let (data, response) = try await URLSession.shared.data(for: request)
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -830,11 +951,10 @@ final class SoftwareUpdateManager: ObservableObject {
                     if self.dismissedVersion != release.shortVersion {
                         self.dismissedVersion = ""
                     }
+                    self.persistPendingRelease(release)
                     self.state = .available(release)
-                    if !userInitiated && self.autoInstallEnabled && self.installSource == .directDownload {
-                        await self.downloadAndVerify(release: release, autoInstall: true)
-                    }
                 } else {
+                    self.clearPendingRelease()
                     self.state = .upToDate
                 }
             } catch {
@@ -847,19 +967,97 @@ final class SoftwareUpdateManager: ObservableObject {
         await task.value
     }
 
+    /// Queries the actual published Homebrew Cask version (fixed argv, never sudo).
+    private func checkHomebrewCaskUpdate(installedVersion: String) async throws {
+        let brewPath = Self.locateBrewExecutable()
+        guard let brewPath else {
+            throw NSError(
+                domain: "MarsUpdater",
+                code: 201,
+                userInfo: [NSLocalizedDescriptionKey: "Homebrew executable not found."]
+            )
+        }
+
+        let (exitCode, data) = await Task.detached(priority: .userInitiated) { () -> (Int32, Data) in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: brewPath)
+            proc.arguments = ["info", "--cask", "--json=v2", "krtvysinghhhh/mars/mars"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                return (proc.terminationStatus, pipe.fileHandleForReading.readDataToEndOfFile())
+            } catch {
+                return (-1, Data())
+            }
+        }.value
+
+        guard exitCode == 0,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let casks = json["casks"] as? [[String: Any]],
+              let cask = casks.first,
+              let remoteVersion = cask["version"] as? String else {
+            throw NSError(
+                domain: "MarsUpdater",
+                code: 202,
+                userInfo: [NSLocalizedDescriptionKey: "Could not query Homebrew Cask version."]
+            )
+        }
+
+        self.lastCheckTimestamp = Date().timeIntervalSince1970
+        let isNewer = MarsSemVer.isNewer(
+            candidateVersion: remoteVersion,
+            candidateBuild: 1,
+            currentVersion: installedVersion,
+            currentBuild: 0
+        )
+        if isNewer {
+            let release = AppcastRelease(
+                title: "Mars \(remoteVersion)",
+                shortVersion: remoteVersion,
+                buildNumber: currentBuild + 1,
+                minimumSystemVersion: "13.0",
+                architecture: "arm64",
+                downloadURL: Self.defaultReleasesPageURL,
+                lengthBytes: 0,
+                edSignature: "",
+                sha256: "",
+                releaseNotes: "Available via Homebrew Cask (krtvysinghhhh/mars/mars \(remoteVersion)).",
+                releaseNotesURL: Self.defaultReleasesPageURL,
+                pubDate: ""
+            )
+            persistPendingRelease(release)
+            state = .available(release)
+        } else {
+            clearPendingRelease()
+            state = .upToDate
+        }
+    }
+
     func startUpdate(_ release: AppcastRelease) {
-        if installSource == .homebrewCask {
+        if installSource.isHomebrew {
             Task { await runHomebrewUpgrade(release: release) }
             return
         }
-        Task { await downloadAndVerify(release: release, autoInstall: false) }
+        #if canImport(Sparkle)
+        if usesSparkleEngine {
+            sparkleDriver?.triggerInstallChoice()
+            return
+        }
+        #endif
+        // Fail closed if direct-download build lacks a configured Sparkle EdDSA key.
+        state = .failed(
+            "In-app updates require a release build signed with a Sparkle EdDSA public key.",
+            release
+        )
     }
 
     func cancelDownload() {
-        activeURLDownload?.cancel()
-        activeURLDownload = nil
-        activeDownloadTask?.cancel()
-        activeDownloadTask = nil
+        #if canImport(Sparkle)
+        sparkleDriver?.triggerCancelDownload()
+        #endif
         if let rel = availableRelease {
             state = .available(rel)
         } else {
@@ -867,144 +1065,43 @@ final class SoftwareUpdateManager: ObservableObject {
         }
     }
 
-    func downloadAndVerify(
-        release: AppcastRelease,
-        autoInstall: Bool,
-        requireValidCodeSign: Bool = true
-    ) async {
-        guard activeDownloadTask == nil else { return }
-        if installSource == .homebrewCask {
-            state = .available(release)
-            return
-        }
-
-        let task = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                self.activeDownloadTask = nil
-                self.activeURLDownload = nil
-            }
-            var downloadedFile: URL?
-            do {
-                try UpdateSignatureVerifier.validateTransport(release.downloadURL, allowLoopbackHTTP: self.allowLoopbackHTTP)
-                try UpdateSignatureVerifier.validateEligibility(
-                    release: release,
-                    currentVersion: self.currentVersion,
-                    currentBuild: self.currentBuild
-                )
-
-                self.state = .downloading(release, 0, 0, release.lengthBytes)
-
-                let delegate = UpdateDownloadSessionDelegate { [weak self] written, expected in
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        let total = expected > 0 ? expected : release.lengthBytes
-                        let fraction = total > 0 ? min(1.0, max(0.0, Double(written) / Double(total))) : 0
-                        self.state = .downloading(release, fraction, written, total)
-                    }
-                }
-                let config = URLSessionConfiguration.ephemeral
-                config.timeoutIntervalForRequest = 30
-                config.timeoutIntervalForResource = 600
-                let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-                defer { session.finishTasksAndInvalidate() }
-
-                var request = URLRequest(url: release.downloadURL)
-                request.setValue("Mars/\(self.currentVersion)", forHTTPHeaderField: "User-Agent")
-                let downloadTask = session.downloadTask(with: request)
-                self.activeURLDownload = downloadTask
-
-                let fileURL = try await delegate.awaitCompletion(task: downloadTask)
-                downloadedFile = fileURL
-
-                self.state = .verifying(release)
-
-                try await Task.detached(priority: .userInitiated) {
-                    try UpdateSignatureVerifier.verifyArchive(
-                        fileURL: fileURL,
-                        edSignatureBase64: release.edSignature,
-                        publicKeyBase64: self.publicEDKey,
-                        expectedSHA256: release.sha256
-                    )
-                }.value
-
-                let staged = try await Task.detached(priority: .userInitiated) {
-                    try UpdateInstaller.stageAndValidate(
-                        archiveURL: fileURL,
-                        release: release,
-                        requireValidCodeSign: requireValidCodeSign
-                    )
-                }.value
-
-                if let prev = self.stagedBundle {
-                    try? FileManager.default.removeItem(at: prev.stagingRoot)
-                }
-                self.stagedBundle = staged
-                try? FileManager.default.removeItem(at: fileURL)
-
-                let reason = self.isBusy ? (self.busyDescription ?? "Active work in progress") : nil
-                self.state = .readyToRestart(release, deferredReason: reason)
-
-                if autoInstall && !self.isBusy && self.installSource == .directDownload {
-                    // Never terminate mid-session unexpectedly unless user explicitly clicks Restart;
-                    // keeping readyToRestart guarantees zero interrupted user workflows.
-                    self.state = .readyToRestart(release, deferredReason: nil)
-                }
-            } catch is CancellationError {
-                if let file = downloadedFile { try? FileManager.default.removeItem(at: file) }
-                self.state = .available(release)
-            } catch let urlError as URLError where urlError.code == .cancelled {
-                if let file = downloadedFile { try? FileManager.default.removeItem(at: file) }
-                self.state = .available(release)
-            } catch {
-                if let file = downloadedFile { try? FileManager.default.removeItem(at: file) }
-                self.state = .failed(Self.sanitizeError(error), release)
-            }
-        }
-        activeDownloadTask = task
-        await task.value
-    }
-
-    /// Installs a verified staged update and relaunches Mars.
-    /// Refuses to interrupt active streaming, agent tasks, sync, or unsaved drafts unless `force == false` is satisfied.
-    func restartAndInstall(targetAppURL: URL = Bundle.main.bundleURL, relaunch: Bool = true) -> Bool {
-        guard let staged = stagedBundle else { return false }
+    /// Triggers Sparkle 2's native install-and-relaunch ONLY when no Mars activity is running.
+    func restartAndInstall() -> Bool {
         if isBusy {
-            state = .readyToRestart(staged.release, deferredReason: busyDescription ?? "Finish active work before restarting.")
+            if let rel = availableRelease {
+                state = .readyToRestart(rel, deferredReason: busyDescription ?? "Finish active work before restarting.")
+            }
             return false
         }
-        do {
-            try UpdateInstaller.launchDeferredReplacement(
-                staged: staged,
-                targetAppURL: targetAppURL,
-                relaunch: relaunch
-            )
-            stagedBundle = nil
-            if relaunch {
-                NSApplication.shared.terminate(nil)
+        #if canImport(Sparkle)
+        if let driver = sparkleDriver, driver.triggerInstallAndRelaunch() {
+            return true
+        }
+        #endif
+        if installSource.isHomebrew {
+            // Relaunch newly upgraded /Applications/Mars.app cleanly.
+            let config = NSWorkspace.OpenConfiguration()
+            config.createsNewApplicationInstance = true
+            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, _ in
+                Task { @MainActor in NSApplication.shared.terminate(nil) }
             }
             return true
-        } catch {
-            state = .failed(Self.sanitizeError(error), staged.release)
-            return false
         }
+        return false
     }
 
     func runHomebrewUpgrade(release: AppcastRelease) async {
-        guard installSource == .homebrewCask else { return }
+        guard case .homebrewCask(let beforeVersion, let caskroomPath) = installSource else { return }
         if isBusy {
-            state = .failed("Finish active tasks before upgrading with Homebrew.", release)
+            state = .failed("Finish active tasks (\(busyDescription ?? "busy")) before upgrading with Homebrew.", release)
             return
         }
-        state = .installingHomebrew(release)
-
-        let brewPath = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew")
-            ? "/opt/homebrew/bin/brew"
-            : "/usr/local/bin/brew"
-        guard FileManager.default.isExecutableFile(atPath: brewPath) else {
+        guard let brewPath = Self.locateBrewExecutable() else {
             state = .failed("Homebrew was not found. Run: brew upgrade --cask mars", release)
             return
         }
+
+        state = .installingHomebrew(release)
 
         let result: (Int32, String) = await Task.detached(priority: .userInitiated) {
             let proc = Process()
@@ -1024,14 +1121,24 @@ final class SoftwareUpdateManager: ObservableObject {
             }
         }.value
 
-        if result.0 == 0 {
-            state = .readyToRestart(release, deferredReason: nil)
-        } else {
+        guard result.0 == 0 else {
             let lastLine = result.1
                 .components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .last(where: { !$0.isEmpty }) ?? "Homebrew upgrade exited with code \(result.0)."
             state = .failed(lastLine, release)
+            return
+        }
+
+        // Verify the Caskroom actually contains a newer version than before — never claim false success.
+        let afterSource = MarsInstallSource.detect(caskroomRoots: [caskroomPath])
+        if case .homebrewCask(let afterVersion, _) = afterSource, afterVersion != beforeVersion {
+            state = .readyToRestart(release, deferredReason: nil)
+        } else {
+            state = .failed(
+                "Homebrew completed, but Caskroom version remained \(beforeVersion). Run `brew update && brew upgrade --cask mars`.",
+                release
+            )
         }
     }
 
@@ -1040,15 +1147,19 @@ final class SoftwareUpdateManager: ObservableObject {
         NSPasteboard.general.setString("brew upgrade --cask mars", forType: .string)
     }
 
+    private static func locateBrewExecutable() -> String? {
+        for path in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] {
+            if FileManager.default.isExecutableFile(atPath: path) { return path }
+        }
+        return nil
+    }
+
     private static func sanitizeError(_ error: Error) -> String {
         if let localized = error as? LocalizedError, let desc = localized.errorDescription, !desc.isEmpty {
             return desc
         }
         let raw = error.localizedDescription
-        if raw.count > 180 {
-            return String(raw.prefix(180)) + "…"
-        }
-        return raw
+        return raw.count > 180 ? String(raw.prefix(180)) + "…" : raw
     }
 }
 
@@ -1199,7 +1310,7 @@ struct UpdatePopoverView: View {
     private var statusAndActionsSection: some View {
         switch updater.state {
         case .available(let release):
-            if updater.installSource == .homebrewCask {
+            if updater.installSource.isHomebrew {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Installed via Homebrew Cask. Upgrade with Homebrew to keep package ownership intact.")
                         .font(.caption)
@@ -1256,7 +1367,7 @@ struct UpdatePopoverView: View {
         case .verifying:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Verifying signature and archive…")
+                Text("Verifying signature and extracting…")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -1271,7 +1382,7 @@ struct UpdatePopoverView: View {
 
         case .readyToRestart(_, let deferredReason):
             VStack(alignment: .leading, spacing: 8) {
-                if let reason = deferredReason {
+                if let reason = deferredReason ?? updater.busyDescription {
                     Label(reason, systemImage: "clock")
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -1350,11 +1461,11 @@ struct SoftwareUpdatesSettingsSection: View {
 
             Toggle("Automatically check for updates", isOn: $updater.autoCheckEnabled)
 
-            Toggle("Automatically install updates", isOn: $updater.autoInstallEnabled)
-                .disabled(updater.installSource == .homebrewCask)
+            Toggle("Automatically download and install updates", isOn: $updater.autoInstallEnabled)
+                .disabled(updater.installSource.isHomebrew)
 
-            if updater.installSource == .homebrewCask {
-                Text("Mars is managed by Homebrew Cask. Automatic in-app replacement is disabled to preserve Homebrew ownership. Use Update or run `brew upgrade --cask mars`.")
+            if updater.installSource.isHomebrew {
+                Text("Mars is managed by Homebrew Cask. Sparkle automatic replacement is disabled to preserve Homebrew ownership. Use Upgrade now or run `brew upgrade --cask mars`.")
                     .font(.caption)
                     .foregroundColor(DesignTokens.secondaryText)
             }
@@ -1381,6 +1492,7 @@ struct SoftwareUpdatesSettingsSection: View {
                 Text("Current version: \(updater.currentVersion) (build \(updater.currentBuild))")
                 Text("Last checked: \(updater.lastCheckFormatted)")
                 Text("Install source: \(updater.installSource.displayName)")
+                Text("Update channel: \(updater.buildChannel)")
             }
             .font(.caption)
             .foregroundColor(DesignTokens.secondaryText)

@@ -324,7 +324,7 @@ enum VaultKey {
             KeyServices.cacheHitCount += 1
             return remember(cached)
         }
-        if authState == .authorizationDenied { return nil }
+        if authState == .authorizationDenied || authState == .authorizationRequired { return nil }
         guard KeyServices.pending == nil else { return nil }
         let (status, value) = KeyServices.read(item)
         if status == errSecSuccess {

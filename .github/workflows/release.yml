@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -19,9 +20,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify tag matches Cargo version
+      - name: 1. Validate version, build number, and signing prerequisites
         run: |
           tag="${GITHUB_REF_NAME#v}"
           cargo_version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
@@ -29,87 +31,172 @@ jobs:
             echo "Tag $tag does not match Cargo.toml version $cargo_version" >&2
             exit 1
           fi
+          is_stable=true
+          case "$tag" in *-*) is_stable=false ;; esac
+          echo "is_stable=$is_stable" >> "$GITHUB_OUTPUT"
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+          echo "build_num=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+          if [ "$is_stable" = true ]; then
+            if [ -z "${MARS_SIGN_IDENTITY:-}" ] || [ -z "${MARS_SPARKLE_PUBLIC_KEY:-}" ] || [ -z "${SPARKLE_EDDSA_PRIVATE_KEY:-}" ]; then
+              echo "Stable production release blocked: MARS_SIGN_IDENTITY, MARS_SPARKLE_PUBLIC_KEY, and SPARKLE_EDDSA_PRIVATE_KEY are mandatory." >&2
+              exit 1
+            fi
+          fi
+        id: meta
+        env:
+          MARS_SIGN_IDENTITY: ${{ secrets.MARS_SIGN_IDENTITY || '' }}
+          MARS_SPARKLE_PUBLIC_KEY: ${{ secrets.MARS_SPARKLE_PUBLIC_KEY || '' }}
+          SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY || '' }}
 
       - run: rustup toolchain install 1.88.0 --profile minimal --component rustfmt,clippy
       - run: sh scripts/verify.sh
         env:
           RUSTUP_TOOLCHAIN: 1.88.0
 
-      - name: Build Mars.app
+      - name: 2. Build and sign Mars.app with Sparkle 2
         run: sh scripts/mac.sh
         env:
           RUSTUP_TOOLCHAIN: 1.88.0
-          # Optional: set MARS_SIGN_IDENTITY / Developer ID secrets for a
-          # notarized build. Without them the build is ad-hoc signed and
-          # published as a prerelease (Gatekeeper will warn on first launch).
           MARS_SIGN_IDENTITY: ${{ secrets.MARS_SIGN_IDENTITY || '-' }}
           MARS_SPARKLE_PUBLIC_KEY: ${{ secrets.MARS_SPARKLE_PUBLIC_KEY || '' }}
+          MARS_BUILD_CHANNEL: ${{ steps.meta.outputs.is_stable == 'true' && 'stable' || 'development' }}
           MARS_UPDATE_FEED_URL: https://marsbykrtvysingh.web.app/appcast.xml
 
-      - name: Package and verify release archive
+      - name: 3. Verify signing identity, designated requirement, and Sparkle linkage
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          build_num="$(git rev-list --count HEAD)"
           test -x target/Mars.app/Contents/MacOS/Mars
-          file target/Mars.app/Contents/MacOS/Mars
+          otool -L target/Mars.app/Contents/MacOS/Mars | grep -q "Sparkle.framework"
           codesign --verify --strict --deep target/Mars.app
-          ditto -c -k --sequesterRsrc --keepParent target/Mars.app "Mars-${version}-arm64.zip"
-          shasum -a 256 "Mars-${version}-arm64.zip" > SHA256SUMS
-          cat SHA256SUMS
-          ed_sig=""
-          if [ -n "${SPARKLE_EDDSA_PRIVATE_KEY:-}" ]; then
-            ed_sig="$(python3 -c '
-import base64, sys
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(sys.argv[1]))
-data = open(sys.argv[2], "rb").read()
-print(base64.b64encode(key.sign(data)).decode("ascii"))
-' "$SPARKLE_EDDSA_PRIVATE_KEY" "Mars-${version}-arm64.zip")"
+          codesign --display --verbose=2 target/Mars.app
+          codesign --display --requirements - target/Mars.app
+          if [ "${{ steps.meta.outputs.is_stable }}" = true ]; then
+            codesign --display --verbose=2 target/Mars.app 2>&1 | grep -q "Authority=Developer ID Application"
           fi
-          python3 scripts/generate_appcast.py \
-            --version "$version" \
-            --build "$build_num" \
-            --download-url "https://github.com/krtvysinghhhh/Mars/releases/download/${GITHUB_REF_NAME}/Mars-${version}-arm64.zip" \
-            --archive "Mars-${version}-arm64.zip" \
-            --ed-signature "$ed_sig" \
-            --min-os "13.0" \
-            --arch "arm64" \
-            --notes-file RELEASE_NOTES.md \
-            --release-notes-url "https://github.com/krtvysinghhhh/Mars/releases/tag/${GITHUB_REF_NAME}" \
-            --output appcast.xml
+
+      - name: 4. Notarize and staple stable release
+        if: steps.meta.outputs.is_stable == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || '' }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD || '' }}
+        run: |
+          if [ -z "$APPLE_ID" ] || [ -z "$APPLE_TEAM_ID" ] || [ -z "$APPLE_APP_PASSWORD" ]; then
+            echo "Stable release blocked: APPLE_ID, APPLE_TEAM_ID, and APPLE_APP_PASSWORD are required for notarization." >&2
+            exit 1
+          fi
+          ditto -c -k --sequesterRsrc --keepParent target/Mars.app notarize.zip
+          xcrun notarytool submit notarize.zip \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --wait
+          xcrun stapler staple target/Mars.app
+          xcrun stapler validate target/Mars.app
+          spctl --assess --type execute --verbose=4 target/Mars.app
+          rm -f notarize.zip
+
+      - name: 5. Package archive and generate SHA-256 + Sparkle EdDSA signature
         env:
           SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY || '' }}
+        run: |
+          version="${{ steps.meta.outputs.version }}"
+          archive="Mars-${version}-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent target/Mars.app "$archive"
+          shasum -a 256 "$archive" > SHA256SUMS
+          cat SHA256SUMS
+          ed_sig=""
+          if [ -n "$SPARKLE_EDDSA_PRIVATE_KEY" ]; then
+            ed_sig="$(printf '%s' "$SPARKLE_EDDSA_PRIVATE_KEY" | target/sparkle/bin/sign_update --ed-key-file - -p "$archive")"
+          fi
+          echo "ed_sig=$ed_sig" >> "$GITHUB_OUTPUT"
+        id: sign
 
-      - name: Publish GitHub release
+      - name: 6. Upload verified archive to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          if [ -n "${{ secrets.MARS_SIGN_IDENTITY }}" ]; then
+          version="${{ steps.meta.outputs.version }}"
+          archive="Mars-${version}-arm64.zip"
+          if [ "${{ steps.meta.outputs.is_stable }}" = true ]; then
             gh release create "$GITHUB_REF_NAME" \
               --title "Mars $version" \
               --notes-file RELEASE_NOTES.md \
-              "Mars-${version}-arm64.zip" SHA256SUMS appcast.xml
+              "$archive" SHA256SUMS
           else
             gh release create "$GITHUB_REF_NAME" --prerelease \
-              --title "Mars $version (ad-hoc signed development build)" \
+              --title "Mars $version (development build)" \
               --notes-file RELEASE_NOTES.md \
-              "Mars-${version}-arm64.zip" SHA256SUMS appcast.xml
+              "$archive" SHA256SUMS
           fi
 
-      - name: Update Homebrew tap (requires TAP_TOKEN secret)
+      - name: 7. Verify downloadable release artifact before publishing appcast
+        run: |
+          version="${{ steps.meta.outputs.version }}"
+          url="https://github.com/krtvysinghhhh/Mars/releases/download/${GITHUB_REF_NAME}/Mars-${version}-arm64.zip"
+          curl -fsSL -o verify.zip "$url"
+          expected="$(cut -d' ' -f1 SHA256SUMS)"
+          actual="$(shasum -a 256 verify.zip | awk '{print $1}')"
+          test "$expected" = "$actual"
+          rm -f verify.zip
+
+      - name: 8. Generate verified Sparkle 2 appcast.xml
+        run: |
+          version="${{ steps.meta.outputs.version }}"
+          channel="${{ steps.meta.outputs.is_stable == 'true' && 'stable' || 'development' }}"
+          req_flag=""
+          if [ "${{ steps.meta.outputs.is_stable }}" = true ]; then req_flag="--require-signature"; fi
+          # shellcheck disable=SC2086
+          python3 scripts/generate_appcast.py \
+            --version "$version" \
+            --build "${{ steps.meta.outputs.build_num }}" \
+            --download-url "https://github.com/krtvysinghhhh/Mars/releases/download/${GITHUB_REF_NAME}/Mars-${version}-arm64.zip" \
+            --archive "Mars-${version}-arm64.zip" \
+            --ed-signature "${{ steps.sign.outputs.ed_sig }}" \
+            --min-os "13.0" \
+            --arch "arm64" \
+            --channel "$channel" \
+            --notes-file RELEASE_NOTES.md \
+            --release-notes-url "https://github.com/krtvysinghhhh/Mars/releases/tag/${GITHUB_REF_NAME}" \
+            $req_flag \
+            --output firebase/public/appcast.xml
+          # Preserve required public site files before hosting deploy.
+          test -s firebase/public/index.html
+          test -s firebase/public/privacy.html
+          test -s firebase/public/terms.html
+          test -s firebase/public/google18af00a990c19ec0.html
+
+      - name: 9. Authenticate to Firebase Hosting via Workload Identity Federation
+        if: steps.meta.outputs.is_stable == 'true' && secrets.GCP_WIF_PROVIDER != '' && secrets.GCP_SA_EMAIL != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SA_EMAIL }}
+
+      - name: 10. Publish appcast.xml to Firebase Hosting and verify live endpoint
+        if: steps.meta.outputs.is_stable == 'true'
+        run: |
+          npx --yes firebase-tools@16 deploy --only hosting --project marsbykrtvysingh
+          sleep 5
+          curl -fsS "https://marsbykrtvysingh.web.app/appcast.xml?t=$(date +%s)" | grep -q "<sparkle:shortVersionString>${{ steps.meta.outputs.version }}</sparkle:shortVersionString>"
+          curl -fsS "https://marsbykrtvysingh.web.app/google18af00a990c19ec0.html" | grep -q "google-site-verification: google18af00a990c19ec0.html"
+
+      - name: 11. Update and verify Homebrew Cask
+        if: steps.meta.outputs.is_stable == 'true'
         env:
-          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+          TAP_TOKEN: ${{ secrets.TAP_TOKEN || '' }}
         run: |
           if [ -z "$TAP_TOKEN" ]; then
-            echo "::warning::TAP_TOKEN secret not set; Homebrew cask not updated. See RELEASE.md."
-            exit 0
+            echo "::error::TAP_TOKEN secret not set; Homebrew cask not updated."
+            exit 1
           fi
-          version="${GITHUB_REF_NAME#v}"
+          version="${{ steps.meta.outputs.version }}"
           sha="$(cut -d' ' -f1 SHA256SUMS)"
           work="$(mktemp -d)"
           git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/krtvysinghhhh/homebrew-mars.git" "$work/tap"
           sed -i '' -E "s/version \"[^\"]+\"/version \"${version}\"/; s/sha256 \"[0-9a-f]{64}\"/sha256 \"${sha}\"/" "$work/tap/Casks/mars.rb"
+          ruby -c "$work/tap/Casks/mars.rb"
+          grep -q "version \"${version}\"" "$work/tap/Casks/mars.rb"
+          grep -q "sha256 \"${sha}\"" "$work/tap/Casks/mars.rb"
           cd "$work/tap"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
