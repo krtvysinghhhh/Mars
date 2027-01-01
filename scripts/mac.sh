@@ -70,7 +70,7 @@ fi
 if [ -n "${MARS_ACCOUNT_ORIGIN:-}" ]; then
     plutil -insert MarsAccountOrigin -string "$MARS_ACCOUNT_ORIGIN" "$app/Contents/Info.plist"
 fi
-xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -O macos/mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -parse-as-library -j 4 -O macos/mars.swift macos/Features/*.swift -o "$app/Contents/MacOS/Mars"
 mars_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 source_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 build_number=$(git rev-list --count HEAD 2>/dev/null || echo 300)
