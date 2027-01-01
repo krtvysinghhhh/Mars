@@ -11,6 +11,14 @@ pub enum HarnessKind {
     AcpStdio,
     GeminiCli,
     CopilotAcp,
+    Antigravity,
+    Cursor,
+    Fx,
+    GrokBuild,
+    Kiro,
+    MuseCode,
+    Pi,
+    OpenCodeServer,
 }
 
 impl HarnessKind {
@@ -21,6 +29,14 @@ impl HarnessKind {
             "acp" | "opencode" | "acp-stdio" => Some(Self::AcpStdio),
             "gemini" | "gemini-cli" => Some(Self::GeminiCli),
             "copilot" | "github-copilot-acp" => Some(Self::CopilotAcp),
+            "antigravity" => Some(Self::Antigravity),
+            "cursor" | "cursor-agent" => Some(Self::Cursor),
+            "fx" => Some(Self::Fx),
+            "grok-build" | "grok" => Some(Self::GrokBuild),
+            "kiro" => Some(Self::Kiro),
+            "muse-code" | "muse" => Some(Self::MuseCode),
+            "pi" => Some(Self::Pi),
+            "opencode-server" => Some(Self::OpenCodeServer),
             _ => None,
         }
     }
@@ -32,6 +48,14 @@ impl HarnessKind {
             Self::AcpStdio => "acp-stdio",
             Self::GeminiCli => "gemini-cli",
             Self::CopilotAcp => "github-copilot-acp",
+            Self::Antigravity => "antigravity",
+            Self::Cursor => "cursor",
+            Self::Fx => "fx",
+            Self::GrokBuild => "grok-build",
+            Self::Kiro => "kiro",
+            Self::MuseCode => "muse-code",
+            Self::Pi => "pi",
+            Self::OpenCodeServer => "opencode-server",
         }
     }
 }
@@ -162,7 +186,65 @@ pub fn launch_plan(kind: HarnessKind, workspace: &str, mode: &str) -> Result<Val
             "protocol": "acp-v1-stdio",
             "handshake": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientInfo": {"name": "mars", "version": "0.3.0"}}},
         })),
+        HarnessKind::Antigravity
+        | HarnessKind::Cursor
+        | HarnessKind::Fx
+        | HarnessKind::GrokBuild
+        | HarnessKind::Kiro
+        | HarnessKind::MuseCode
+        | HarnessKind::Pi => {
+            let (bin, arg): (&str, &[&str]) = match kind {
+                HarnessKind::Antigravity => ("agy", &["acp"]),
+                HarnessKind::Cursor => ("cursor-agent", &["acp"]),
+                HarnessKind::Fx => ("fx", &["acp"]),
+                HarnessKind::GrokBuild => ("grok-build", &["acp"]),
+                HarnessKind::Kiro => ("kiro-cli", &["acp"]),
+                HarnessKind::MuseCode => ("muse", &["acp"]),
+                HarnessKind::Pi => ("pi", &["acp"]),
+                _ => unreachable!(),
+            };
+            Ok(json!({
+                "harness": kind.id(),
+                "binary": bin,
+                "args": arg,
+                "cwd": workspace,
+                "protocol": "acp-v1-stdio",
+                "discover_capabilities_on_connect": true,
+                "handshake": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientInfo": {"name": "mars", "version": "0.3.0"}}},
+            }))
+        }
+        HarnessKind::OpenCodeServer => Ok(json!({
+            "harness": kind.id(),
+            "binary": "opencode",
+            "args": ["serve", "--port", "4096"],
+            "cwd": workspace,
+            "protocol": "opencode-http-v1",
+            "discover_capabilities_on_connect": true,
+        })),
     }
+}
+
+/// Build a validated launch plan for a user-configured custom ACP runtime command.
+pub fn custom_acp_plan(
+    name: &str,
+    binary: &str,
+    args: &[&str],
+    workspace: &str,
+) -> Result<Value, String> {
+    if name.trim().is_empty() || binary.trim().is_empty() || workspace.trim().is_empty() {
+        return Err("Custom ACP runtime requires name, binary, and workspace.".into());
+    }
+    if binary.contains('\0') || workspace.contains('\0') {
+        return Err("Invalid null byte in ACP configuration.".into());
+    }
+    Ok(json!({
+        "harness": format!("custom-acp:{}", name.trim()),
+        "binary": binary.trim(),
+        "args": args,
+        "cwd": workspace,
+        "protocol": "acp-v1-stdio",
+        "discover_capabilities_on_connect": true,
+    }))
 }
 
 /// Normalize a raw JSON line from Claude Code, Codex, or ACP into a uniform Mars event.
@@ -182,7 +264,15 @@ pub fn normalize_event(kind: HarnessKind, raw_line: &str) -> Result<Value, Strin
         HarnessKind::CodexAppServer
         | HarnessKind::AcpStdio
         | HarnessKind::GeminiCli
-        | HarnessKind::CopilotAcp => {
+        | HarnessKind::CopilotAcp
+        | HarnessKind::Antigravity
+        | HarnessKind::Cursor
+        | HarnessKind::Fx
+        | HarnessKind::GrokBuild
+        | HarnessKind::Kiro
+        | HarnessKind::MuseCode
+        | HarnessKind::Pi
+        | HarnessKind::OpenCodeServer => {
             if let Some(method) = val["method"].as_str() {
                 let mapped = match method {
                     "item/agentMessage/delta" | "session/update" => "text_delta",
