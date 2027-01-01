@@ -4,8 +4,11 @@ import PackageDescription
 let package = Package(
     name: "MarsCompanionIOS",
     platforms: [.iOS(.v17), .macOS(.v14)],
-    products: [.library(name: "MarsCompanionCore", targets: ["MarsCompanionCore"])],
+    products: [
+        .library(name: "MarsCompanionCore", targets: ["MarsCompanionCore"]),
+    ],
     targets: [
-        .target(name: "MarsCompanionCore", path: "Sources")
+        .target(name: "MarsCompanionCore", path: "Sources"),
+        .testTarget(name: "MarsCompanionCoreTests", dependencies: ["MarsCompanionCore"], path: "Tests"),
     ]
 )
