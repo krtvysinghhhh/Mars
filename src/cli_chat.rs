@@ -1,8 +1,10 @@
 //! Chat, ask, local GGUF inference, and model discovery dispatch extracted from `src/main.rs`.
 
+#[cfg(unix)]
+use crate::agent_cancel_flag;
 use crate::{
-    agent_cancel_flag, credential, credential_ring, format_failure, framed_prompt, input, output,
-    storage, usage_report_ex, CliCtx,
+    credential, credential_ring, format_failure, framed_prompt, input, output, storage,
+    usage_report_ex, CliCtx,
 };
 use mars_core::context::Plan;
 use mars_core::provider::Endpoint;
