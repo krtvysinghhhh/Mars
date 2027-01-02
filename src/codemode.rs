@@ -366,7 +366,23 @@ fn run_python_with_timeout(
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
+#[test]
+fn codemode_rejects_execution_without_macos_sandbox() {
+    let dir = std::env::temp_dir();
+    let cancel = AtomicBool::new(false);
+    for result in [
+        run_python(&dir, "print(1)"),
+        run_python_cancellable(&dir, "print(1)", &cancel),
+    ] {
+        assert_eq!(
+            result.unwrap_err(),
+            "Code Mode requires the macOS OS sandbox (`/usr/bin/sandbox-exec`)."
+        );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
