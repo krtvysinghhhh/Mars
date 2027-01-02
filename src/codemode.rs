@@ -366,26 +366,27 @@ fn run_python_with_timeout(
     }))
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
-#[test]
-fn codemode_rejects_execution_without_macos_sandbox() {
-    let dir = std::env::temp_dir();
-    let cancel = AtomicBool::new(false);
-    for result in [
-        run_python(&dir, "print(1)"),
-        run_python_cancellable(&dir, "print(1)", &cancel),
-    ] {
-        assert_eq!(
-            result.unwrap_err(),
-            "Code Mode requires the macOS OS sandbox (`/usr/bin/sandbox-exec`)."
-        );
-    }
-}
-
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn codemode_rejects_execution_without_macos_sandbox() {
+        let dir = std::env::temp_dir();
+        let cancel = AtomicBool::new(false);
+        for result in [
+            run_python(&dir, "print(1)"),
+            run_python_cancellable(&dir, "print(1)", &cancel),
+        ] {
+            assert_eq!(
+                result.unwrap_err(),
+                "Code Mode requires the macOS OS sandbox (`/usr/bin/sandbox-exec`)."
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     fn temp_workspace(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "mars-cm-{tag}-{}-{}",
@@ -400,6 +401,7 @@ mod tests {
         dir.canonicalize().unwrap()
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn codemode_reads_workspace_and_blocks_escape_even_without_shim() {
         let dir = temp_workspace("basic");
@@ -460,6 +462,7 @@ mod tests {
         let _ = fs::remove_dir_all(&outside);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn codemode_enforces_cancellation_and_output_cap() {
         let dir = temp_workspace("limits");
@@ -485,6 +488,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn codemode_blocks_writes_subprocesses_sensitive_dirs_and_enforces_timeout() {
         let dir = temp_workspace("hardening");
