@@ -58,8 +58,8 @@ def check_consistency(manifest):
             f"Live verification report count mismatch: {live.get('total_providers')} != {len(manifest)}"
         )
 
-    evidence = live["entries"]
-    if len(evidence) != len(manifest) or {r["provider_id"] for r in evidence} != manifest_ids:
+    rows = live["entries"]
+    if len(rows) != len(manifest) or {r["provider_id"] for r in rows} != manifest_ids:
         raise SystemExit("Review live evidence for changed provider IDs")
 
     parity_rows = _read_rows(ROOT / "reports" / "cloud-provider-parity.csv")

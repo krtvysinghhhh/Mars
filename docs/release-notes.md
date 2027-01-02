@@ -1,8 +1,51 @@
-# Mars 0.3.0 (Release Candidate)
+# Mars for macOS
 
-Native Apple Silicon macOS AI desktop application and autonomous coding workspace.
+[All releases](https://github.com/krtvysinghhhh/Mars/releases) · [Installation](../README.md#install) · [Backup guide](backup.md)
 
-## Highlights
+These builds run on **Apple silicon Macs with macOS 13 Ventura or later**. All three are previews with ad hoc signatures. Apple has not notarized them, so macOS may block them on first launch.
+
+| Version | What's new | Download | Verify |
+| --- | --- | --- | --- |
+| [v0.3.1](https://github.com/krtvysinghhhh/Mars/releases/tag/v0.3.1) | Optional Google and GitHub sign-in alongside local access | [Mac ZIP](https://github.com/krtvysinghhhh/Mars/releases/download/v0.3.1/Mars-0.3.1-arm64.zip) | [SHA256SUMS](https://github.com/krtvysinghhhh/Mars/releases/download/v0.3.1/SHA256SUMS) |
+| [v0.3.0](https://github.com/krtvysinghhhh/Mars/releases/tag/v0.3.0) | New app icon, Settings artwork and repository branding | [Mac ZIP](https://github.com/krtvysinghhhh/Mars/releases/download/v0.3.0/Mars-0.3.0-arm64.zip) | [SHA256SUMS](https://github.com/krtvysinghhhh/Mars/releases/download/v0.3.0/SHA256SUMS) |
+| [v0.2.0](https://github.com/krtvysinghhhh/Mars/releases/tag/v0.2.0) | Chat, coding tools, local profiles and portable exports | [Mac ZIP](https://github.com/krtvysinghhhh/Mars/releases/download/v0.2.0/Mars-0.2.0-arm64.zip) | [SHA256SUMS](https://github.com/krtvysinghhhh/Mars/releases/download/v0.2.0/SHA256SUMS) |
+
+## 0.3.1 · Sign-in options for Mac
+
+You can continue on this Mac without an account or sign in with Google or GitHub. GitHub uses a device code. Firebase sign-in is separate from the local vault and your model credentials.
+
+**Known limitations** — End-to-end cloud sign-in still needs verification. Transferring text size preferences depends on deploying Firestore rules. Terminal clipboard and OCR checks are still open.
+
+## 0.3.0 · A new look for Mars
+
+The app icon, Settings and repository artwork now use the same Mars mark.
+
+## 0.2.0 · Chat and coding in one workspace
+
+This preview brought the chat and coding workspaces into a single Mac app. It added four text sizes, conversation search, local profile exports, project context, Plan and Build modes, diff review, Git inspection, MCP tools and schedules. The optional identity service supports revocable chat sharing.
+
+**Export privacy** — Both `.marsbackup` and JSON account exports can contain unencrypted conversation text. Their checksums detect changes. Provider keys and Keychain items are excluded.
+
+## Verify a download
+
+Download the ZIP and `SHA256SUMS` from the same row. In the folder containing both files, run
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
+Check that the exact ZIP filename is followed by `OK`. If verification fails, stop and download both files from the same release again.
+
+## Upgrades and rollback
+
+Before an upgrade, quit Mars after making an encrypted vault backup. Keep the original vault key and the previous app. Older builds may reject a newer vault schema. If you roll back, use a compatible backup and restore to a new location.
+
+For source builds, `bash scripts/install.sh` verifies the bundle and preserves a rollback copy under `~/Library/Application Support/Mars/Backups.noindex/`. See the [workspace guide](workspace.md) and [release checks](releasing.md).
+
+<details>
+<summary>Development notes from the 0.3.0 candidate</summary>
+
+The following engineering notes describe the development candidate. Some features still require hardware or integration testing. See each published release above for its shipped changes.
 
 - **Unified Model Registry & Settings → Chat Models**: Immediate availability of downloaded GGUF models, bounded GGUF `general.name` header recovery, consistent uppercase model display names, visibility toggles, favorites, and independent defaults (Chat, Marsian, Coding, Planning, Local).
 - **Local Inference Reliability**: Persistent `llama-server` / `mlx_lm.server` lifecycle with `/health` HTTP 200 readiness checks, generation-safe idle auto-unload, free loopback port selection, app-exit cleanup, plus direct `llama-completion` GGUF chat fallback.
@@ -12,20 +55,4 @@ Native Apple Silicon macOS AI desktop application and autonomous coding workspac
 - **Coding Workspace, Git Safety & Developer Tools**: Dynamic default-branch detection (`origin/HEAD`), reviewed file-level Git Stage/Unstage preserving user staging, Side-by-Side / Unified Split Diff with aligned hunk line numbers, real PNG annotation compositing, full `WKWebView` browser preview controls, managed Local API Server supervisor, stdio LSP client infrastructure, bounded DAG subagent execution infrastructure, and privacy-preserving project usage statistics; native workspace integration and physical acceptance remain to be verified.
 - **Focus & Build Identity**: Suppressed unexpected blue focus rectangles via `marsFocus()` while preserving keyboard navigation and VoiceOver; dynamic version, build number, source commit, build channel, architecture, and local runtime status in **Settings → About**.
 
-## Signing & Notarization
-
-Development builds without a Developer ID certificate are **ad-hoc signed** and not notarized. macOS Gatekeeper will warn on first launch; use Right-click → Open if you trust your local build.
-
-Requires macOS 13.0 or later on Apple Silicon (`arm64`).
-
-## Install & Rollback
-
-From a local checkout on Apple Silicon macOS:
-
-```sh
-bash scripts/install.sh
-```
-
-`scripts/install.sh` verifies the complete signed bundle (`codesign --verify --strict --deep`), installs to `~/Applications/Mars.app`, preserves a rollback copy in `~/Library/Application Support/Mars/Backups.noindex/Mars.app`, and never modifies user vaults, models, or Keychain entries.
-
-A Homebrew Cask definition is included at `packaging/homebrew/mars.rb` for use with `krtvysinghhhh/homebrew-mars` once a signed release archive and `SHA256SUMS` are published.
+</details>

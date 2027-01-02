@@ -133,7 +133,7 @@ impl Endpoint {
             || self.url.contains(".openai.azure.com/")
             || self.url.contains(".services.ai.azure.com/");
         let use_bearer = (matches!(self.format, Format::Chat | Format::Responses)
-            && !(is_azure && !key.starts_with("eyJ")))
+            && (!is_azure || key.starts_with("eyJ")))
             || is_vertex
             || (is_azure && key.starts_with("eyJ"));
         let header = if use_bearer {
